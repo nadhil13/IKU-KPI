@@ -1,12 +1,65 @@
 import { useEffect, useState } from 'react';
-import { Check, ShieldAlert, Sliders } from 'lucide-react';
+import { Check, Database, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { readSystemConfig, saveSystemConfig } from '../adminStore';
+import {
+  fetchSystemDatabaseStatus,
+  triggerDatabaseCheckpoint,
+} from '../../../lib/realtimeSync';
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export default function SystemSettings() {
   const { currentUser } = useAuth();
   const [config, setConfig] = useState(() => ({ minimumPasswordLength: 8, ...readSystemConfig() }));
   const [feedback, setFeedback] = useState({ type: '', text: '' });
+  const [dbStatus, setDbStatus] = useState({ loading: true, ok: false, connected: false });
+  const [checkpointing, setCheckpointing] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchSystemDatabaseStatus().then((res) => {
+      if (active) {
+        setDbStatus({ loading: false, ...res });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleRunCheckpoint = async () => {
+    setCheckpointing(true);
+    const res = await triggerDatabaseCheckpoint();
+    setCheckpointing(false);
+    if (res?.ok) {
+      setDbStatus((prev) => ({
+        ...prev,
+        loading: false,
+        ok: true,
+        connected: true,
+        database: res.database || prev.database,
+        auditChain: res.auditChain || prev.auditChain,
+        realtime: res.realtime || prev.realtime,
+        appVersion: res.appVersion || prev.appVersion,
+        serverTime: res.serverTime || new Date().toISOString(),
+      }));
+      setFeedback({
+        type: 'ok',
+        text: `Verifikasi integritas (${res.integrity || 'ok'}) dan sinkronisasi WAL basis data berhasil dijalankan.`,
+      });
+    } else {
+      setFeedback({
+        type: 'error',
+        text: res?.error || 'Gagal menjalankan verifikasi basis data pada server.',
+      });
+    }
+  };
 
   useEffect(() => {
     const syncConfig = (event) => {
@@ -72,9 +125,9 @@ export default function SystemSettings() {
           <h2>Kebijakan &amp; Parameter Sistem Global</h2>
           <span>Pengaturan identitas institusi, standar keamanan autentikasi, kewajiban bukti, dan mode pemeliharaan</span>
         </div>
-        <span className="ent-badge ent-badge-info">
-          <Sliders size={12} /> Parameter Global
-        </span>
+        <strong style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.7rem', fontWeight: 800, color: '#094E68', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+          PARAMETER GLOBAL · TERSINKRON SERVER
+        </strong>
       </div>
 
       <div style={{ padding: 'clamp(1.1rem, 2.5vw, 1.5rem)', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -85,11 +138,13 @@ export default function SystemSettings() {
             gap: '1.1rem',
           }}
         >
-          <label style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
+          <label htmlFor="sys-institution-name" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
             Nama Institusi Resmi
             <input
+              id="sys-institution-name"
+              name="institutionName"
               className="ent-input"
-              style={{ minHeight: '42px' }}
+              style={{ minHeight: '44px' }}
               required
               maxLength={200}
               value={config.institutionName}
@@ -97,11 +152,13 @@ export default function SystemSettings() {
             />
           </label>
 
-          <label style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
+          <label htmlFor="sys-min-password-length" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
             Panjang Minimum Kata Sandi (8 sampai 64 karakter)
             <input
+              id="sys-min-password-length"
+              name="minimumPasswordLength"
               className="ent-input"
-              style={{ minHeight: '42px' }}
+              style={{ minHeight: '44px' }}
               type="number"
               min="8"
               max="64"
@@ -112,11 +169,13 @@ export default function SystemSettings() {
             />
           </label>
 
-          <label style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
+          <label htmlFor="sys-submission-deadline" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
             Tenggat Pengisian Global (Opsional)
             <input
+              id="sys-submission-deadline"
+              name="submissionDeadline"
               className="ent-input"
-              style={{ minHeight: '42px' }}
+              style={{ minHeight: '44px' }}
               type="datetime-local"
               value={config.submissionDeadline || ''}
               onChange={(event) => change('submissionDeadline', event.target.value)}
@@ -135,10 +194,12 @@ export default function SystemSettings() {
           }}
         >
           <label
+            htmlFor="sys-evidence-required"
             style={{
               display: 'flex',
               alignItems: 'flex-start',
               gap: '0.75rem',
+              minHeight: '44px',
               padding: '1rem 1.15rem',
               borderRadius: '8px',
               background: '#F7FAFB',
@@ -147,6 +208,8 @@ export default function SystemSettings() {
             }}
           >
             <input
+              id="sys-evidence-required"
+              name="evidenceRequired"
               type="checkbox"
               style={{ marginTop: '3px', width: '16px', height: '16px' }}
               checked={config.evidenceRequired}
@@ -163,10 +226,12 @@ export default function SystemSettings() {
           </label>
 
           <label
+            htmlFor="sys-maintenance-mode"
             style={{
               display: 'flex',
               alignItems: 'flex-start',
               gap: '0.75rem',
+              minHeight: '44px',
               padding: '1rem 1.15rem',
               borderRadius: '8px',
               background: config.maintenanceMode ? '#FFFBEB' : '#F7FAFB',
@@ -175,6 +240,8 @@ export default function SystemSettings() {
             }}
           >
             <input
+              id="sys-maintenance-mode"
+              name="maintenanceMode"
               type="checkbox"
               style={{ marginTop: '3px', width: '16px', height: '16px' }}
               checked={config.maintenanceMode}
@@ -191,10 +258,13 @@ export default function SystemSettings() {
           </label>
         </div>
 
-        <label style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
+        <label htmlFor="sys-maintenance-message" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
           Pesan Pemberitahuan Mode Pemeliharaan (Ditampilkan ke Unit &amp; SPI saat aktif)
           <textarea
+            id="sys-maintenance-message"
+            name="maintenanceMessage"
             className="ent-textarea"
+            style={{ minHeight: '64px' }}
             rows={2}
             value={config.maintenanceMessage || ''}
             onChange={(event) => change('maintenanceMessage', event.target.value)}
@@ -203,23 +273,93 @@ export default function SystemSettings() {
         </label>
 
         <div
+          aria-label="Status Koneksi Fullstack dan Basis Data Server"
           style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: '0.65rem',
-            padding: '0.9rem 1.1rem',
+            padding: '1rem 1.15rem',
             borderRadius: '8px',
             background: '#F7FAFB',
-            border: '1px solid #D8E4EA',
-            color: '#334155',
-            fontSize: '0.76rem',
-            lineHeight: 1.6,
+            border: '1px solid #BFD2DC',
+            color: '#072534',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.8rem',
           }}
         >
-          <ShieldAlert size={16} style={{ flexShrink: 0, marginTop: '2px', color: '#094E68' }} />
-          <span>
-            Penyimpanan lokal peramban: pengaturan disimpan di peramban ini dan diterapkan langsung pada alur masuk, panjang kata sandi, tenggat pengisian, serta verifikasi bukti submission.
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <Database size={17} color="#094E68" aria-hidden="true" />
+              <div>
+                <strong style={{ display: 'block', fontSize: '0.84rem', color: '#072534' }}>
+                  Koneksi Fullstack Backend &amp; Basis Data Server
+                </strong>
+                <span style={{ fontSize: '0.74rem', color: '#334155' }}>
+                  Status:{' '}
+                  <strong style={{ color: dbStatus.connected && dbStatus.ok ? '#166534' : (dbStatus.loading ? '#094E68' : '#B91C1C') }}>
+                    {dbStatus.loading
+                      ? 'MEMERIKSA KONEKSI...'
+                      : dbStatus.connected && dbStatus.ok
+                        ? `TERHUBUNG (${dbStatus.database?.engine?.toUpperCase() || 'SQLITE-WAL'} · ${dbStatus.database?.persistent ? 'PERSISTEN DISK' : 'MODE SEMENTARA'})`
+                        : (dbStatus.error || 'SERVER TIDAK TERJANGKAU')}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="ent-btn"
+              style={{ minHeight: '44px' }}
+              disabled={checkpointing || dbStatus.loading}
+              onClick={handleRunCheckpoint}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              <span>{checkpointing ? 'Memverifikasi...' : 'Verifikasi & Checkpoint DB'}</span>
+            </button>
+          </div>
+
+          {dbStatus.connected && dbStatus.database && (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))',
+                gap: '0.65rem',
+                paddingTop: '0.65rem',
+                borderTop: '1px solid #D8E4EA',
+                fontSize: '0.74rem',
+              }}
+            >
+              <div>
+                <span style={{ display: 'block', color: '#475569', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>BERKAS &amp; UKURAN DB</span>
+                <strong style={{ color: '#072534' }}>
+                  {dbStatus.database.dbFileName} ({formatBytes(dbStatus.database.fileSizeBytes)})
+                </strong>
+              </div>
+              <div>
+                <span style={{ display: 'block', color: '#475569', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>AKUN &amp; SESI AKTIF</span>
+                <strong style={{ color: '#072534' }}>
+                  {dbStatus.database.tables?.activeUsers ?? 0} akun aktif · {dbStatus.database.tables?.activeSessions ?? 0} sesi
+                </strong>
+              </div>
+              <div>
+                <span style={{ display: 'block', color: '#475569', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>STORE &amp; LOG AUDIT</span>
+                <strong style={{ color: '#072534' }}>
+                  {dbStatus.database.tables?.kvStores ?? 0} store · {dbStatus.database.tables?.auditLogs ?? 0} log
+                </strong>
+              </div>
+              <div>
+                <span style={{ display: 'block', color: '#475569', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>RANTAI AUDIT SHA-256</span>
+                <strong style={{ color: dbStatus.auditChain?.valid ? '#166534' : '#B91C1C' }}>
+                  {dbStatus.auditChain?.valid ? 'VALID TERVERIFIKASI' : 'PERLU PEMERIKSAAN'}
+                </strong>
+              </div>
+              <div>
+                <span style={{ display: 'block', color: '#475569', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>SSE REALTIME &amp; VERSI</span>
+                <strong style={{ color: '#094E68' }}>
+                  {dbStatus.realtime?.authenticatedClients ?? 0} klien · {dbStatus.appVersion?.buildId || 'dev'}
+                </strong>
+              </div>
+            </div>
+          )}
         </div>
 
         {feedback.text && (

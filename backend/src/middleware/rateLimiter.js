@@ -5,6 +5,7 @@
 
 const ipBuckets = new Map();
 const loginAttemptBuckets = new Map();
+const emailLoginAttemptBuckets = new Map();
 const inFlightByIp = new Map();
 let totalInFlight = 0;
 
@@ -28,6 +29,13 @@ function pruneExpired(now = Date.now()) {
     for (const [key, entry] of loginAttemptBuckets.entries()) {
       if (now > entry.resetAt && (!entry.lockedUntil || now > entry.lockedUntil)) {
         loginAttemptBuckets.delete(key);
+      }
+    }
+  }
+  if (emailLoginAttemptBuckets.size > 2000) {
+    for (const [key, entry] of emailLoginAttemptBuckets.entries()) {
+      if (now > entry.resetAt && (!entry.lockedUntil || now > entry.lockedUntil)) {
+        emailLoginAttemptBuckets.delete(key);
       }
     }
   }
@@ -97,47 +105,87 @@ export function acquireRequestSlot(ip, isMutation = false) {
   };
 }
 
-export function checkLoginLockout(ip, email) {
-  const now = Date.now();
-  const key = `${ip}:${String(email || '').toLowerCase()}`;
-  const record = loginAttemptBuckets.get(key);
-  if (!record) return { locked: false, remainingAttempts: RATE_LIMIT_CONFIG.maxLoginFailures };
+function evaluateLockBucket(mapObj, bucketKey, now) {
+  if (!bucketKey) {
+    return { locked: false, retryAfterSec: 0, remainingAttempts: RATE_LIMIT_CONFIG.maxLoginFailures };
+  }
+  const record = mapObj.get(bucketKey);
+  if (!record) {
+    return { locked: false, retryAfterSec: 0, remainingAttempts: RATE_LIMIT_CONFIG.maxLoginFailures };
+  }
   if (record.lockedUntil) {
     if (now < record.lockedUntil) {
-      const retryAfterSec = Math.max(1, Math.ceil((record.lockedUntil - now) / 1000));
       return {
         locked: true,
-        retryAfterSec,
-        message: `Terlalu banyak percobaan login gagal. Akun dikunci sementara selama ${retryAfterSec} detik demi keamanan.`,
+        retryAfterSec: Math.max(1, Math.ceil((record.lockedUntil - now) / 1000)),
+        remainingAttempts: 0,
       };
     }
-    loginAttemptBuckets.delete(key);
-    return { locked: false, remainingAttempts: RATE_LIMIT_CONFIG.maxLoginFailures };
+    mapObj.delete(bucketKey);
+    return { locked: false, retryAfterSec: 0, remainingAttempts: RATE_LIMIT_CONFIG.maxLoginFailures };
   }
   if (now > record.resetAt) {
-    loginAttemptBuckets.delete(key);
-    return { locked: false, remainingAttempts: RATE_LIMIT_CONFIG.maxLoginFailures };
+    mapObj.delete(bucketKey);
+    return { locked: false, retryAfterSec: 0, remainingAttempts: RATE_LIMIT_CONFIG.maxLoginFailures };
   }
   return {
     locked: false,
+    retryAfterSec: 0,
     remainingAttempts: Math.max(0, RATE_LIMIT_CONFIG.maxLoginFailures - record.failures),
   };
 }
 
-export function recordLoginFailure(ip, email) {
-  const now = Date.now();
-  const key = `${ip}:${String(email || '').toLowerCase()}`;
-  const existing = loginAttemptBuckets.get(key);
+function incrementFailureBucket(mapObj, bucketKey, now) {
+  if (!bucketKey) {
+    return { failures: 0, lockedUntil: null };
+  }
+  const existing = mapObj.get(bucketKey);
   const previousActive = existing
     && now <= existing.resetAt
     && (!existing.lockedUntil || now < existing.lockedUntil);
   const failures = (previousActive ? existing.failures : 0) + 1;
   const lockedUntil = failures >= RATE_LIMIT_CONFIG.maxLoginFailures ? now + RATE_LIMIT_CONFIG.loginLockoutMs : null;
-  loginAttemptBuckets.set(key, {
+  mapObj.set(bucketKey, {
     failures,
     resetAt: lockedUntil || (now + 10 * 60 * 1000),
     lockedUntil,
   });
+  return { failures, lockedUntil };
+}
+
+export function checkLoginLockout(ip, email) {
+  const now = Date.now();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const ipKey = `${ip}:${cleanEmail}`;
+  const ipCheck = evaluateLockBucket(loginAttemptBuckets, ipKey, now);
+  const emailCheck = cleanEmail
+    ? evaluateLockBucket(emailLoginAttemptBuckets, cleanEmail, now)
+    : { locked: false, retryAfterSec: 0, remainingAttempts: RATE_LIMIT_CONFIG.maxLoginFailures };
+
+  if (ipCheck.locked || emailCheck.locked) {
+    const retryAfterSec = Math.max(ipCheck.retryAfterSec, emailCheck.retryAfterSec, 1);
+    return {
+      locked: true,
+      retryAfterSec,
+      message: `Terlalu banyak percobaan login gagal. Akun dikunci sementara selama ${retryAfterSec} detik demi keamanan.`,
+    };
+  }
+  return {
+    locked: false,
+    remainingAttempts: Math.min(ipCheck.remainingAttempts, emailCheck.remainingAttempts),
+  };
+}
+
+export function recordLoginFailure(ip, email) {
+  const now = Date.now();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const ipKey = `${ip}:${cleanEmail}`;
+  const ipRes = incrementFailureBucket(loginAttemptBuckets, ipKey, now);
+  const emailRes = cleanEmail
+    ? incrementFailureBucket(emailLoginAttemptBuckets, cleanEmail, now)
+    : { failures: 0, lockedUntil: null };
+  const failures = Math.max(ipRes.failures, emailRes.failures);
+  const lockedUntil = ipRes.lockedUntil || emailRes.lockedUntil || null;
   return {
     failures,
     locked: Boolean(lockedUntil),
@@ -146,21 +194,28 @@ export function recordLoginFailure(ip, email) {
 }
 
 export function clearLoginFailures(ip, email) {
-  const key = `${ip}:${String(email || '').toLowerCase()}`;
-  loginAttemptBuckets.delete(key);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  loginAttemptBuckets.delete(`${ip}:${cleanEmail}`);
+  if (cleanEmail) {
+    emailLoginAttemptBuckets.delete(cleanEmail);
+  }
 }
 
 export function getRateLimiterTelemetry() {
+  const now = Date.now();
+  const ipLocks = [...loginAttemptBuckets.values()].filter((v) => v.lockedUntil && v.lockedUntil > now).length;
+  const emailLocks = [...emailLoginAttemptBuckets.values()].filter((v) => v.lockedUntil && v.lockedUntil > now).length;
   return {
     totalInFlight,
     activeIpBuckets: ipBuckets.size,
-    activeLoginLocks: [...loginAttemptBuckets.values()].filter((v) => v.lockedUntil && v.lockedUntil > Date.now()).length,
+    activeLoginLocks: Math.max(ipLocks, emailLocks),
   };
 }
 
 export function resetRateLimiterForTests() {
   ipBuckets.clear();
   loginAttemptBuckets.clear();
+  emailLoginAttemptBuckets.clear();
   inFlightByIp.clear();
   totalInFlight = 0;
 }

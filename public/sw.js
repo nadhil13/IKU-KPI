@@ -3,12 +3,13 @@
  * Menggunakan strategi Network-First dengan fallback cache agar pembaruan kode selalu mutakhir,
  * sekaligus menangani pengiriman notifikasi sistem di luar aplikasi (layar HP / status bar).
  */
-const CACHE_NAME = 'performa-itpln-pwa-v3';
+const CACHE_NAME = 'performa-itpln-pwa-v5';
 const MAX_RUNTIME_CACHE_ENTRIES = 60;
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
+  '/favicon.svg',
   '/logo_pln.png',
 ];
 
@@ -65,10 +66,11 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
 
-  // Jangan intercept endpoint API, stream SSE, version stamp deploy, atau berkas PDF berukuran besar
+  // Jangan intercept endpoint API, stream SSE, service worker, version stamp deploy, atau berkas PDF berukuran besar
   if (
     url.pathname.startsWith('/api/')
     || url.pathname === '/version.json'
+    || url.pathname === '/sw.js'
     || url.pathname.startsWith('/panduan/')
     || url.pathname.toLowerCase().endsWith('.pdf')
   ) {
@@ -81,8 +83,23 @@ self.addEventListener('fetch', (event) => {
     || url.pathname === '/index.html'
     || url.pathname === '/manifest.json';
 
+  if (isDocumentOrManifest) {
+    event.respondWith(
+      fetch(new Request(request.url, { cache: 'no-store' }))
+        .catch(async () => {
+          const cached = await caches.match('/index.html');
+          if (cached) return cached;
+          return new Response('Mode Luring PERFORMA ITPLN', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          });
+        }),
+    );
+    return;
+  }
+
   event.respondWith(
-    fetch(isDocumentOrManifest ? new Request(request, { cache: 'no-store' }) : request)
+    fetch(request)
       .then((response) => {
         if (response && response.status === 200 && response.type === 'basic') {
           const clone = response.clone();
@@ -98,10 +115,6 @@ self.addEventListener('fetch', (event) => {
       .catch(async () => {
         const cached = await caches.match(request);
         if (cached) return cached;
-        if (request.mode === 'navigate') {
-          const indexCached = await caches.match('/index.html');
-          if (indexCached) return indexCached;
-        }
         return new Response('Mode Luring PERFORMA ITPLN', {
           status: 503,
           headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -147,6 +160,12 @@ self.addEventListener('message', (event) => {
     event.waitUntil(displaySystemNotification(data.payload || {}));
   } else if (data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+  } else if (data.type === 'CLEAR_ALL_CACHES') {
+    event.waitUntil(
+      caches.keys()
+        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .catch(() => undefined),
+    );
   } else if (data.type === 'CHECK_UPDATE' && self.registration?.update) {
     event.waitUntil(self.registration.update().catch(() => undefined));
   }
@@ -175,6 +194,13 @@ self.addEventListener('notificationclick', (event) => {
       const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of windowClients) {
         if (client.url.includes(self.location.origin) && 'focus' in client) {
+          if (typeof client.navigate === 'function') {
+            try {
+              await client.navigate(targetUrl);
+            } catch {
+              // Lanjutkan fokus dan postMessage bila navigasi langsung ditolak
+            }
+          }
           await client.focus();
           client.postMessage({
             type: 'NOTIFICATION_CLICK_NAVIGATE',

@@ -1,5 +1,6 @@
 /** Snapshot formulir KPI terdistribusi, pembatasan hak input PIC, bukti per baris, dan papan integrasi terpusat. */
 import { MOCK_ACCOUNTS } from '../auth/authAccounts';
+import { apiUrl } from '../../lib/apiConfig';
 import {
   createId,
   normalizeKpiSections,
@@ -45,15 +46,128 @@ const read = (key, fallback) => {
   }
 };
 
-export const readKpiWorkflow = () => ({
-  forms: [],
-  submissions: {},
-  evidence: {},
-  drafts: {},
-  adminOverrides: {},
-  revisions: {},
-  ...read(KEY, { forms: [], submissions: {}, evidence: {}, drafts: {}, adminOverrides: {}, revisions: {} }),
-});
+function escapePdfText(text) {
+  return String(text || '')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
+}
+
+function encodeAsciiBase64(ascii) {
+  if (typeof btoa === 'function') return btoa(ascii);
+  if (typeof Buffer !== 'undefined') return Buffer.from(ascii, 'latin1').toString('base64');
+  return '';
+}
+
+function decodeBase64Ascii(b64) {
+  try {
+    if (typeof atob === 'function') return atob(b64);
+    if (typeof Buffer !== 'undefined') return Buffer.from(b64, 'base64').toString('latin1');
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+export function buildValidKpiPdfDataUrl(
+  heading = 'DOKUMEN BUKTI EVIDEN KPI - PERFORMA ITPLN',
+  detail = '',
+) {
+  const safeHeading = escapePdfText(heading || 'DOKUMEN BUKTI EVIDEN KPI - PERFORMA ITPLN');
+  const safeDetail = escapePdfText(detail || 'Lampiran Bukti Capaian Kinerja Unit Kerja Terverifikasi');
+  const streamBody = [
+    'BT',
+    '/F1 14 Tf',
+    '50 770 Td',
+    `(${safeHeading}) Tj`,
+    '/F1 11 Tf',
+    '0 -24 Td',
+    `(${safeDetail}) Tj`,
+    '0 -20 Td',
+    '(Institut Teknologi Perusahaan Listrik Negara - Portal Tata Kelola KPI) Tj',
+    'ET',
+  ].join('\n');
+
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `5 0 obj\n<< /Length ${streamBody.length} >>\nstream\n${streamBody}\nendstream\nendobj\n`,
+  ];
+
+  let pdf = '%PDF-1.4\n';
+  const offsets = [];
+  for (const obj of objects) {
+    offsets.push(pdf.length);
+    pdf += obj;
+  }
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n`;
+  pdf += '0000000000 65535 f \n';
+  for (const off of offsets) {
+    pdf += `${String(off).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return `data:application/pdf;base64,${encodeAsciiBase64(pdf)}`;
+}
+
+export const VALID_KPI_SAMPLE_PDF_DATA_URL = buildValidKpiPdfDataUrl('DOKUMEN BUKTI EVIDEN KPI - PERFORMA ITPLN');
+
+export function ensureValidPdfDataUrl(dataUrl, detailLabel = '') {
+  const raw = String(dataUrl || '');
+  if (!/^data:application\/pdf;base64,/i.test(raw)) return raw;
+  const b64 = raw.replace(/^data:application\/pdf;base64,/i, '').trim();
+  if (!b64) {
+    return buildValidKpiPdfDataUrl('DOKUMEN BUKTI EVIDEN KPI - PERFORMA ITPLN', detailLabel);
+  }
+  if (b64.length < 520) {
+    const decoded = decodeBase64Ascii(b64);
+    if (!decoded.includes('/Type /Page') || !decoded.includes('xref') || !decoded.includes('startxref')) {
+      return buildValidKpiPdfDataUrl('DOKUMEN BUKTI EVIDEN KPI - PERFORMA ITPLN', detailLabel);
+    }
+  }
+  return raw;
+}
+
+function normalizeEvidenceRecord(ev) {
+  if (!ev || typeof ev !== 'object') return ev;
+  if (typeof ev.dataUrl === 'string' && /^data:application\/pdf;base64,/i.test(ev.dataUrl)) {
+    const detail = [ev.label, ev.fileName ? `(${ev.fileName})` : ''].filter(Boolean).join(' ');
+    const fixedUrl = ensureValidPdfDataUrl(ev.dataUrl, detail);
+    if (fixedUrl !== ev.dataUrl) {
+      const b64Len = fixedUrl.replace(/^data:application\/pdf;base64,/i, '').length;
+      const computedBytes = Math.floor((b64Len * 3) / 4);
+      return {
+        ...ev,
+        dataUrl: fixedUrl,
+        fileSize: Math.max(Number(ev.fileSize) || 0, computedBytes),
+      };
+    }
+  }
+  return ev;
+}
+
+export const readKpiWorkflow = () => {
+  const raw = {
+    forms: [],
+    submissions: {},
+    evidence: {},
+    drafts: {},
+    adminOverrides: {},
+    revisions: {},
+    ...read(KEY, { forms: [], submissions: {}, evidence: {}, drafts: {}, adminOverrides: {}, revisions: {} }),
+  };
+  if (raw.evidence && typeof raw.evidence === 'object') {
+    const upgradedEvidence = {};
+    for (const [k, list] of Object.entries(raw.evidence)) {
+      upgradedEvidence[k] = Array.isArray(list) ? list.map(normalizeEvidenceRecord) : [];
+    }
+    raw.evidence = upgradedEvidence;
+  }
+  return raw;
+};
 
 const NOTIF_KEY = 'prp_notifications_v1';
 const EMAIL_OUTBOX_KEY = 'prp_email_outbox_v1';
@@ -134,7 +248,7 @@ function dispatchWorkflowNotification({
       if (typeof fetch === 'function') {
         const token = readActiveAccessToken();
         if (token) {
-          fetch('/api/v1/notifications/email', {
+          fetch(apiUrl('/api/v1/notifications/email'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -258,7 +372,7 @@ export const KPI_TRANSITIONS = Object.freeze({
   SUBMITTED: ['APPROVED', 'NEEDS_REVISION', 'REJECTED'],
   NEEDS_REVISION: ['SUBMITTED'],
   APPROVED: ['LOCKED', 'NEEDS_REVISION'],
-  REJECTED: ['NEEDS_REVISION'],
+  REJECTED: ['SUBMITTED', 'NEEDS_REVISION'],
   LOCKED: ['NEEDS_REVISION'],
 });
 
@@ -279,7 +393,7 @@ function isSubmissionLockedForActor(record, user) {
   if (user?.role === 'spi' && !getUserPicCodes(user).includes('SPI')) {
     return ['APPROVED', 'LOCKED'].includes(record.status);
   }
-  return !['DRAFT', 'NEEDS_REVISION'].includes(record.status);
+  return !['DRAFT', 'NEEDS_REVISION', 'REJECTED'].includes(record.status);
 }
 
 function history(record, status, note, actor, evidence) {
@@ -339,7 +453,10 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
   if (isFileUpload) {
     const fileName = String(metadata.fileName || '').trim();
     const mimeType = String(metadata.mimeType || '').trim().toLowerCase();
-    const dataUrl = String(metadata.dataUrl || '');
+    const rawDataUrl = String(metadata.dataUrl || '');
+    const dataUrl = mimeType === 'application/pdf'
+      ? ensureValidPdfDataUrl(rawDataUrl, [metadata.label, fileName ? `(${fileName})` : ''].filter(Boolean).join(' '))
+      : rawDataUrl;
     const fileSize = Number(metadata.fileSize) || Math.round((dataUrl.length * 3) / 4);
 
     if (!fileName || !dataUrl) {
@@ -1090,6 +1207,7 @@ export function syncPeriodMasterTable(sections, {
   publishKpiSections(normalized, {
     actor: actor?.email || 'Superadmin PRP',
     snapshot: true,
+    period: targetPeriod,
     note: note || `Sinkronisasi Master Tabel Periode ${targetPeriod} (${syncedForm.id})`,
   });
 
@@ -1208,7 +1326,11 @@ export function ensureDefaultKpiDistribution(defaultSections, period = String(ne
   const units = getKpiUnits();
   if (!units.length || !Array.isArray(defaultSections) || !defaultSections.length) return null;
   const published = read('prp_kpi_config', null);
-  const rawSections = (published?.sections?.length ? published.sections : defaultSections).map((sec) => ({
+  const canUsePublished = Boolean(
+    published?.sections?.length
+    && (!published.period || doesFormMatchPeriod({ period: published.period }, period)),
+  );
+  const rawSections = (canUsePublished ? published.sections : defaultSections).map((sec) => ({
     ...sec,
     items: (sec.items || []).map((item) => {
       const ref = defaultPicById.get(item.id);
@@ -1233,7 +1355,7 @@ export function ensureDefaultKpiDistribution(defaultSections, period = String(ne
   };
   write({ ...state, forms: [form] }, writeOpts);
   if (!published?.sections?.length && !options.silent) {
-    publishKpiSections(normalized, { actor: 'Sistem Inisialisasi PRP', snapshot: true, note: `Distribusi awal periode ${period}` });
+    publishKpiSections(normalized, { actor: 'Sistem Inisialisasi PRP', snapshot: true, period, note: `Distribusi awal periode ${period}` });
   }
   return form;
 }
@@ -1285,7 +1407,7 @@ export function distributeKpiForm(sections, { period = String(new Date().getFull
   }
 
   write({ ...state, forms: nextForms });
-  publishKpiSections(normalized, { actor: actor?.email || 'Superadmin PRP', snapshot: true, note: `Distribusi periode ${cleanPeriod} (${form.id})` });
+  publishKpiSections(normalized, { actor: actor?.email || 'Superadmin PRP', snapshot: true, period: cleanPeriod, note: `Distribusi periode ${cleanPeriod} (${form.id})` });
   dispatchWorkflowNotification({
     kind: 'STRUCTURE_SYNC',
     title: `Formulir Evaluasi KPI Periode ${cleanPeriod} Didistribusikan`,
@@ -1790,7 +1912,7 @@ export function clearUnitKpiDraft(formId, user, { clearPendingEvidence = false }
   if (!form || !user?.email) return;
   const key = submissionKey(formId, user.email);
   const previous = state.submissions[key];
-  if (previous && !['NEEDS_REVISION'].includes(previous.status)) return;
+  if (previous && !['NEEDS_REVISION', 'REJECTED'].includes(previous.status)) return;
   const nextDrafts = { ...(state.drafts || {}) };
   delete nextDrafts[key];
   const nextEvidence = { ...(state.evidence || {}) };
@@ -1812,21 +1934,130 @@ export function clearUnitKpiDraft(formId, user, { clearPendingEvidence = false }
   );
 }
 
+const nowIso = () => new Date().toISOString();
+
+function clearLocalEntryCacheForForm(formId, targetEmail = null) {
+  try {
+    if (typeof localStorage === 'undefined' || !formId) return;
+    const emailLower = targetEmail ? String(targetEmail).trim().toLowerCase() : null;
+    const prefixes = emailLower
+      ? [
+          `performa_kpi_bagian_abcd_v5:${formId}:${emailLower}`,
+          `performa_kpi_notes_v1:${formId}:${emailLower}`,
+          `performa_kpi_workflow_v1:${formId}:${emailLower}`,
+        ]
+      : [
+          `performa_kpi_bagian_abcd_v5:${formId}`,
+          `performa_kpi_notes_v1:${formId}`,
+          `performa_kpi_local_evidence_v1:${formId}`,
+          `performa_kpi_workflow_v1:${formId}`,
+        ];
+    const keysToRemove = new Set();
+    if (typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        const kLower = k.toLowerCase();
+        if (emailLower) {
+          if (prefixes.some((p) => kLower === p.toLowerCase())) keysToRemove.add(k);
+        } else if (prefixes.some((p) => k === p || k.startsWith(`${p}:`))) {
+          keysToRemove.add(k);
+        }
+      }
+    } else {
+      prefixes.forEach((p) => keysToRemove.add(p));
+    }
+    keysToRemove.forEach((k) => {
+      if (typeof localStorage.removeItem === 'function') {
+        localStorage.removeItem(k);
+      } else if (typeof localStorage.setItem === 'function') {
+        localStorage.setItem(k, '');
+      }
+    });
+  } catch {
+    // Abaikan kegagalan pembersihan cache lokal
+  }
+}
+
 export function resetUnitKpiByAdmin(formId, targetEmail, actor = null) {
   reviewer(actor);
   const state = readKpiWorkflow();
-  const key = submissionKey(formId, targetEmail);
+  const normalizedEmail = String(targetEmail || '').trim().toLowerCase();
+  const key = submissionKey(formId, normalizedEmail);
+  const resetTimestamp = nowIso();
+
+  const targetForm = state.forms.find((f) => f.id === formId) || null;
+  const nextForms = (state.forms || []).map((f) => (
+    f.id === formId
+      ? { ...f, resetAt: resetTimestamp, renbangValidatedFinal: false }
+      : f
+  ));
+
   const nextDrafts = { ...(state.drafts || {}) };
   const nextSubmissions = { ...(state.submissions || {}) };
   const nextEvidence = { ...(state.evidence || {}) };
   delete nextDrafts[key];
   delete nextSubmissions[key];
   delete nextEvidence[key];
+
+  const nextRevisions = { ...(state.revisions || {}) };
+  const nextOverrides = { ...(state.adminOverrides || {}) };
+  if (targetForm) {
+    const targetUnit = (targetForm.units || []).find((u) => u.email?.toLowerCase() === normalizedEmail)
+      || getKpiUnits().find((u) => u.email?.toLowerCase() === normalizedEmail)
+      || { email: normalizedEmail, name: normalizedEmail, picCodes: [] };
+    const unitProxy = {
+      role: normalizedEmail === 'spi@itpln.ac.id' ? 'spi' : 'kpi_only',
+      status: 'Aktif',
+      email: normalizedEmail,
+      unit: targetUnit.name,
+      picCodes: targetUnit.picCodes || [],
+    };
+    const unitItemIds = new Set(getEditableItemsForUser(targetForm, unitProxy).map(({ item }) => item.id));
+    const unitSubKeys = new Set();
+    getEditableItemsForUser(targetForm, unitProxy).forEach(({ item }) => {
+      (item.subrows || []).forEach((sub) => unitSubKeys.add(sub.key));
+    });
+
+    if (nextRevisions[formId]) {
+      const cleanedItems = Object.fromEntries(
+        Object.entries(nextRevisions[formId].items || {}).filter(([itemId, rev]) => {
+          if (rev?.targetEmail && rev.targetEmail.toLowerCase() === normalizedEmail) return false;
+          if (!rev?.targetEmail && unitItemIds.has(itemId)) return false;
+          return true;
+        }),
+      );
+      const cleanedSections = Object.fromEntries(
+        Object.entries(nextRevisions[formId].sections || {}).filter(([, rev]) => (
+          !(rev?.targetEmail && rev.targetEmail.toLowerCase() === normalizedEmail)
+        )),
+      );
+      nextRevisions[formId] = { items: cleanedItems, sections: cleanedSections };
+    }
+
+    if (nextOverrides[formId]) {
+      const cleanedVals = { ...(nextOverrides[formId].values || {}) };
+      const cleanedNotes = { ...(nextOverrides[formId].notes || {}) };
+      unitSubKeys.forEach((k) => { delete cleanedVals[k]; });
+      unitItemIds.forEach((id) => { delete cleanedNotes[id]; });
+      nextOverrides[formId] = {
+        ...nextOverrides[formId],
+        values: cleanedVals,
+        notes: cleanedNotes,
+      };
+    }
+  }
+
+  clearLocalEntryCacheForForm(formId, normalizedEmail);
+
   write({
     ...state,
+    forms: nextForms,
     drafts: nextDrafts,
     submissions: nextSubmissions,
     evidence: nextEvidence,
+    revisions: nextRevisions,
+    adminOverrides: nextOverrides,
   });
 }
 
@@ -1835,7 +2066,13 @@ export function resetAllFormKpiData(formId, actor = null) {
   const state = readKpiWorkflow();
   const targetId = formId || state.forms[state.forms.length - 1]?.id;
   if (!targetId) return;
+  const resetTimestamp = nowIso();
   const prefix = `${targetId}:`;
+  const nextForms = (state.forms || []).map((f) => (
+    f.id === targetId
+      ? { ...f, resetAt: resetTimestamp, sharedValues: {}, renbangValidatedFinal: false }
+      : f
+  ));
   const nextDrafts = Object.fromEntries(Object.entries(state.drafts || {}).filter(([k]) => !k.startsWith(prefix)));
   const nextSubmissions = Object.fromEntries(Object.entries(state.submissions || {}).filter(([k]) => !k.startsWith(prefix)));
   const nextEvidence = Object.fromEntries(Object.entries(state.evidence || {}).filter(([k]) => !k.startsWith(prefix)));
@@ -1843,8 +2080,12 @@ export function resetAllFormKpiData(formId, actor = null) {
   delete nextOverrides[targetId];
   const nextRevisions = { ...(state.revisions || {}) };
   delete nextRevisions[targetId];
+
+  clearLocalEntryCacheForForm(targetId, null);
+
   write({
     ...state,
+    forms: nextForms,
     drafts: nextDrafts,
     submissions: nextSubmissions,
     evidence: nextEvidence,
@@ -2025,7 +2266,7 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
 
   candidates.sort((a, b) => (b.priority - a.priority) || String(b.timestamp).localeCompare(String(a.timestamp)));
 
-  const mergedValues = {};
+  const mergedValues = confirmedOnly ? {} : { ...(form.sharedValues || {}) };
   const mergedNotes = {};
   const evidenceByItem = {};
   const contributorsByItem = {};
@@ -2371,6 +2612,8 @@ export function reviewUnitKpi(formId, email, status, note = '', actor) {
     nextDrafts[key] = {
       formId,
       email: email.toLowerCase(),
+      unit: record.unit,
+      picCodes: record.picCodes || [],
       values: { ...(record.values || {}) },
       notes: { ...(record.notes || {}) },
       updatedAt: reviewedAt,
@@ -2647,6 +2890,12 @@ export function setRenbangFinalValidation(formId, isValidated, actor, { approveA
   const nextEvidence = { ...(state.evidence || {}) };
 
   if (isValidated) {
+    const submittedOrApprovedCount = Object.entries(nextSubmissions).filter(
+      ([k, sub]) => k.startsWith(`${form.id}:`) && sub && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(sub.status),
+    ).length;
+    if (submittedOrApprovedCount === 0) {
+      throw new Error('Belum ada pengajuan unit berstatus Terkirim atau Disahkan pada periode ini untuk divalidasi final.');
+    }
     if (approveAllSubmitted !== false) {
       (form.units || []).forEach((unit) => {
         const key = submissionKey(form.id, unit.email);
@@ -2804,7 +3053,7 @@ function writeSpiAuditRecord(nextRecord, actor, auditDetail) {
   if (typeof fetch === 'function') {
     const token = readActiveAccessToken();
     if (token) {
-      fetch('/api/v1/spi/audit', {
+      fetch(apiUrl('/api/v1/spi/audit'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

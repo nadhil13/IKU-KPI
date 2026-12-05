@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, Calendar, ClipboardCheck, Download, History, Plus, RotateCcw, Settings2, Table2, Upload } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, Calendar, ChevronDown, ChevronUp, ClipboardCheck, Download, History, Plus, RotateCcw, Settings2, Table2 } from 'lucide-react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { readMergedUsers } from '../../auth/authAccounts';
 import KPITableDesigner from '../../kpi/components/KPITableDesigner';
@@ -17,6 +16,7 @@ import {
   subscribeNotifications,
 } from '../notificationStore';
 import { useAuth } from '../../auth/hooks/useAuth';
+import { prefersReducedMotion, runArchitecturalMotion } from '../../../lib/smoothScroll';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -73,6 +73,7 @@ function PeriodRow({ period, globalDeadline, onUpdate }) {
       <div className="gov-period-cell">
         <span className="gov-period-field-label">Nama Periode</span>
         <input
+          name={`period_label_${period.id}`}
           aria-label={`Nama periode ${period.label}`}
           value={labelVal}
           onChange={(event) => setDraft((prev) => ({ ...prev, label: event.target.value }))}
@@ -82,6 +83,7 @@ function PeriodRow({ period, globalDeadline, onUpdate }) {
       <div className="gov-period-cell">
         <span className="gov-period-field-label">Tanggal Mulai</span>
         <input
+          name={`period_start_${period.id}`}
           aria-label={`Tanggal mulai ${period.label}`}
           type="date"
           value={startVal}
@@ -95,6 +97,7 @@ function PeriodRow({ period, globalDeadline, onUpdate }) {
       <div className="gov-period-cell">
         <span className="gov-period-field-label">Tanggal Akhir</span>
         <input
+          name={`period_end_${period.id}`}
           aria-label={`Tanggal akhir ${period.label}`}
           type="date"
           value={endVal}
@@ -108,6 +111,7 @@ function PeriodRow({ period, globalDeadline, onUpdate }) {
       <div className="gov-period-cell">
         <span className="gov-period-field-label">Tenggat Pengisian</span>
         <input
+          name={`period_deadline_${period.id}`}
           aria-label={`Tenggat periode opsional ${period.label}`}
           type="datetime-local"
           value={deadlineVal}
@@ -124,6 +128,7 @@ function PeriodRow({ period, globalDeadline, onUpdate }) {
       <div className="gov-period-cell">
         <span className="gov-period-field-label">Status Siklus</span>
         <select
+          name={`period_status_${period.id}`}
           aria-label={`Status periode ${period.label}`}
           value={period.status}
           onChange={(event) => onUpdate(period.id, 'status', event.target.value)}
@@ -139,6 +144,8 @@ function PeriodRow({ period, globalDeadline, onUpdate }) {
           <label>
             <input
               type="checkbox"
+              name={`period_open_${period.id}`}
+              aria-label={`Buka akses input untuk ${period.label}`}
               checked={period.inputOpen !== false}
               onChange={(event) => onUpdate(period.id, 'inputOpen', event.target.checked)}
             />
@@ -187,6 +194,7 @@ export default function PRPGovernance() {
   const [search, setSearch] = useState('');
   const [auditFilter, setAuditFilter] = useState({ action: '', actor: '', from: '', to: '' });
   const [kpiSelected, setKpiSelected] = useState(null);
+  const [showAllLoginSummary, setShowAllLoginSummary] = useState(false);
 
   useEffect(() => {
     const refresh = () => {
@@ -233,7 +241,15 @@ export default function PRPGovernance() {
   const filteredGlobalNotifs = useMemo(() => {
     const q = notifSearch.trim().toLowerCase();
     return globalNotifs.filter((n) => {
-      if (notifKindFilter && n.kind !== notifKindFilter) return false;
+      if (notifKindFilter) {
+        if (notifKindFilter === 'WORKFLOW') {
+          if (n.kind !== 'WORKFLOW' && n.kind !== 'SUBMISSION_STATUS') return false;
+        } else if (notifKindFilter === 'STRUCTURE_SYNC') {
+          if (n.kind !== 'STRUCTURE_SYNC' && n.kind !== 'TABLE_SYNC') return false;
+        } else if (n.kind !== notifKindFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
       return `${n.title} ${n.message} ${n.actorName} ${n.actorEmail} ${n.targetValue} ${(n.targetEmails || []).join(' ')}`.toLowerCase().includes(q);
     });
@@ -252,25 +268,24 @@ export default function PRPGovernance() {
     );
   });
 
-  /** Unduh audit terfilter sebagai berkas JSON atau CSV (CSV aman untuk koma/kutip & formula injection). */
-  const downloadAudit = (format) => {
+  /** Unduh audit terfilter sebagai berkas CSV siap buka di Microsoft Excel (aman terhadap koma/kutip & formula injection). */
+  const downloadAuditCsv = () => {
     const cell = (value) => {
       const raw = String(value ?? '');
       const safe = /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
       return `"${safe.replace(/"/g, '""')}"`;
     };
-    const body =
-      format === 'csv'
-        ? ['waktu,aksi,pelaku,detail', ...filteredAudit.map((item) => [item.at, item.action, item.actor, item.detail].map(cell).join(','))].join('\r\n')
-        : JSON.stringify(filteredAudit, null, 2);
-    const type = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json';
-    const url = URL.createObjectURL(new Blob([format === 'csv' ? '\ufeff' + body : body], { type }));
+    const body = [
+      'waktu,aksi,pelaku,detail',
+      ...filteredAudit.map((item) => [item.at, item.action, item.actor, item.detail].map(cell).join(',')),
+    ].join('\r\n');
+    const url = URL.createObjectURL(new Blob(['\ufeff' + body], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `prp-audit.${format}`;
+    anchor.download = 'prp-audit-log.csv';
     anchor.click();
     URL.revokeObjectURL(url);
-    writeAudit('EXPORT_AUDIT', `${filteredAudit.length} entri (${format.toUpperCase()})`, actor);
+    writeAudit('EXPORT_AUDIT', `${filteredAudit.length} entri (CSV)`, actor);
   };
 
   const validatePeriods = (items) => {
@@ -317,31 +332,16 @@ export default function PRPGovernance() {
     if (items.filter((period) => period.status === 'Active').length > 1) throw new Error('Hanya satu periode boleh aktif.');
   };
 
-  // Entrance Masthead Choreography
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      return undefined;
-    }
+  useEffect(() => {
+    if (!pageRef.current) return undefined;
+    return runArchitecturalMotion(pageRef.current, {
+      heroSelector: '.gov-title-line, .gov-reveal',
+      lineSelector: '.gov-keyline',
+    });
+  }, []);
 
-    const tl = gsap.timeline({ defaults: { ease: 'expo.out' } });
-    tl.fromTo('.gov-title-line', { yPercent: 115 }, { yPercent: 0, duration: 0.78, stagger: 0.06 })
-      .fromTo(
-        '.gov-reveal',
-        { y: 12, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.55, stagger: 0.04, clearProps: 'transform' },
-        '-=0.5'
-      )
-      .fromTo(
-        '.gov-keyline',
-        { scaleX: 0 },
-        { scaleX: 1, transformOrigin: 'left center', duration: 0.85, ease: 'expo.inOut' },
-        '-=0.55'
-      );
-  }, { scope: pageRef });
-
-  // Sliding Underline Bar + Stage Transition saat berpindah sub-tab
-  const syncTabUnderline = () => {
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const syncTabUnderline = useCallback(() => {
+    const reduced = prefersReducedMotion();
     if (!tabBarRef.current || !tabLineRef.current) return;
     const activeBtn = tabBarRef.current.querySelector('[data-tab-active="true"]');
     if (!activeBtn) return;
@@ -350,30 +350,42 @@ export default function PRPGovernance() {
       y: activeBtn.offsetTop + activeBtn.offsetHeight - 2.5,
       width: activeBtn.offsetWidth,
       opacity: 1,
-      duration: reduced ? 0 : 0.36,
+      duration: reduced ? 0 : 0.32,
       ease: 'expo.out',
       overwrite: 'auto',
     });
-  };
+  }, []);
 
-  useGSAP(() => {
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  useEffect(() => {
     syncTabUnderline();
-
-    if (reduced || !tabStageRef.current) return undefined;
-    gsap.fromTo(
-      tabStageRef.current,
-      { opacity: 0, y: 14 },
-      {
-        opacity: 1,
-        y: 0,
-        duration: 0.45,
-        ease: 'expo.out',
-        clearProps: 'transform',
-        onComplete: () => ScrollTrigger.refresh(),
+    const stage = tabStageRef.current;
+    let stageTween = null;
+    if (stage) {
+      if (prefersReducedMotion()) {
+        gsap.set(stage, { opacity: 1, clearProps: 'transform' });
+      } else {
+        stageTween = gsap.fromTo(
+          stage,
+          { opacity: 0.88, y: 8 },
+          {
+            opacity: 1,
+            y: 0,
+            duration: 0.28,
+            ease: 'expo.out',
+            clearProps: 'transform',
+            overwrite: 'auto',
+          },
+        );
       }
-    );
-  }, { dependencies: [activeTab] });
+    }
+    const refreshTimer = window.setTimeout(() => {
+      ScrollTrigger.refresh();
+    }, 90);
+    return () => {
+      window.clearTimeout(refreshTimer);
+      if (stageTween) stageTween.kill();
+    };
+  }, [activeTab, syncTabUnderline]);
 
   useEffect(() => {
     const bar = tabBarRef.current;
@@ -389,7 +401,23 @@ export default function PRPGovernance() {
       window.removeEventListener('resize', handleResize);
       if (ro) ro.disconnect();
     };
-  }, [activeTab]);
+  }, [activeTab, syncTabUnderline]);
+
+  const handleTabKeyDown = (event, currentIndex) => {
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % TABS.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + TABS.length) % TABS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = TABS.length - 1;
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      const targetTab = TABS[nextIndex];
+      selectTab(targetTab.id);
+      requestAnimationFrame(() => {
+        document.getElementById(`gov-tab-${targetTab.id}`)?.focus();
+      });
+    }
+  };
 
   const activePeriod = useMemo(
     () => periods.find((period) => period.status === 'Active') || periods[0],
@@ -464,45 +492,6 @@ export default function PRPGovernance() {
       },
     ]);
 
-  const exportData = () => {
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify({ periods, audit }, null, 2)], { type: 'application/json' })
-    );
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'prp-governance.json';
-    anchor.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const importData = (event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const data = JSON.parse(reader.result);
-        validatePeriods(data.periods);
-        const clean = data.periods.map(
-          ({ id, label, start, end, status, inputOpen, submissionDeadline = '' }) => ({
-            id,
-            label,
-            start,
-            end,
-            status,
-            inputOpen,
-            submissionDeadline,
-          })
-        );
-        savePeriods(clean, `Import ${clean.length} periode; audit file diabaikan`);
-      } catch (error) {
-        setFeedback(`Import ditolak: ${error.message}`);
-      }
-    };
-    reader.readAsText(file);
-    event.target.value = '';
-  };
-
   return (
     <section ref={pageRef} className="governance-page">
       <style>{`
@@ -543,13 +532,11 @@ export default function PRPGovernance() {
           color: #072534;
         }
         .gov-title-mask {
-          overflow: hidden;
           display: block;
           padding-bottom: 0.05em;
         }
         .gov-title-line {
           display: block;
-          will-change: transform;
         }
         .gov-lede {
           max-width: 680px;
@@ -909,15 +896,6 @@ export default function PRPGovernance() {
             Pengaturan struktur sel Excel tabel dinamis KPI, pusat review dan pengesahan capaian seluruh unit (termasuk Batal Sahkan), panel notifikasi global, audit trail login, serta mode pemeliharaan sistem.
           </p>
         </div>
-        <div className="gov-reveal" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <button type="button" className="gov-button" onClick={exportData}>
-            <Download size={14} /> Ekspor JSON
-          </button>
-          <label className="gov-button">
-            <Upload size={14} /> Impor JSON
-            <input className="gov-sr-only" type="file" accept="application/json" onChange={importData} />
-          </label>
-        </div>
       </div>
 
       <div className="gov-keyline" />
@@ -925,7 +903,7 @@ export default function PRPGovernance() {
       <div className="gov-layout">
         <div className="gov-tabs gov-reveal">
           <div ref={tabBarRef} role="tablist" aria-label="Sub-modul tata kelola PRP" className="gov-tabs-list">
-            {TABS.map(({ idx, id, label, icon: TabIcon }) => {
+            {TABS.map(({ idx, id, label, icon: TabIcon }, tabIdx) => {
               const isSelected = activeTab === id;
               return (
                 <button
@@ -933,10 +911,13 @@ export default function PRPGovernance() {
                   id={`gov-tab-${id}`}
                   role="tab"
                   aria-selected={isSelected}
+                  aria-controls="gov-active-tabpanel"
+                  tabIndex={isSelected ? 0 : -1}
                   type="button"
                   data-tab-active={isSelected ? 'true' : undefined}
                   className={`gov-tab ${isSelected ? 'active' : ''}`}
                   onClick={() => selectTab(id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, tabIdx)}
                 >
                   {TabIcon && <TabIcon size={14} />}
                   <span className="gov-tab-idx">{idx}</span>
@@ -948,7 +929,7 @@ export default function PRPGovernance() {
           </div>
         </div>
 
-        <div ref={tabStageRef} role="tabpanel" aria-labelledby={`gov-tab-${activeTab}`} style={{ minWidth: 0, width: '100%', maxWidth: '100%' }}>
+        <div id="gov-active-tabpanel" ref={tabStageRef} role="tabpanel" aria-labelledby={`gov-tab-${activeTab}`} style={{ minWidth: 0, width: '100%', maxWidth: '100%' }}>
           {feedback && (
             <div role="status" aria-live="polite" className="gov-feedback-banner">
               {feedback}
@@ -1001,7 +982,7 @@ export default function PRPGovernance() {
                 <div>
                   <h2>Panel Notifikasi Global (Riwayat Pengajuan &amp; Catatan Revisi Terpusat)</h2>
                   <span>
-                    {globalNotifs.length} aktivitas terekam · {globalNotifs.filter((n) => n.kind === 'SUBMISSION_STATUS').length} pengajuan masuk · {globalNotifs.filter((n) => n.kind === 'REVISION').length} catatan revisi/batal sahkan · {emailOutbox.length} log email tercatat
+                    {globalNotifs.length} aktivitas terekam · {globalNotifs.filter((n) => n.kind === 'WORKFLOW' || n.kind === 'SUBMISSION_STATUS').length} alur pengajuan · {globalNotifs.filter((n) => n.kind === 'REVISION').length} catatan revisi/batal sahkan · {emailOutbox.length} log email tercatat
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -1028,6 +1009,8 @@ export default function PRPGovernance() {
                 }}
               >
                 <input
+                  id="gov-notif-search"
+                  name="notif_search"
                   className="gov-field"
                   type="search"
                   aria-label="Cari riwayat notifikasi global"
@@ -1036,17 +1019,19 @@ export default function PRPGovernance() {
                   onChange={(e) => setNotifSearch(e.target.value)}
                 />
                 <select
+                  id="gov-notif-kind"
+                  name="notif_kind"
                   className="gov-field"
                   aria-label="Filter kategori notifikasi"
                   value={notifKindFilter}
                   onChange={(e) => setNotifKindFilter(e.target.value)}
                 >
                   <option value="">Semua kategori aktivitas</option>
-                  <option value="SUBMISSION_STATUS">Pengajuan Data KPI Masuk (Submit Otomatis)</option>
+                  <option value="WORKFLOW">Alur Pengajuan &amp; Pengesahan KPI (Workflow)</option>
                   <option value="REVISION">Catatan Revisi Eviden / Baris &amp; Batal Sahkan</option>
                   <option value="BROADCAST">Siaran Instruksi Admin</option>
-                  <option value="STRUCTURE_SYNC">Sinkronisasi Tabel &amp; Periode</option>
-                  <option value="SYSTEM">Pembaruan Status Sistem</option>
+                  <option value="STRUCTURE_SYNC">Sinkronisasi Struktur Tabel KPI</option>
+                  <option value="PERIOD_STATUS">Status &amp; Tenggat Periode Evaluasi</option>
                 </select>
               </div>
 
@@ -1057,7 +1042,16 @@ export default function PRPGovernance() {
               ) : (
                 filteredGlobalNotifs.map((n) => {
                   const isRev = n.kind === 'REVISION';
-                  const isSub = n.kind === 'SUBMISSION_STATUS';
+                  const isSub = n.kind === 'SUBMISSION_STATUS' || n.kind === 'WORKFLOW';
+                  const kindBadgeLabel = {
+                    REVISION: 'CATATAN REVISI',
+                    WORKFLOW: 'ALUR PENGAJUAN',
+                    SUBMISSION_STATUS: 'ALUR PENGAJUAN',
+                    BROADCAST: 'SIARAN ADMIN',
+                    STRUCTURE_SYNC: 'SINKRONISASI TABEL',
+                    TABLE_SYNC: 'SINKRONISASI TABEL',
+                    PERIOD_STATUS: 'STATUS PERIODE',
+                  }[n.kind] || n.kind;
                   return (
                     <div
                       key={n.id}
@@ -1075,7 +1069,7 @@ export default function PRPGovernance() {
                             display: 'block',
                           }}
                         >
-                          {isRev ? 'CATATAN_REVISI' : isSub ? 'PENGAJUAN_UNIT' : n.kind}
+                          {kindBadgeLabel}
                         </strong>
                         <small style={{ display: 'block', color: '#475569', marginTop: '2px', fontSize: '0.71rem' }}>
                           Oleh: {n.actorName || n.actorEmail || 'Sistem'}
@@ -1151,19 +1145,31 @@ export default function PRPGovernance() {
                 <div className="gov-table-head">
                   <div>
                     <h2>Rekap Waktu Login Terakhir Pengguna (Admin, SPI, &amp; Unit Kerja)</h2>
-                    <span>Timestamp login terakhir setiap akun terdaftar pada Portal KPI ITPLN</span>
+                    <span>Timestamp login terakhir setiap akun terdaftar pada Portal KPI ITPLN ({loginSummaryRows.length} akun)</span>
                   </div>
-                  <button
-                    type="button"
-                    className="gov-button"
-                    onClick={() => setAuditFilter((f) => ({ ...f, action: f.action === 'LOGIN_BERHASIL' ? '' : 'LOGIN_BERHASIL' }))}
-                  >
-                    <History size={14} />
-                    <span>{auditFilter.action === 'LOGIN_BERHASIL' ? 'Tampilkan Semua Aktivitas' : 'Saring Log Login Saja'}</span>
-                  </button>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    {loginSummaryRows.length > 8 && (
+                      <button
+                        type="button"
+                        className="gov-button"
+                        onClick={() => setShowAllLoginSummary((prev) => !prev)}
+                      >
+                        {showAllLoginSummary ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                        <span>{showAllLoginSummary ? 'Ringkas' : `Tampilkan Semua (${loginSummaryRows.length})`}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="gov-button"
+                      onClick={() => setAuditFilter((f) => ({ ...f, action: f.action === 'LOGIN_BERHASIL' ? '' : 'LOGIN_BERHASIL' }))}
+                    >
+                      <History size={14} />
+                      <span>{auditFilter.action === 'LOGIN_BERHASIL' ? 'Tampilkan Semua Aktivitas' : 'Saring Log Login Saja'}</span>
+                    </button>
+                  </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.65rem', padding: '0.95rem 1.25rem' }}>
-                  {loginSummaryRows.slice(0, 8).map((u) => (
+                  {(showAllLoginSummary ? loginSummaryRows : loginSummaryRows.slice(0, 8)).map((u) => (
                     <div key={u.email} style={{ padding: '0.7rem 0.85rem', borderRadius: '6px', border: '1px solid #D8E4EA', background: '#F7FAFB' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
                         <strong style={{ fontSize: '0.78rem', color: '#072534' }}>{u.unit}</strong>
@@ -1190,11 +1196,8 @@ export default function PRPGovernance() {
                   <button type="button" className="gov-button" onClick={() => selectTab('settings')}>
                     <Settings2 size={14} /> Kebijakan Sistem
                   </button>
-                  <button type="button" className="gov-button" onClick={() => downloadAudit('csv')}>
-                    <Download size={14} /> Ekspor CSV ({filteredAudit.length})
-                  </button>
-                  <button type="button" className="gov-button" onClick={() => downloadAudit('json')}>
-                    <Download size={14} /> Ekspor JSON
+                  <button type="button" className="gov-button" onClick={downloadAuditCsv}>
+                    <Download size={14} /> Unduh Log Audit CSV ({filteredAudit.length})
                   </button>
                 </div>
               </div>
@@ -1209,6 +1212,8 @@ export default function PRPGovernance() {
                 }}
               >
                 <input
+                  id="gov-audit-search"
+                  name="audit_search"
                   className="gov-field"
                   type="search"
                   aria-label="Cari audit"
@@ -1217,6 +1222,8 @@ export default function PRPGovernance() {
                   onChange={(event) => setSearch(event.target.value)}
                 />
                 <select
+                  id="gov-audit-action"
+                  name="audit_action"
                   className="gov-field"
                   aria-label="Filter aksi"
                   value={auditFilter.action}
@@ -1228,6 +1235,8 @@ export default function PRPGovernance() {
                   ))}
                 </select>
                 <select
+                  id="gov-audit-actor"
+                  name="audit_actor"
                   className="gov-field"
                   aria-label="Filter pelaku"
                   value={auditFilter.actor}
@@ -1239,6 +1248,8 @@ export default function PRPGovernance() {
                   ))}
                 </select>
                 <input
+                  id="gov-audit-from"
+                  name="audit_from"
                   className="gov-field"
                   type="date"
                   aria-label="Dari tanggal"
@@ -1246,6 +1257,8 @@ export default function PRPGovernance() {
                   onChange={(e) => setAuditFilter((f) => ({ ...f, from: e.target.value }))}
                 />
                 <input
+                  id="gov-audit-to"
+                  name="audit_to"
                   className="gov-field"
                   type="date"
                   aria-label="Sampai tanggal"

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PenLine, Plus, RotateCcw, Search, Undo2, X } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
@@ -87,12 +87,31 @@ export default function AllSubmissionsTable({ onReviewKpi }) {
   const [unapproveNote, setUnapproveNote] = useState('');
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
+  const unapproveNoteRef = useRef(null);
 
   useEffect(() => {
     const refresh = () => setTick((n) => n + 1);
     const offKpi = subscribeKpiWorkflow(refresh);
     return () => { offKpi(); };
   }, []);
+
+  useEffect(() => {
+    if (!unapproveTarget) return undefined;
+    const raf = requestAnimationFrame(() => {
+      unapproveNoteRef.current?.focus();
+    });
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setUnapproveTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [unapproveTarget]);
 
   const rows = useMemo(() => {
     void tick;
@@ -160,6 +179,8 @@ export default function AllSubmissionsTable({ onReviewKpi }) {
         <div style={{ position: 'relative' }}>
           <Search size={14} color="#475569" style={{ position: 'absolute', left: '0.8rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
           <input
+            id="all-submissions-search"
+            name="submissions_search"
             className="gov-field"
             style={{ paddingLeft: '2.2rem' }}
             type="search"
@@ -169,7 +190,14 @@ export default function AllSubmissionsTable({ onReviewKpi }) {
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <select className="gov-field" aria-label="Filter status" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <select
+          id="all-submissions-status"
+          name="submissions_status"
+          className="gov-field"
+          aria-label="Filter status"
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+        >
           <option value="">Semua status pengajuan</option>
           {Object.entries(STATUS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
@@ -443,7 +471,7 @@ export default function AllSubmissionsTable({ onReviewKpi }) {
               width: 'min(480px, 100%)',
               background: '#FFFFFF',
               borderRadius: '8px',
-              border: '1px solid #B8CAD4',
+              border: '1px solid #094E68',
               boxShadow: '0 24px 48px rgba(7, 37, 52, 0.22)',
               padding: '1.35rem',
               display: 'flex',
@@ -457,9 +485,12 @@ export default function AllSubmissionsTable({ onReviewKpi }) {
             <p style={{ margin: 0, fontSize: '0.82rem', lineHeight: 1.55, color: '#334155' }}>
               Batalkan status sah untuk <strong>{unapproveTarget.unit}</strong> ({unapproveTarget.email})? Data unit ini akan ditarik dari tampilan SPI dan dibuka kembali agar unit dapat mengunggah perbaikan bukti.
             </p>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
+            <label htmlFor="unapprove-note-field" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
               Catatan Perbaikan untuk Unit
               <textarea
+                id="unapprove-note-field"
+                name="unapprove_note"
+                ref={unapproveNoteRef}
                 className="ent-textarea"
                 rows={3}
                 value={unapproveNote}

@@ -14,45 +14,37 @@
   "categories": ["productivity", "education", "business"],
   "icons": [
     {
-      "src": "/logo_pln.png",
-      "sizes": "192x192",
-      "type": "image/png",
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
       "purpose": "any"
     },
     {
-      "src": "/logo_pln.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/logo_pln.png",
-      "sizes": "512x512",
-      "type": "image/png",
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
       "purpose": "maskable"
+    },
+    {
+      "src": "/logo_pln.png",
+      "type": "image/png",
+      "purpose": "any"
     }
   ],
   "shortcuts": [
+    {
+      "name": "Beranda Portal KPI",
+      "short_name": "Portal KPI",
+      "description": "Buka ringkasan utama ruang kerja evaluasi KPI sesuai otoritas akun",
+      "url": "/internal",
+      "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
     {
       "name": "Inputan KPI Unit",
       "short_name": "Input KPI",
       "description": "Buka lembar kerja pengisian indikator dan bukti dukung KPI unit",
       "url": "/internal/kpi",
-      "icons": [{ "src": "/logo_pln.png", "sizes": "192x192" }]
-    },
-    {
-      "name": "Dashboard KPI Unit",
-      "short_name": "Dashboard KPI",
-      "description": "Pantau rekapitulasi capaian internal dan catatan evaluasi KPI unit",
-      "url": "/internal/dashboard",
-      "icons": [{ "src": "/logo_pln.png", "sizes": "192x192" }]
-    },
-    {
-      "name": "Pusat Review & Pengesahan Admin",
-      "short_name": "Review KPI",
-      "description": "Tinjau pengajuan unit, berikan catatan revisi eviden, dan sahkan KPI",
-      "url": "/internal/admin/governance?tab=submissions",
-      "icons": [{ "src": "/logo_pln.png", "sizes": "192x192" }]
+      "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
     }
   ]
 }

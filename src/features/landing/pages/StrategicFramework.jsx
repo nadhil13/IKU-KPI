@@ -1,21 +1,78 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Target, TrendingUp, Users, BookOpen, Briefcase, Globe, Award, ShieldCheck, ArrowRight } from 'lucide-react';
-import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
+import {
+  Target,
+  TrendingUp,
+  Users,
+  BookOpen,
+  Briefcase,
+  Globe,
+  Award,
+  ShieldCheck,
+  FileText,
+} from 'lucide-react';
+import { runArchitecturalMotion } from '../../../lib/smoothScroll';
 
-gsap.registerPlugin(ScrollTrigger);
+const PERSPECTIVE_PILLARS = [
+  {
+    code: 'PERSPEKTIF A',
+    weightHint: 'Keuangan & Keberlanjutan',
+    icon: <TrendingUp size={20} />,
+    title: 'Perspektif Keberlanjutan & Finansial',
+    desc: 'Pertumbuhan pendapatan, kemandirian pendanaan riset dan kerja sama industri, serta efisiensi pengelolaan anggaran unit kerja ITPLN.',
+  },
+  {
+    code: 'PERSPEKTIF B',
+    weightHint: 'Layanan & Kemitraan',
+    icon: <Users size={20} />,
+    title: 'Perspektif Mahasiswa & Pemangku Kepentingan',
+    desc: 'Mutu layanan akademik, kepuasan mahasiswa, kemitraan industri ketenagalistrikan, serta daya serap lulusan.',
+  },
+  {
+    code: 'PERSPEKTIF C',
+    weightHint: 'Akademik, Riset & Digital',
+    icon: <Briefcase size={20} />,
+    title: 'Perspektif Proses Bisnis Internal',
+    desc: 'Kepatuhan kalender akademik, transformasi sistem digital BPTI, publikasi riset LPPM, dan layanan operasional biro.',
+  },
+  {
+    code: 'PERSPEKTIF D',
+    weightHint: 'SDM, Kepatuhan & Audit',
+    icon: <ShieldCheck size={20} />,
+    title: 'Perspektif Tata Kelola, SDM & Audit SPI',
+    desc: 'Pengembangan kompetensi SDM, kepatuhan pelaporan unit, tindak lanjut audit internal, serta target mandiri KPI SPI (D.6).',
+  },
+];
 
-const IKU_PILLARS = [
-  { code: 'ASPEK A', icon: <TrendingUp size={20} />, title: 'Perspektif Keberlanjutan & Finansial', desc: 'Pertumbuhan pendapatan, kemandirian pendanaan riset/kerja sama, dan efisiensi pengelolaan anggaran unit kerja ITPLN.' },
-  { code: 'ASPEK B', icon: <Users size={20} />, title: 'Perspektif Mahasiswa & Pemangku Kepentingan', desc: 'Mutu layanan akademik, kepuasan mahasiswa, kemitraan industri energi, serta daya serap lulusan.' },
-  { code: 'ASPEK C', icon: <Briefcase size={20} />, title: 'Perspektif Proses Bisnis Internal', desc: 'Kepatuhan kalender akademik, transformasi sistem digital BPTI, publikasi riset LPPM, dan layanan operasional biro.' },
-  { code: 'ASPEK D', icon: <ShieldCheck size={20} />, title: 'Perspektif Tata Kelola, SDM & Audit SPI', desc: 'Pengembangan kompetensi SDM, kepatuhan pelaporan unit, tindak lanjut audit internal, serta target mandiri KPI SPI (D.6).' },
-  { code: 'KOORD E-L', icon: <BookOpen size={20} />, title: 'Sinkronisasi Koordinat Sel Excel', desc: 'Setiap baris dan kolom KPI disinkronkan mengikuti koordinat kolom A s.d. L (seperti E3, F3, G3) untuk akurasi penarikan rumus.' },
-  { code: 'TARGET 100%', icon: <Target size={20} />, title: 'Standar Capaian & Penanda Evaluasi', desc: 'Target standar capaian kinerja ditetapkan 100%. Indikator dengan capaian di bawah 100% ditandai otomatis sebagai Perlu Evaluasi.' },
-  { code: 'VALIDASI', icon: <Award size={20} />, title: 'Pengesahan Terpusat & Batal Sahkan', desc: 'Admin meninjau eviden per baris, mengesahkan capaian unit, atau membatalkan pengesahan bila diperlukan unggah ulang berkas.' },
-  { code: 'AUDIT SPI', icon: <Globe size={20} />, title: 'Visibilitas Pasca-Validasi di SPI', desc: 'Data capaian dan berkas eviden unit kerja hanya tampil di akun SPI setelah disahkan oleh Admin dan dapat diekspor ke Excel/PDF.' },
+const GOVERNANCE_SPECS = [
+  {
+    code: 'KOORD A-L',
+    icon: <BookOpen size={18} />,
+    title: 'Sinkronisasi Koordinat Sel Excel',
+    meta: 'Kolom E = Isian Realisasi · F = Bobot Poin · G = Target 100% · I = Formula · J = Capaian % · K = Skor · L = Eviden',
+    desc: 'Setiap baris dan sub-baris KPI disinkronkan mengikuti koordinat kolom A s.d. L sehingga rumus skor otomatis identik dengan lembar kerja Excel institusi.',
+  },
+  {
+    code: 'TARGET 100%',
+    icon: <Target size={18} />,
+    title: 'Standar Capaian & Penanda Evaluasi',
+    meta: '>= 100% Tercapai · 90%-99% Perhatian · < 90% Di Bawah Target',
+    desc: 'Standar capaian kinerja ditetapkan 100% tanpa batas atas penguncian persentase riil. Indikator di bawah target ditandai otomatis untuk evaluasi.',
+  },
+  {
+    code: 'VALIDASI',
+    icon: <Award size={18} />,
+    title: 'Pengesahan Terpusat & Batal Sahkan',
+    meta: 'Review Eviden Per Baris · Catatan Revisi · Penguncian Capaian',
+    desc: 'Admin meninjau bukti dukung per baris, mengirim catatan revisi bila dokumen belum sesuai, mengesahkan capaian unit, atau membatalkan pengesahan.',
+  },
+  {
+    code: 'AUDIT SPI',
+    icon: <Globe size={18} />,
+    title: 'Visibilitas Pasca-Validasi di SPI',
+    meta: 'Akses Baca Saja (Strict Read-Only) · Unduh Eviden & Ekspor Excel/PDF',
+    desc: 'Data capaian dan berkas eviden unit kerja hanya tampil pada ruang rekapitulasi SPI setelah disahkan oleh Admin untuk keperluan audit internal.',
+  },
 ];
 
 const PDCA_STEPS = [
@@ -23,24 +80,24 @@ const PDCA_STEPS = [
     phase: 'PLAN',
     actor: 'Admin Terpusat',
     title: 'Desain Tabel & Koordinat Excel',
-    text: 'Admin menyusun struktur indikator 4 perspektif KPI, bobot, rumus otomatis, dan penugasan kode PIC untuk periode 2025/2026.',
+    text: 'Admin menyusun struktur indikator 4 perspektif KPI, bobot poin, rumus otomatis, dan penugasan kode PIC untuk periode berjalan.',
   },
   {
     phase: 'DO',
     actor: 'Unit Kerja, Unit PRP & SPI',
     title: 'Pengisian Mandiri & Bukti Eviden',
-    text: 'Setiap akun unit kerja (termasuk Unit PRP dan input mandiri KPI SPI) mengisi realisasi dan mengunggah berkas/tautan eviden.',
+    text: 'Setiap akun unit kerja melalui PIC Utama mengisi realisasi kolom E dan mengunggah berkas atau tautan eviden pada kolom L.',
   },
   {
     phase: 'CHECK',
     actor: 'Admin Verifikator',
     title: 'Review Per Baris, Sahkan & Batal Sahkan',
-    text: 'Admin memverifikasi tautan bukti, mengirim catatan revisi realtime bila dokumen belum sesuai, mengesahkan, atau membatalkan pengesahan.',
+    text: 'Admin memverifikasi bukti dukung, mengirim catatan revisi bila dokumen belum sesuai, mengesahkan, atau membatalkan pengesahan.',
   },
   {
     phase: 'ACT',
     actor: 'Unit SPI & Manajemen',
-    title: 'Rekapitulasi Audit & Evaluasi <100%',
+    title: 'Rekapitulasi Audit & Evaluasi Capaian',
     text: 'SPI meninjau serta mengunduh eviden unit yang telah disahkan Admin dan mengekspor rekapitulasi Excel/PDF untuk evaluasi manajemen.',
   },
 ];
@@ -48,168 +105,94 @@ const PDCA_STEPS = [
 export default function StrategicFramework() {
   const mainRef = useRef(null);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      return undefined;
-    }
-
-    const heroTl = gsap.timeline({ delay: 0.08, defaults: { ease: 'expo.out' } });
-    heroTl
-      .fromTo('.sf-hero-line', { scaleX: 0 }, { scaleX: 1, duration: 1.0, ease: 'expo.inOut' })
-      .from('.sf-badge', { y: 16, opacity: 0, duration: 0.6 }, '-=0.6')
-      .from('.sf-title-line', { yPercent: 110, duration: 0.95, stagger: 0.1 }, '-=0.45')
-      .from('.sf-subtitle', { y: 16, opacity: 0, duration: 0.65 }, '-=0.5')
-      .from('.sf-stat-item', { y: 20, opacity: 0, duration: 0.6, stagger: 0.06 }, '-=0.45');
-
-    // Pinned horizontal scroll only at 1024px and up; mobile and tablet get a vertical grid
-    const mm = gsap.matchMedia();
-    mm.add('(min-width: 1024px)', () => {
-      const hSection = mainRef.current?.querySelector('.sf-pillars');
-      const hTrack = mainRef.current?.querySelector('.sf-pillars-track');
-      if (hSection && hTrack) {
-        const sidebarW = () => hSection.querySelector('.sf-pillars-sidebar')?.offsetWidth || 0;
-        const dist = () => Math.max(0, hTrack.scrollWidth - (window.innerWidth - sidebarW()));
-
-        gsap.to(hTrack, {
-          x: () => -dist(),
-          ease: 'none',
-          scrollTrigger: {
-            trigger: hSection,
-            pin: true,
-            pinSpacing: true,
-            scrub: 0.7,
-            start: 'top top',
-            end: () => `+=${dist()}`,
-            invalidateOnRefresh: true,
-          },
-        });
-      }
+  // Koreografi pengungkapan tajuk, 4 kartu perspektif, buku spesifikasi, dan tahapan PDCA.
+  useEffect(() => {
+    if (!mainRef.current) return undefined;
+    return runArchitecturalMotion(mainRef.current, {
+      heroSelector: '.sf-badge, .sf-hero-title, .sf-hero-accent, .sf-subtitle, .sf-hero-stats',
+      lineSelector: '.sf-line',
+      revealGroups: [
+        { selector: '.sf-section-head', stagger: 0.05 },
+        { selector: '.sf-perspective-card', stagger: 0.055 },
+        { selector: '.sf-spec-row', stagger: 0.05 },
+        { selector: '.sf-pdca-head', stagger: 0.05 },
+        { selector: '.sf-pdca-card', stagger: 0.055 },
+      ],
     });
-
-    gsap.fromTo(
-      '.sf-pdca-card',
-      { y: 36, opacity: 0 },
-      {
-        y: 0,
-        opacity: 1,
-        duration: 0.75,
-        stagger: 0.1,
-        ease: 'power3.out',
-        scrollTrigger: {
-          trigger: '.sf-pdca-grid',
-          start: 'top 86%',
-          once: true,
-        },
-      }
-    );
-
-    gsap.fromTo(
-      '.sf-pdca-line',
-      { scaleX: 0 },
-      {
-        scaleX: 1,
-        ease: 'none',
-        scrollTrigger: {
-          trigger: '.sf-pdca-grid',
-          start: 'top 85%',
-          end: 'top 30%',
-          scrub: 1,
-        },
-      }
-    );
-
-    return () => mm.revert();
-  }, { scope: mainRef });
+  }, []);
 
   return (
-    <div ref={mainRef} style={{ background: '#F7FAFB', color: '#072534', overflow: 'hidden' }}>
+    <div ref={mainRef} style={{ background: '#F7FAFB', color: '#072534' }}>
       <style>{`
-        .sf-pillars {
-          min-height: 100dvh;
-          display: flex;
-          overflow: hidden;
-          background: #F7FAFB;
-          border-top: 1px solid #D8E4EA;
-          border-bottom: 1px solid #D8E4EA;
+        .sf-perspective-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 1.25rem;
         }
-        .sf-pillars-sidebar {
-          width: 32vw;
-          min-width: 340px;
-          max-width: 460px;
-          flex-shrink: 0;
-          padding: 3rem 3.5vw;
-          background: #ffffff;
-          border-right: 1px solid #D8E4EA;
-          display: flex;
-          flex-direction: column;
-          justify-content: center;
-          z-index: 5;
-        }
-        .sf-pillars-track {
-          display: flex;
-          align-items: center;
-          gap: 1.5rem;
-          padding: 3rem 12vw 3rem 2.5rem;
-          flex-shrink: 0;
-          will-change: transform;
-        }
-        .sf-pillar-card {
-          width: 340px;
-          min-height: 360px;
-          background: #ffffff;
+        .sf-perspective-card {
+          background: #FFFFFF;
           border-radius: 8px;
-          padding: 2rem 1.85rem;
+          padding: 1.75rem;
           display: flex;
           flex-direction: column;
-          border: 1px solid #D8E4EA;
-          border-top: 3px solid #094E68;
-          flex-shrink: 0;
-          text-decoration: none;
-          color: #072534;
-          transition: border-color 0.22s ease, transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+          border: 1px solid #CBD5E1;
+          border-top: 2px solid #094E68;
+          transition: border-color 0.18s ease;
+        }
+        .sf-spec-ledger {
+          background: #FFFFFF;
+          border: 1px solid #CBD5E1;
+          border-radius: 8px;
+          overflow: hidden;
+        }
+        .sf-spec-row {
+          display: grid;
+          grid-template-columns: 168px minmax(0, 1fr);
+          gap: 1.25rem;
+          padding: 1.35rem 1.5rem;
+          border-bottom: 1px solid #E2E8F0;
+          align-items: start;
+        }
+        .sf-spec-row:last-child {
+          border-bottom: none;
         }
         .sf-pdca-card {
           display: flex;
           flex-direction: column;
           position: relative;
-          padding: 2rem 1.75rem;
+          padding: 1.85rem 1.65rem;
           background: #F7FAFB;
           border-radius: 8px;
-          border: 1px solid #D8E4EA;
-          transition: border-color 0.22s ease, background-color 0.22s ease;
+          border: 1px solid #CBD5E1;
+          transition: border-color 0.18s ease, background-color 0.18s ease;
         }
         @media (hover: hover) {
-          .sf-pillar-card:hover {
+          .sf-perspective-card:hover {
             border-color: #0E7480;
-            transform: translateY(-4px);
+          }
+          .sf-pdca-card:hover {
+            border-color: #094E68;
+            background: #FFFFFF;
           }
         }
-        @media (max-width: 1023px) {
-          .sf-pillars {
-            min-height: auto;
+        @media (max-width: 900px) {
+          .sf-perspective-grid {
+            grid-template-columns: 1fr;
+          }
+          .sf-spec-row {
+            grid-template-columns: 1fr;
+            gap: 0.6rem;
+            padding: 1.2rem 1.15rem;
+          }
+          .sf-hero-stats {
             flex-direction: column;
-            padding: 4rem 1.25rem;
           }
-          .sf-pillars-sidebar {
-            width: 100%;
-            min-width: 0;
-            max-width: none;
-            border-right: none;
-            border: 1px solid #D8E4EA;
-            border-radius: 8px;
-            padding: 2rem 1.5rem;
-            margin-bottom: 1.5rem;
+          .sf-stat-item {
+            border-right: none !important;
+            border-bottom: 1px solid #D8E4EA;
           }
-          .sf-pillars-track {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-            gap: 1.25rem;
-            padding: 0;
-            width: 100%;
-          }
-          .sf-pillar-card {
-            width: 100%;
-            min-height: 0;
+          .sf-stat-item:last-child {
+            border-bottom: none;
           }
         }
       `}</style>
@@ -222,37 +205,34 @@ export default function StrategicFramework() {
           flexDirection: 'column',
           justifyContent: 'center',
           alignItems: 'center',
-          padding: 'clamp(7.5rem, 11vw, 9.5rem) clamp(1.25rem, 4vw, 2.5rem) 4.5rem',
+          padding: 'clamp(7rem, 10vw, 9rem) clamp(1.25rem, 4vw, 2.5rem) 4rem',
           position: 'relative',
-          background: '#ffffff',
+          background: '#FFFFFF',
           textAlign: 'center',
         }}
       >
-        <div className="sf-hero-content" style={{ position: 'relative', zIndex: 1, maxWidth: 880, width: '100%' }}>
-          <div className="sf-badge ent-eyebrow" style={{ marginBottom: '2rem' }}>
+        <div className="sf-hero-content" style={{ position: 'relative', zIndex: 1, maxWidth: 860, width: '100%' }}>
+          <div className="sf-badge ent-eyebrow" style={{ marginBottom: '1.5rem' }}>
             ARSITEKTUR TATA KELOLA MUTU ITPLN
           </div>
 
           <h1
+            className="sf-hero-title"
             style={{
-              fontSize: 'clamp(2.6rem, 6.8vw, 5.6rem)',
+              fontSize: 'clamp(2.4rem, 6.2vw, 5.2rem)',
               fontWeight: 800,
-              lineHeight: 1.02,
-              letterSpacing: '-0.04em',
-              margin: '0 0 1.75rem',
+              lineHeight: 1.06,
+              letterSpacing: '-0.035em',
+              margin: '0 0 1.5rem',
               color: '#072534',
             }}
           >
-            <div style={{ overflow: 'hidden', paddingBottom: 4 }}>
-              <div className="sf-title-line">Kerangka</div>
-            </div>
-            <div style={{ overflow: 'hidden', paddingBottom: 6 }}>
-              <div className="sf-title-line" style={{ color: '#094E68' }}>Strategis PDCA.</div>
-            </div>
+            Kerangka{' '}
+            <span style={{ color: '#094E68' }}>Strategis PDCA.</span>
           </h1>
 
-          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '1.75rem' }}>
-            <div className="sf-hero-line" style={{ width: 72, height: 2, background: '#0E7480', transformOrigin: 'center' }} />
+          <div className="sf-hero-accent" style={{ display: 'flex', justifyContent: 'center', marginBottom: '1.5rem' }}>
+            <div style={{ width: 72, height: 2, background: '#0E7480' }} />
           </div>
 
           <p
@@ -260,12 +240,12 @@ export default function StrategicFramework() {
             style={{
               fontSize: 'clamp(0.98rem, 1.3vw, 1.1rem)',
               color: '#334155',
-              lineHeight: 1.75,
-              maxWidth: 600,
+              lineHeight: 1.72,
+              maxWidth: '64ch',
               margin: '0 auto',
             }}
           >
-            Struktur kerja siklus penjaminan mutu Institut Teknologi PLN yang mengatur perencanaan, pengisian mandiri unit, pengesahan Admin, serta rekapitulasi audit SPI atas 4 perspektif KPI.
+            Struktur kerja siklus penjaminan mutu Institut Teknologi PLN yang mengatur perencanaan, pengisian mandiri unit melalui PIC Utama, pengesahan Admin, serta rekapitulasi audit SPI atas 4 perspektif KPI.
           </p>
         </div>
 
@@ -276,138 +256,185 @@ export default function StrategicFramework() {
             zIndex: 1,
             display: 'flex',
             alignItems: 'stretch',
-            marginTop: '3.25rem',
+            marginTop: '2.75rem',
             background: '#F7FAFB',
             borderRadius: '8px',
-            border: '1px solid #D8E4EA',
+            border: '1px solid #CBD5E1',
             borderTop: '2px solid #094E68',
             overflow: 'hidden',
             maxWidth: 720,
             width: '100%',
           }}
         >
-          <div className="sf-stat-item" style={{ flex: 1, padding: '1.65rem 1.75rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', borderRight: '1px solid #D8E4EA' }}>
-            <div className="ent-mono" style={{ fontSize: '2.5rem', fontWeight: 700, color: '#072534', letterSpacing: '-0.04em', lineHeight: 1 }}>04</div>
-            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 600, color: '#475569', letterSpacing: '0.1em', textTransform: 'uppercase', marginTop: 8 }}>Perspektif KPI</div>
+          <div className="sf-stat-item" style={{ flex: 1, padding: '1.5rem 1.5rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', borderRight: '1px solid #D8E4EA' }}>
+            <div className="ent-mono" style={{ fontSize: '2.35rem', fontWeight: 700, color: '#072534', letterSpacing: '-0.04em', lineHeight: 1 }}>04</div>
+            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 700, color: '#475569', letterSpacing: '0.09em', textTransform: 'uppercase', marginTop: 8 }}>Perspektif KPI</div>
           </div>
 
-          <div className="sf-stat-item" style={{ flex: 1, padding: '1.65rem 1.75rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', borderRight: '1px solid #D8E4EA' }}>
-            <div className="ent-mono" style={{ fontSize: '2.5rem', fontWeight: 700, color: '#094E68', letterSpacing: '-0.04em', lineHeight: 1 }}>100%</div>
-            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 600, color: '#475569', letterSpacing: '0.1em', textTransform: 'uppercase', marginTop: 8 }}>Standar Capaian</div>
+          <div className="sf-stat-item" style={{ flex: 1, padding: '1.5rem 1.5rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', borderRight: '1px solid #D8E4EA' }}>
+            <div className="ent-mono" style={{ fontSize: '2.35rem', fontWeight: 700, color: '#094E68', letterSpacing: '-0.04em', lineHeight: 1 }}>100%</div>
+            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 700, color: '#475569', letterSpacing: '0.09em', textTransform: 'uppercase', marginTop: 8 }}>Standar Capaian</div>
           </div>
 
-          <div className="sf-stat-item" style={{ flex: 1, padding: '1.65rem 1.75rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-            <div className="ent-mono" style={{ fontSize: '2.5rem', fontWeight: 700, color: '#0E7480', letterSpacing: '-0.04em', lineHeight: 1 }}>04</div>
-            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 600, color: '#475569', letterSpacing: '0.1em', textTransform: 'uppercase', marginTop: 8 }}>Tahap Siklus PDCA</div>
+          <div className="sf-stat-item" style={{ flex: 1, padding: '1.5rem 1.5rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+            <div className="ent-mono" style={{ fontSize: '2.35rem', fontWeight: 700, color: '#0E7480', letterSpacing: '-0.04em', lineHeight: 1 }}>04</div>
+            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 700, color: '#475569', letterSpacing: '0.09em', textTransform: 'uppercase', marginTop: 8 }}>Tahap Siklus PDCA</div>
           </div>
         </div>
       </section>
 
-      <section className="sf-pillars">
-        <div className="sf-pillars-sidebar">
-          <div>
-            <div
-              style={{
-                fontFamily: 'var(--ent-mono)',
-                fontSize: '0.68rem',
-                fontWeight: 600,
-                letterSpacing: '0.14em',
-                color: '#0E7480',
-                textTransform: 'uppercase',
-                marginBottom: '1rem',
-              }}
-            >
-              STANDAR EVALUASI KPI ITPLN
-            </div>
-
-            <h2
-              style={{
-                fontSize: 'clamp(1.85rem, 2.8vw, 2.8rem)',
-                fontWeight: 800,
-                letterSpacing: '-0.035em',
-                margin: '0 0 1rem',
-                lineHeight: 1.08,
-                color: '#072534',
-              }}
-            >
-              Arsitektur Evaluasi
-              <br />
-              &amp; Tata Kelola KPI.
-            </h2>
-
-            <p style={{ fontSize: '0.94rem', lineHeight: 1.72, color: '#334155', margin: '0 0 1.75rem' }}>
-              Parameter evaluasi kinerja operasional unit kerja, biro, fakultas, dan lembaga di lingkungan Institut Teknologi PLN.
-            </p>
-
-            <Link to="/guide" className="ent-btn ent-btn-primary" style={{ minHeight: '44px' }}>
-              Baca SOP Pengisian KPI <ArrowRight size={14} />
-            </Link>
-          </div>
-        </div>
-
-        <div className="sf-pillars-track">
-          {IKU_PILLARS.map((iku) => (
-            <Link key={iku.code} to="/guide" className="sf-pillar-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                <div
-                  style={{
-                    background: '#EDF5F7',
-                    color: '#094E68',
-                    width: '42px',
-                    height: '42px',
-                    borderRadius: '6px',
-                    border: '1px solid #B8D9E2',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {iku.icon}
-                </div>
-                <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.74rem', fontWeight: 700, color: '#0E7480', letterSpacing: '0.06em' }}>
-                  {iku.code}
-                </span>
+      <section
+        style={{
+          padding: 'clamp(4rem, 7vw, 6.5rem) 0',
+          background: '#F7FAFB',
+          borderTop: '1px solid #D8E4EA',
+          borderBottom: '1px solid #D8E4EA',
+        }}
+      >
+        <div className="container">
+          <div
+            className="sf-section-head"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'flex-end',
+              gap: '1.5rem',
+              marginBottom: '2.5rem',
+            }}
+          >
+            <div style={{ maxWidth: '64ch' }}>
+              <div className="ent-eyebrow" style={{ marginBottom: '0.85rem' }}>
+                STANDAR EVALUASI KPI ITPLN
               </div>
-
-              <h3 style={{ fontSize: '1.22rem', fontWeight: 800, letterSpacing: '-0.02em', margin: '0 0 0.75rem', color: '#072534', lineHeight: 1.28 }}>
-                {iku.title}
-              </h3>
-
-              <p style={{ fontSize: '0.88rem', color: '#334155', margin: 0, lineHeight: 1.68, flex: 1 }}>
-                {iku.desc}
-              </p>
-
-              <div
+              <h2
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginTop: '1.5rem',
-                  paddingTop: '0.85rem',
-                  borderTop: '1px solid #EDF3F6',
-                  color: '#094E68',
-                  fontFamily: 'var(--ent-mono)',
-                  fontSize: '0.7rem',
-                  fontWeight: 700,
-                  letterSpacing: '0.06em',
-                  textTransform: 'uppercase',
+                  fontSize: 'clamp(1.85rem, 3.4vw, 2.85rem)',
+                  fontWeight: 800,
+                  letterSpacing: '-0.035em',
+                  margin: '0 0 0.75rem',
+                  lineHeight: 1.1,
+                  color: '#072534',
                 }}
               >
-                <span>Buka Spesifikasi</span>
-                <ArrowRight size={14} />
+                Arsitektur Evaluasi &amp; Tata Kelola KPI.
+              </h2>
+              <p style={{ fontSize: '0.96rem', lineHeight: 1.7, color: '#334155', margin: 0 }}>
+                Empat perspektif kinerja strategis dipadukan dengan buku spesifikasi teknis pengisian, validasi bukti dukung, serta pengawasan audit internal.
+              </p>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+              <Link to="/guide" className="ent-btn ent-btn-primary" style={{ minHeight: '44px' }}>
+                <BookOpen size={15} /> Baca SOP Pengisian KPI
+              </Link>
+              <Link
+                to="/documents"
+                className="ent-btn ent-btn-secondary"
+                style={{ minHeight: '44px', border: '1px solid #64748B' }}
+              >
+                <FileText size={15} /> Spesifikasi &amp; Dokumen
+              </Link>
+            </div>
+          </div>
+
+          <div className="sf-perspective-grid" style={{ marginBottom: '2.25rem' }}>
+            {PERSPECTIVE_PILLARS.map((item) => (
+              <article key={item.code} className="sf-perspective-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginBottom: '1.15rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                    <div
+                      style={{
+                        background: '#EDF5F7',
+                        color: '#094E68',
+                        width: '40px',
+                        height: '40px',
+                        borderRadius: '6px',
+                        border: '1px solid #B8D9E2',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {item.icon}
+                    </div>
+                    <strong style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.76rem', fontWeight: 700, color: '#0E7480', letterSpacing: '0.06em' }}>
+                      {item.code}
+                    </strong>
+                  </div>
+                  <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.7rem', fontWeight: 600, color: '#475569' }}>
+                    {item.weightHint}
+                  </span>
+                </div>
+
+                <h3 style={{ fontSize: '1.2rem', fontWeight: 800, letterSpacing: '-0.02em', margin: '0 0 0.6rem', color: '#072534', lineHeight: 1.28 }}>
+                  {item.title}
+                </h3>
+
+                <p style={{ fontSize: '0.9rem', color: '#334155', margin: 0, lineHeight: 1.68 }}>
+                  {item.desc}
+                </p>
+              </article>
+            ))}
+          </div>
+
+          <div className="sf-spec-ledger" aria-label="Buku Spesifikasi Teknis Tata Kelola KPI">
+            <div
+              style={{
+                padding: '0.9rem 1.5rem',
+                background: '#EDF3F6',
+                borderBottom: '1px solid #CBD5E1',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '0.5rem',
+              }}
+            >
+              <strong style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.72rem', fontWeight: 700, letterSpacing: '0.08em', color: '#072534', textTransform: 'uppercase' }}>
+                Spesifikasi Teknis &amp; Kaidah Validasi Tabel KPI
+              </strong>
+              <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.7rem', fontWeight: 600, color: '#475569' }}>
+                4 Parameter Kontrol Mutu
+              </span>
+            </div>
+
+            {GOVERNANCE_SPECS.map((spec) => (
+              <div key={spec.code} className="sf-spec-row">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: '#094E68' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#0E7480', flexShrink: 0 }}>
+                    {spec.icon}
+                  </span>
+                  <strong style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.06em' }}>
+                    {spec.code}
+                  </strong>
+                </div>
+
+                <div>
+                  <h3 style={{ fontSize: '1.04rem', fontWeight: 700, color: '#072534', margin: '0 0 0.28rem', letterSpacing: '-0.015em' }}>
+                    {spec.title}
+                  </h3>
+                  <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.72rem', fontWeight: 600, color: '#094E68', marginBottom: '0.45rem', lineHeight: 1.5 }}>
+                    {spec.meta}
+                  </div>
+                  <p style={{ margin: 0, fontSize: '0.88rem', color: '#334155', lineHeight: 1.66 }}>
+                    {spec.desc}
+                  </p>
+                </div>
               </div>
-            </Link>
-          ))}
+            ))}
+          </div>
         </div>
       </section>
 
-      <section className="sf-pdca" style={{ padding: 'clamp(4.5rem, 8vw, 7.5rem) 0', background: '#ffffff' }}>
+      <section className="sf-pdca" style={{ padding: 'clamp(4.5rem, 8vw, 7rem) 0', background: '#FFFFFF' }}>
         <div className="container">
-          <div style={{ marginBottom: '3.5rem', maxWidth: '680px' }}>
-            <div className="ent-eyebrow" style={{ marginBottom: '1rem' }}>
+          <div className="sf-pdca-head" style={{ marginBottom: '2.75rem', maxWidth: '64ch' }}>
+            <div className="ent-eyebrow" style={{ marginBottom: '0.9rem' }}>
               SIKLUS PENJAMINAN MUTU
             </div>
-            <h2 style={{ fontSize: 'clamp(2rem, 4vw, 3.2rem)', fontWeight: 800, letterSpacing: '-0.035em', margin: '0 0 0.75rem', lineHeight: 1.08, color: '#072534' }}>
+            <h2 style={{ fontSize: 'clamp(2rem, 3.8vw, 3rem)', fontWeight: 800, letterSpacing: '-0.035em', margin: '0 0 0.75rem', lineHeight: 1.1, color: '#072534' }}>
               Alur Kerja PDCA Institusi.
             </h2>
             <p style={{ margin: 0, fontSize: '0.96rem', color: '#334155', lineHeight: 1.7 }}>
@@ -415,10 +442,8 @@ export default function StrategicFramework() {
             </p>
           </div>
 
-          <div style={{ position: 'relative' }}>
-            <div style={{ height: 2, background: '#D8E4EA', width: '100%', position: 'relative', marginBottom: '2rem' }}>
-              <div className="sf-pdca-line" style={{ position: 'absolute', inset: 0, background: '#0E7480', transformOrigin: 'left center' }} />
-            </div>
+          <div>
+            <div className="sf-line" style={{ height: 2, background: '#0E7480', width: '100%', marginBottom: '1.75rem' }} />
 
             <div
               className="sf-pdca-grid"
@@ -430,7 +455,7 @@ export default function StrategicFramework() {
             >
               {PDCA_STEPS.map((step, idx) => (
                 <article key={step.phase} className="sf-pdca-card">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.15rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '1.1rem' }}>
                     <strong
                       style={{
                         fontFamily: 'var(--ent-mono)',
@@ -442,12 +467,12 @@ export default function StrategicFramework() {
                     >
                       0{idx + 1} · {step.phase}
                     </strong>
-                    <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 600, color: '#475569' }}>
+                    <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 600, color: '#475569' }}>
                       {step.actor}
                     </span>
                   </div>
 
-                  <h3 style={{ fontSize: '1.2rem', color: '#072534', fontWeight: 800, margin: '0 0 0.65rem', letterSpacing: '-0.02em' }}>
+                  <h3 style={{ fontSize: '1.15rem', color: '#072534', fontWeight: 800, margin: '0 0 0.6rem', letterSpacing: '-0.02em' }}>
                     {step.title}
                   </h3>
                   <p style={{ color: '#334155', fontSize: '0.9rem', lineHeight: 1.68, margin: 0 }}>

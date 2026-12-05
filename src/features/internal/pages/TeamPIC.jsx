@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Building2, Check, Database, GitBranch, Pencil, Plus, RotateCcw, Search, ShieldCheck, Trash2, Users, X } from 'lucide-react';
-import gsap from 'gsap';
-import { useGSAP } from '@gsap/react';
 import { MOCK_ACCOUNTS } from '../../auth/authAccounts';
 import { useAuth } from '../../auth/hooks/useAuth';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
+import { runArchitecturalMotion } from '../../../lib/smoothScroll';
 import { MASTER_KPI_PICS, extractPicCodeFromOrgEntry } from '../../kpi/kpiSchema';
 import { readOrganization, saveOrganization } from '../adminStore';
 import './TeamPIC.css';
@@ -103,6 +102,7 @@ export default function TeamPIC() {
   const [errors, setErrors] = useState({});
   const [message, setMessage] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(40);
+  const deleteCancelBtnRef = useRef(null);
 
   useEffect(() => {
     const sync = (event) => {
@@ -130,13 +130,24 @@ export default function TeamPIC() {
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [editor, pendingDelete]);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const tl = gsap.timeline({ defaults: { ease: 'expo.out' } });
-    tl.fromTo('.tp-anim-head', { y: 14, opacity: 0 }, { y: 0, opacity: 1, duration: 0.6, stagger: 0.05, clearProps: 'transform' })
-      .fromTo('.tp-stat', { y: 18, opacity: 0 }, { y: 0, opacity: 1, duration: 0.55, stagger: 0.06, clearProps: 'transform' }, '-=0.35')
-      .fromTo('.tp-directory', { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.65, clearProps: 'transform' }, '-=0.3');
-  }, { scope: pageRef });
+  useEffect(() => {
+    if (!pendingDelete) return undefined;
+    const raf = requestAnimationFrame(() => {
+      deleteCancelBtnRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [pendingDelete]);
+
+  useEffect(() => {
+    if (!pageRef.current) return undefined;
+    return runArchitecturalMotion(pageRef.current, {
+      heroSelector: '.tp-anim-head',
+      revealGroups: [
+        { selector: '.tp-stat', stagger: 0.05 },
+        { selector: '.tp-reveal-panel, .tp-directory', stagger: 0.06 },
+      ],
+    });
+  }, []);
 
   const rows = useMemo(() => flatten(organization), [organization]);
   const parentOf = (item) => rows.find((candidate) => keyOf(candidate) === item.parentId);
@@ -333,6 +344,7 @@ export default function TeamPIC() {
       </div>
 
       <div
+        className="tp-reveal-panel"
         style={{
           background: '#FFFFFF',
           border: '1px solid #D8E4EA',
@@ -387,33 +399,33 @@ export default function TeamPIC() {
             </button>
           </div>
           <div className="tp-fields">
-            <label>
+            <label htmlFor="tp-org-type">
               Kategori *
-              <select value={editor.type} disabled={!!editingKey} onChange={(event) => updateField('type', event.target.value)}>
+              <select id="tp-org-type" name="org_type" value={editor.type} disabled={!!editingKey} onChange={(event) => updateField('type', event.target.value)}>
                 {Object.entries(TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
-            <label>
+            <label htmlFor="tp-org-name">
               Nama Organisasi *
-              <input autoFocus maxLength={120} placeholder="Contoh: Biro Akuntansi (BAKT)" value={editor.name} onChange={(event) => updateField('name', event.target.value)} />
+              <input id="tp-org-name" name="org_name" autoFocus maxLength={120} placeholder="Contoh: Biro Akuntansi (BAKT)" value={editor.name} onChange={(event) => updateField('name', event.target.value)} />
               {errors.name && <small className="tp-field-error">{errors.name}</small>}
             </label>
-            <label>
+            <label htmlFor="tp-org-code">
               Kode PIC / Organisasi
-              <input maxLength={24} placeholder="Contoh: BAKT" value={editor.code} onChange={(event) => updateField('code', event.target.value)} />
+              <input id="tp-org-code" name="org_code" maxLength={24} placeholder="Contoh: BAKT" value={editor.code} onChange={(event) => updateField('code', event.target.value)} />
               {errors.code && <small className="tp-field-error">{errors.code}</small>}
             </label>
-            <label>
+            <label htmlFor="tp-org-parent">
               Organisasi Induk
-              <select value={editor.parentId} onChange={(event) => updateField('parentId', event.target.value)}>
+              <select id="tp-org-parent" name="org_parent" value={editor.parentId} onChange={(event) => updateField('parentId', event.target.value)}>
                 <option value="">Tingkat Utama (Tanpa Induk)</option>
                 {parents.map((item) => <option key={keyOf(item)} value={keyOf(item)}>{TYPES[item.type]} · {item.name}</option>)}
               </select>
               {errors.parentId && <small className="tp-field-error">{errors.parentId}</small>}
             </label>
-            <label className="tp-wide">
+            <label htmlFor="tp-org-pic" className="tp-wide">
               Akun Penanggung Jawab (PIC)
-              <select value={editor.picEmail} onChange={(event) => updateField('picEmail', event.target.value)}>
+              <select id="tp-org-pic" name="org_pic" value={editor.picEmail} onChange={(event) => updateField('picEmail', event.target.value)}>
                 <option value="">Belum ditugaskan</option>
                 {accounts.map((account) => (
                   <option key={account.email} value={account.email} disabled={account.status === 'Nonaktif'}>
@@ -437,16 +449,18 @@ export default function TeamPIC() {
 
       <div className="tp-directory">
         <div className="tp-toolbar">
-          <label className="tp-search">
+          <label className="tp-search" htmlFor="tp-search-input">
             <Search size={16} color="#475569" />
             <input
+              id="tp-search-input"
+              name="org_search"
               aria-label="Cari organisasi atau PIC"
               placeholder="Cari nama organisasi, kode PIC, atau email akun..."
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
-          <select aria-label="Filter kategori organisasi" value={filter} onChange={(event) => setFilter(event.target.value)}>
+          <select id="tp-filter-select" name="org_filter" aria-label="Filter kategori organisasi" value={filter} onChange={(event) => setFilter(event.target.value)}>
             <option value="all">Semua kategori</option>
             {Object.entries(TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
@@ -605,8 +619,8 @@ export default function TeamPIC() {
             style={{
               width: 'min(440px, 100%)',
               background: '#FFFFFF',
-              borderRadius: '10px',
-              border: '1px solid #D8E4EA',
+              borderRadius: '8px',
+              border: '1px solid #094E68',
               boxShadow: '0 24px 48px rgba(7, 37, 52, 0.22)',
               padding: '1.35rem',
             }}
@@ -621,7 +635,7 @@ export default function TeamPIC() {
               Hapus {TYPES[pendingDelete.type]?.toLowerCase()} <strong>"{pendingDelete.name}"</strong>? Tindakan ini akan memperbarui direktori master PIC unit kerja.
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', flexWrap: 'wrap' }}>
-              <button type="button" className="tp-secondary" style={{ minHeight: '44px' }} onClick={() => setPendingDelete(null)}>
+              <button ref={deleteCancelBtnRef} type="button" className="tp-secondary" style={{ minHeight: '44px' }} onClick={() => setPendingDelete(null)}>
                 <X size={14} /> Batal
               </button>
               <button

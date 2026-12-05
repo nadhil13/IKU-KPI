@@ -3,10 +3,11 @@
  * Menangani pemberitahuan revisi per item/bagian, siaran admin (broadcast), sinkronisasi struktur tabel,
  * serta perubahan status periode lengkap dengan tautan tujuan (deep-link) dan log pengiriman email.
  */
-import { readMergedUsers } from '../auth/authAccounts';
-import { getUserPicCodes, normalizePicCodes } from '../kpi/kpiSchema';
-import { dispatchOsNotification } from '../../lib/pwaNotifications';
-import { readTabSessionUser, readTabAccessToken } from '../../lib/sessionIsolation';
+import { readMergedUsers } from '../auth/authAccounts.js';
+import { getUserPicCodes, normalizePicCodes } from '../kpi/kpiSchema.js';
+import { dispatchOsNotification } from '../../lib/pwaNotifications.js';
+import { readTabSessionUser, readTabAccessToken } from '../../lib/sessionIsolation.js';
+import { apiUrl } from '../../lib/apiConfig.js';
 
 export const NOTIFICATIONS_STORAGE_KEY = 'prp_notifications_v1';
 export const EMAIL_OUTBOX_STORAGE_KEY = 'prp_email_outbox_v1';
@@ -87,10 +88,12 @@ export function recordEmailAuditDispatch({
   subject = '',
   body = '',
   actionUrl = '/internal',
-  actorEmail = 'admin@itpln.ac.id',
+  actorEmail = '',
   indicatorCode = '',
   period = '',
 } = {}) {
+  const sessionUser = readTabSessionUser();
+  const effectiveActorEmail = actorEmail || sessionUser?.email || 'admin@itpln.ac.id';
   const cleanEmails = [...new Set((Array.isArray(toEmails) ? toEmails : [toEmails]).map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))];
   const now = new Date().toISOString();
   const entry = {
@@ -102,30 +105,52 @@ export function recordEmailAuditDispatch({
     subject: subject || '[PERFORMA ITPLN] Pemberitahuan Sistem Kinerja',
     body: body || '',
     actionUrl: actionUrl || '/internal',
-    actorEmail: actorEmail || 'admin@itpln.ac.id',
+    actorEmail: effectiveActorEmail,
     indicatorCode: indicatorCode || '',
     period: period || '',
     sentAt: now,
-    status: 'TERCATAT_AUDIT_EMAIL',
-    gatewayNote: 'Tercatat pada rekam jejak audit email & siap diteruskan melalui relay resmi IT/BBTI ITPLN.',
+    status: 'TERCATAT_OUTBOX_AUDIT',
+    gatewayNote: 'Tercatat pada outbox audit sistem; status pengiriman gateway diperbarui sesuai respons server.',
   };
 
   const prev = readEmailOutboxLogs();
   const next = [entry, ...prev].slice(0, 300);
   writeJSON(EMAIL_OUTBOX_STORAGE_KEY, next);
 
-  // Kirim juga ke endpoint backend apabila tersedia
+  // Kirim juga ke endpoint backend apabila tersedia dan perbarui status gateway secara jujur
   if (typeof fetch === 'function') {
     const token = readTabAccessToken();
     if (token) {
-      fetch('/api/v1/notifications/email', {
+      fetch(apiUrl('/api/v1/notifications/email'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Tab-Isolated': '1',
         },
         body: JSON.stringify(entry),
-      }).catch(() => {});
+      })
+        .then(async (res) => {
+          const ct = res.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) return;
+          const data = await res.json();
+          const resolvedStatus = data?.deliveryStatus === 'SENT_GATEWAY'
+            ? 'TERKIRIM_GATEWAY'
+            : data?.deliveryStatus === 'FAILED_GATEWAY'
+              ? 'GAGAL_GATEWAY'
+              : 'TERCATAT_OUTBOX_AUDIT';
+          const currentLogs = readEmailOutboxLogs();
+          const updatedLogs = currentLogs.map((item) => (
+            item?.id === entry.id
+              ? { ...item, status: resolvedStatus, deliveryStatus: data?.deliveryStatus || item.deliveryStatus }
+              : item
+          ));
+          writeJSON(EMAIL_OUTBOX_STORAGE_KEY, updatedLogs);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event(NOTIFICATIONS_EVENT));
+          }
+        })
+        .catch(() => {});
     }
   }
 
@@ -156,8 +181,9 @@ export function pushRealtimeNotification({
   suppressOsNotification = false,
 } = {}) {
   if (!title.trim()) return null;
-  const resolvedActorEmail = actorEmail || senderEmail || 'admin@itpln.ac.id';
-  const resolvedActorName = actorName || senderName || 'Direktorat PRP';
+  const sessionActor = readTabSessionUser();
+  const resolvedActorEmail = actorEmail || senderEmail || sessionActor?.email || 'admin@itpln.ac.id';
+  const resolvedActorName = actorName || senderName || sessionActor?.unit || sessionActor?.name || 'Admin Sistem KPI';
   const resolvedPriority = String(priority || (kind === 'REVISION' ? 'URGENT' : 'IMPORTANT')).toUpperCase();
   const now = new Date().toISOString();
   const toEmails = resolveRecipientEmails(targetType, targetValue);

@@ -1,16 +1,24 @@
-import { useRef, useState, useMemo } from 'react';
-import { Search, BookMarked, X } from 'lucide-react';
+import { useEffect, useRef, useState, useMemo } from 'react';
+import { Search, BookMarked, RotateCcw, X } from 'lucide-react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
+import { runArchitecturalMotion, prefersReducedMotion } from '../../../lib/smoothScroll';
 
 gsap.registerPlugin(ScrollTrigger);
+
+const GLOSSARY_FILTER_GROUPS = [
+  { id: 'ALL', label: 'Semua Kategori' },
+  { id: 'PERAN', label: 'Peran & Otoritas' },
+  { id: 'TABEL', label: 'Tabel & Indikator' },
+  { id: 'MUTU', label: 'Eviden & Audit Mutu' },
+];
 
 const GLOSSARY_TERMS = [
   {
     term: 'KPI',
     expansion: 'Key Performance Indicator Operasional Unit',
     category: 'Kinerja Internal',
+    group: 'TABEL',
     description:
       'Indikator kinerja terukur yang berlaku pada unit kerja, biro, fakultas, lembaga, serta SPI di lingkungan ITPLN dengan standar target capaian 100%.',
   },
@@ -18,6 +26,7 @@ const GLOSSARY_TERMS = [
     term: 'Admin',
     expansion: 'Administrator Terpusat Evaluasi KPI',
     category: 'Tata Kelola',
+    group: 'PERAN',
     description:
       'Entitas otoritas tertinggi yang mengelola desainer tabel dinamis, meninjau bukti dukung seluruh unit, memberikan catatan koreksi per baris, mengesahkan data, serta membatalkan pengesahan.',
   },
@@ -25,6 +34,7 @@ const GLOSSARY_TERMS = [
     term: 'Unit PRP',
     expansion: 'Akun Unit Kerja Perencanaan dan Pengembangan',
     category: 'Unit Penginput',
+    group: 'PERAN',
     description:
       'Akun entitas unit kerja yang dipisahkan sepenuhnya dari akun Admin dan difokuskan murni menginput indikator KPI milik unit PRP sendiri.',
   },
@@ -32,6 +42,7 @@ const GLOSSARY_TERMS = [
     term: 'SPI',
     expansion: 'Satuan Pengawasan Intern ITPLN',
     category: 'Pengawasan Internal',
+    group: 'PERAN',
     description:
       'Unit pengawas internal yang menginput target KPI mandiri SPI serta melakukan pratinjau, unduh berkas eviden, dan ekspor Excel/PDF atas data unit kerja yang telah disahkan Admin.',
   },
@@ -39,6 +50,7 @@ const GLOSSARY_TERMS = [
     term: 'Batal Sahkan',
     expansion: 'Pembatalan Pengesahan Capaian Unit',
     category: 'Kontrol Kualitas',
+    group: 'MUTU',
     description:
       'Fitur otoritas Admin untuk menarik kembali status sah apabila terdapat berkas eviden yang kurang lengkap sehingga unit dapat mengunggah perbaikan sebelum data tampil di akun SPI.',
   },
@@ -46,6 +58,7 @@ const GLOSSARY_TERMS = [
     term: 'Eviden',
     expansion: 'Dokumen Bukti Pendukung Capaian',
     category: 'Verifikasi Mutu',
+    group: 'MUTU',
     description:
       'Berkas sertifikat, surat keputusan, laporan PDF/gambar, atau tautan penyimpanan cloud berformat HTTPS yang diverifikasi langsung dari lembar laporan maupun pratinjau sistem.',
   },
@@ -53,6 +66,7 @@ const GLOSSARY_TERMS = [
     term: 'Koordinat E3',
     expansion: 'Sinkronisasi Koordinat Kolom & Baris Excel',
     category: 'Tabel Dinamis',
+    group: 'TABEL',
     description:
       'Penomoran kolom A s.d. L dan baris berurutan ala Excel pada tabel KPI untuk mempermudah pembacaan sel target, realisasi, capaian, dan penarikan rumus otomatis.',
   },
@@ -60,6 +74,7 @@ const GLOSSARY_TERMS = [
     term: 'PIC',
     expansion: 'Person In Charge (Penanggung Jawab Indikator)',
     category: 'Peran Operasional',
+    group: 'PERAN',
     description:
       'Kode unit kerja penanggung jawab yang menghimpun data realisasi, mengunggah bukti eviden sah, dan menindaklanjuti catatan revisi realtime pada baris indikatornya.',
   },
@@ -67,6 +82,7 @@ const GLOSSARY_TERMS = [
     term: 'SPMI',
     expansion: 'Sistem Penjaminan Mutu Internal',
     category: 'Mutu Institusi',
+    group: 'MUTU',
     description:
       'Siklus penetapan, pelaksanaan, evaluasi, pengendalian, dan peningkatan standar kinerja unit secara berkelanjutan di lingkungan Institut Teknologi PLN.',
   },
@@ -74,6 +90,7 @@ const GLOSSARY_TERMS = [
     term: 'Audit Trail',
     expansion: 'Jejak Rekam Aktivitas & Riwayat Login',
     category: 'Keamanan Sistem',
+    group: 'MUTU',
     description:
       'Pencatatan kronologis atas setiap aktivitas login pengguna (Admin, SPI, BPTI, dan unit kerja), pengajuan data, pengesahan, hingga pembatalan validasi beserta penanda waktu akurat.',
   },
@@ -81,56 +98,72 @@ const GLOSSARY_TERMS = [
 
 export default function Glossary() {
   const mainRef = useRef(null);
+  const termsContainerRef = useRef(null);
+  const isInitialFilterRef = useRef(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState('ALL');
 
   const filteredTerms = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return GLOSSARY_TERMS;
-    return GLOSSARY_TERMS.filter(
-      (item) =>
+    return GLOSSARY_TERMS.filter((item) => {
+      if (activeCategory !== 'ALL' && item.group !== activeCategory) return false;
+      if (!q) return true;
+      return (
         item.term.toLowerCase().includes(q) ||
         item.expansion.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q)
-    );
-  }, [searchQuery]);
+      );
+    });
+  }, [searchQuery, activeCategory]);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  // Koreografi pengungkapan tajuk glosarium, bilah pencarian, filter kategori, dan daftar istilah saat muat awal.
+  useEffect(() => {
+    if (!mainRef.current) return undefined;
+    return runArchitecturalMotion(mainRef.current, {
+      heroSelector: '.glos-badge, .glos-title, .glos-desc, .glos-search-bar, .glos-filter-bar',
+      lineSelector: '.glos-head-rule',
+      revealGroups: [{ selector: '.glos-row', stagger: 0.045 }],
+    });
+  }, []);
+
+  // Transisi lembut baris istilah saat pengguna mengganti filter kategori atau kata kunci pencarian.
+  useEffect(() => {
+    if (isInitialFilterRef.current) {
+      isInitialFilterRef.current = false;
       return undefined;
     }
 
-    const tl = gsap.timeline({ delay: 0.06, defaults: { ease: 'expo.out' } });
-    tl.fromTo('.glos-badge', { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.65 })
-      .fromTo('.glos-title', { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.85 }, '-=0.45')
-      .fromTo('.glos-desc', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.7 }, '-=0.5')
-      .fromTo('.glos-search-bar', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.7 }, '-=0.45');
-  }, { scope: mainRef });
+    const containerEl = termsContainerRef.current;
+    if (!containerEl) return undefined;
+    const rows = gsap.utils.toArray('.glos-row', containerEl);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (prefersReducedMotion()) {
+      if (rows.length) {
+        gsap.set(rows, { opacity: 1, clearProps: 'transform' });
+      }
+      ScrollTrigger.refresh();
       return undefined;
     }
 
-    const rows = gsap.utils.toArray('.glos-row');
-    rows.forEach((row) => {
+    if (rows.length) {
       gsap.fromTo(
-        row,
-        { opacity: 0, y: 18 },
+        rows,
+        { opacity: 0.75, y: 6 },
         {
           opacity: 1,
           y: 0,
-          duration: 0.55,
-          ease: 'power3.out',
-          scrollTrigger: {
-            trigger: row,
-            start: 'top 92%',
-            once: true,
-          },
-        }
+          duration: 0.24,
+          stagger: 0.025,
+          ease: 'power2.out',
+          clearProps: 'transform',
+          overwrite: 'auto',
+        },
       );
-    });
-  }, { scope: mainRef, dependencies: [filteredTerms] });
+    }
+    ScrollTrigger.refresh();
+    return undefined;
+  }, [activeCategory, searchQuery]);
 
   return (
     <div
@@ -159,11 +192,6 @@ export default function Glossary() {
           border-radius: 8px;
           box-shadow: 0 10px 24px -12px rgba(7, 37, 52, 0.1);
           transition: border-color 0.2s ease, box-shadow 0.2s ease;
-        }
-        .glos-search-shell:focus-within {
-          border-color: #0E7480;
-          outline: 2px solid #0E7480;
-          outline-offset: 2px;
         }
         .glos-search-input {
           width: 100%;
@@ -200,12 +228,37 @@ export default function Glossary() {
           background: #EDF3F6;
           color: #072534;
         }
+        .glos-filter-btn {
+          min-height: 44px;
+          padding: 0.5rem 0.95rem;
+          border-radius: 6px;
+          border: 1px solid #64748B;
+          background: #F7FAFB;
+          color: #072534;
+          font-family: var(--ent-mono);
+          font-size: 0.72rem;
+          font-weight: 700;
+          letter-spacing: 0.05em;
+          text-transform: uppercase;
+          cursor: pointer;
+          transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+        }
+        .glos-filter-btn[aria-pressed="true"] {
+          background: #094E68;
+          border-color: #094E68;
+          color: #ffffff;
+        }
+        .glos-filter-btn:focus-visible,
+        .glos-clear-btn:focus-visible {
+          outline: 2px solid #072534;
+          outline-offset: 2px;
+          box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #0E7480;
+        }
         .glos-table-head {
           display: grid;
           grid-template-columns: minmax(180px, 280px) minmax(0, 1fr);
           gap: clamp(1.25rem, 3.5vw, 3rem);
           padding-bottom: 1rem;
-          border-bottom: 2px solid #094E68;
         }
         .glos-row {
           display: grid;
@@ -314,6 +367,7 @@ export default function Glossary() {
             </div>
             <input
               id="glossary-search"
+              name="glossary_search"
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -330,6 +384,30 @@ export default function Glossary() {
                 <X size={18} />
               </button>
             )}
+          </div>
+
+          <div
+            className="glos-filter-bar"
+            role="group"
+            aria-label="Filter kategori istilah glosarium"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '0.5rem',
+              marginTop: '1rem',
+            }}
+          >
+            {GLOSSARY_FILTER_GROUPS.map((group) => (
+              <button
+                key={group.id}
+                type="button"
+                className="glos-filter-btn"
+                aria-pressed={activeCategory === group.id}
+                onClick={() => setActiveCategory(group.id)}
+              >
+                {group.label}
+              </button>
+            ))}
           </div>
 
           <div
@@ -376,7 +454,9 @@ export default function Glossary() {
               Kepanjangan &amp; Definisi Operasional
             </div>
           </div>
+          <div className="glos-head-rule" style={{ height: 2, background: '#094E68', width: '100%' }} />
 
+          <div ref={termsContainerRef}>
           {filteredTerms.length > 0 ? (
             <dl style={{ margin: 0 }}>
               {filteredTerms.map((item) => (
@@ -453,14 +533,19 @@ export default function Glossary() {
               </p>
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  setActiveCategory('ALL');
+                }}
                 className="ent-btn ent-btn-primary"
                 style={{ minHeight: 44 }}
               >
-                Tampilkan Semua Istilah
+                <RotateCcw size={15} aria-hidden="true" />
+                <span>Tampilkan Semua Istilah</span>
               </button>
             </div>
           )}
+          </div>
         </div>
       </section>
     </div>

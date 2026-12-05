@@ -6,7 +6,10 @@
  * langsung mengirim peringatan realtime ke seluruh sesi aktif akun tersebut.
  */
 
+import { apiUrl } from './apiConfig.js';
+
 const TAB_ID_KEY = 'performa_tab_id_v1';
+const TAB_WIN_NAME_PREFIX = 'performa_tab_win_';
 const TAB_USER_KEY = 'performa_tab_user_v1';
 const TAB_TOKEN_KEY = 'performa_tab_token_v1';
 const TAB_WORKSPACE_KEY = 'performa_tab_workspace_v1';
@@ -24,6 +27,15 @@ const PRESENCE_TTL_MS = 65000;
 let presenceChannel = null;
 let heartbeatTimer = null;
 let currentAlertState = null;
+let unloadBound = false;
+
+function hasBrowserWindowName() {
+  try {
+    return typeof window !== 'undefined' && typeof window.name === 'string';
+  } catch {
+    return false;
+  }
+}
 
 function hasSessionStorage() {
   try {
@@ -45,9 +57,18 @@ export function getTabSessionId() {
   if (!hasSessionStorage()) return 'node_test_tab';
   try {
     let id = sessionStorage.getItem(TAB_ID_KEY);
+    const canTrackWindowName = hasBrowserWindowName();
     if (!id) {
       id = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
       sessionStorage.setItem(TAB_ID_KEY, id);
+      if (canTrackWindowName) {
+        window.name = `${TAB_WIN_NAME_PREFIX}${id}`;
+      }
+    } else if (canTrackWindowName && window.name !== `${TAB_WIN_NAME_PREFIX}${id}`) {
+      // Browser "Duplicate Tab" menggandakan sessionStorage tetapi memberi window.name kosong pada tab baru.
+      id = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+      sessionStorage.setItem(TAB_ID_KEY, id);
+      window.name = `${TAB_WIN_NAME_PREFIX}${id}`;
     }
     return id;
   } catch {
@@ -376,6 +397,19 @@ export function countLocalTabsForEmail(email) {
   return Object.values(map).filter((e) => String(e.email || '').toLowerCase() === clean).length;
 }
 
+export function countAnyActiveLocalTabs(excludeCurrentTab = false) {
+  const map = readPresenceMap();
+  if (!excludeCurrentTab) {
+    return Object.keys(map).length;
+  }
+  const myTabId = getTabSessionId();
+  return Object.keys(map).filter((tId) => tId !== myTabId).length;
+}
+
+function handleBeforeUnloadPresenceCleanup() {
+  clearTabPresence();
+}
+
 export function registerTabPresence(user, token = '') {
   if (typeof window === 'undefined' || !user?.email) return;
   const myTabId = getTabSessionId();
@@ -431,9 +465,10 @@ export function registerTabPresence(user, token = '') {
   heartbeatTimer = setInterval(writeBeat, 20000);
   heartbeatTimer.unref?.();
 
-  const onUnload = () => clearTabPresence();
-  window.removeEventListener('beforeunload', onUnload);
-  window.addEventListener('beforeunload', onUnload);
+  if (!unloadBound && typeof window.addEventListener === 'function') {
+    unloadBound = true;
+    window.addEventListener('beforeunload', handleBeforeUnloadPresenceCleanup);
+  }
 }
 
 export function clearTabPresence() {
@@ -482,7 +517,7 @@ export async function revokeOtherConcurrentSessions() {
   let revokedServerCount = 0;
   if (token && typeof fetch === 'function') {
     try {
-      const res = await fetch('/api/v1/auth/sessions/revoke-others', {
+      const res = await fetch(apiUrl('/api/v1/auth/sessions/revoke-others'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -1,38 +1,42 @@
 import { useRef, useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { LogIn, Menu, X } from 'lucide-react';
-import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
-import { getWindowLenis } from '../../lib/smoothScroll';
+import { smoothScrollTo } from '../../lib/smoothScroll';
+import { ARCH_EASE, NAV_SPRING, PILL_SPRING } from './motionTokens';
 import logoPln from '../../assets/logo_pln.png';
 import './Navbar.css';
 
-gsap.registerPlugin(ScrollTrigger);
+const FOLD_ENTER = 28; // px: ringkas bilah navigasi menjadi pulau dinamis ringkas
+const FOLD_LEAVE = 12; // px: kembalikan ke bilah penuh saat kembali ke puncak halaman
 
-const FOLD_ENTER = 48; // px: fold into floating island
-const FOLD_LEAVE = 18; // px: unfold back to edge-to-edge bar
+const NAV_LINKS = [
+  { label: 'Beranda', id: 'beranda' },
+  { label: 'Indikator KPI', id: 'kpi' },
+  { label: 'Arsitektur Peran', id: 'arsitektur' },
+];
 
 export default function Navbar() {
-  const wrapRef = useRef(null);
-  const islandRef = useRef(null);
-  const brandRef = useRef(null);
-  const brandSubRef = useRef(null);
-  const navTrackRef = useRef(null);
-  const ctaRef = useRef(null);
-
   const [isOpen, setIsOpen] = useState(false);
   const [activeSection, setActiveSection] = useState('beranda');
+  const [hoveredId, setHoveredId] = useState(null);
   const [isFolded, setIsFolded] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(
+    () => (typeof window !== 'undefined' ? window.innerWidth : 1440),
+  );
+  const isCompactViewport = viewportWidth <= 1024;
+  const isFoldedRef = useRef(false);
   const location = useLocation();
   const navigate = useNavigate();
-
-  const isFoldedRef = useRef(false);
+  const reduced = useReducedMotion();
 
   useEffect(() => {
     const handleResize = () => {
-      if (window.innerWidth > 1024) setIsOpen(false);
+      const nextWidth = window.innerWidth;
+      setViewportWidth(nextWidth);
+      if (nextWidth > 1024) setIsOpen(false);
     };
+    handleResize();
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
@@ -46,163 +50,49 @@ export default function Navbar() {
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
+  // Sinkronisasi status pulau dinamis dan deteksi seksi aktif saat scroll naik/turun.
   useEffect(() => {
-    const handleScroll = () => {
+    let rafId = null;
+
+    const evaluateScroll = () => {
+      rafId = null;
+      const y = window.scrollY;
+      if (!isFoldedRef.current && y > FOLD_ENTER) {
+        isFoldedRef.current = true;
+        setIsFolded(true);
+      } else if (isFoldedRef.current && y < FOLD_LEAVE) {
+        isFoldedRef.current = false;
+        setIsFolded(false);
+      }
+
+      if (location.pathname !== '/') return;
       const ids = ['beranda', 'kpi', 'arsitektur'];
-      const scrollPos = window.scrollY + 200;
-      for (let i = ids.length - 1; i >= 0; i--) {
+      const probeY = window.innerHeight * 0.4;
+      let nextActive = 'beranda';
+      for (let i = 0; i < ids.length; i += 1) {
         const el = document.getElementById(ids[i]);
-        if (el && el.offsetTop <= scrollPos) {
-          setActiveSection(ids[i]);
-          break;
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          if (rect.top <= probeY) {
+            nextActive = ids[i];
+          }
         }
       }
-    };
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
-
-  useGSAP(() => {
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      return undefined;
-    }
-
-    const tl = gsap.timeline({ defaults: { ease: 'power3.out' } });
-
-    tl.fromTo(
-      wrapRef.current,
-      { y: -90, opacity: 0 },
-      { y: 0, opacity: 1, duration: 1.0, ease: 'power4.out', delay: 0.1 }
-    );
-
-    tl.fromTo(
-      brandRef.current,
-      { opacity: 0, x: -20 },
-      { opacity: 1, x: 0, duration: 0.8 },
-      '-=0.7'
-    );
-
-    tl.fromTo(
-      '.nav-btn-item',
-      { opacity: 0, y: -10 },
-      { opacity: 1, y: 0, duration: 0.6, stagger: 0.06 },
-      '-=0.6'
-    );
-
-    tl.fromTo(
-      ctaRef.current,
-      { opacity: 0, scale: 0.9, x: 15 },
-      { opacity: 1, scale: 1, x: 0, duration: 0.7, ease: 'back.out(1.7)' },
-      '-=0.5'
-    );
-  }, { scope: wrapRef });
-
-  useEffect(() => {
-    const performFold = (fold) => {
-      if (isFoldedRef.current === fold) return;
-      isFoldedRef.current = fold;
-      setIsFolded(fold);
-
-      const island = islandRef.current;
-      const wrap = wrapRef.current;
-      const sub = brandSubRef.current;
-      if (!island || !wrap) return;
-
-      const isMobileScreen = window.innerWidth <= 640;
-      const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      const dur = prefersReduced ? 0 : 0.45;
-
-      if (fold) {
-        gsap.to(wrap, {
-          paddingTop: isMobileScreen
-            ? 'calc(8px + env(safe-area-inset-top, 0px))'
-            : 'calc(12px + env(safe-area-inset-top, 0px))',
-          paddingLeft: isMobileScreen ? 12 : 22,
-          paddingRight: isMobileScreen ? 12 : 22,
-          duration: dur,
-          ease: 'power3.out',
-          overwrite: 'auto',
-        });
-
-        gsap.to(island, {
-          maxWidth: isMobileScreen ? 640 : 1080,
-          borderRadius: 8,
-          height: isMobileScreen ? 56 : 60,
-          paddingLeft: isMobileScreen ? '0.85rem' : '1.5rem',
-          paddingRight: isMobileScreen ? '0.85rem' : '1.5rem',
-          backgroundColor: 'rgba(255, 255, 255, 0.96)',
-          borderColor: '#CBD5E1',
-          boxShadow: '0 10px 28px -10px rgba(7, 37, 52, 0.14)',
-          duration: dur,
-          ease: 'power3.out',
-          overwrite: 'auto',
-        });
-
-        if (sub) {
-          gsap.to(sub, {
-            opacity: 0,
-            maxHeight: 0,
-            duration: prefersReduced ? 0 : 0.25,
-            ease: 'power2.inOut',
-            overwrite: 'auto',
-          });
-        }
-      } else {
-        gsap.to(wrap, {
-          paddingTop: 'env(safe-area-inset-top, 0px)',
-          paddingLeft: 'env(safe-area-inset-left, 0px)',
-          paddingRight: 'env(safe-area-inset-right, 0px)',
-          duration: dur,
-          ease: 'power3.out',
-          overwrite: 'auto',
-        });
-
-        gsap.to(island, {
-          maxWidth: '100%',
-          borderRadius: 0,
-          height: isMobileScreen ? 64 : 72,
-          paddingLeft: isMobileScreen ? '1rem' : '2.5rem',
-          paddingRight: isMobileScreen ? '1rem' : '2.5rem',
-          backgroundColor: 'rgba(255, 255, 255, 0.94)',
-          borderColor: '#CBD5E1',
-          boxShadow: '0 2px 12px rgba(7, 37, 52, 0.06)',
-          duration: dur,
-          ease: 'power3.out',
-          overwrite: 'auto',
-        });
-
-        if (sub) {
-          gsap.to(sub, {
-            opacity: 1,
-            maxHeight: 18,
-            duration: prefersReduced ? 0 : 0.3,
-            ease: 'power2.out',
-            overwrite: 'auto',
-          });
-        }
-      }
+      setActiveSection((prev) => (prev === nextActive ? prev : nextActive));
     };
 
-    let scheduled = false;
     const onScroll = () => {
-      if (scheduled) return;
-      scheduled = true;
-      requestAnimationFrame(() => {
-        const y = window.scrollY;
-        if (!isFoldedRef.current && y > FOLD_ENTER) {
-          performFold(true);
-        } else if (isFoldedRef.current && y < FOLD_LEAVE) {
-          performFold(false);
-        }
-        scheduled = false;
-      });
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(evaluateScroll);
     };
 
-    onScroll();
-
+    evaluateScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [location.pathname]);
 
   const handleNavClick = (e, item) => {
     e.preventDefault();
@@ -217,26 +107,22 @@ export default function Navbar() {
     }
     const el = document.getElementById(item.id);
     if (el) {
-      const topOffset = el.getBoundingClientRect().top + window.scrollY - 85;
-      const lenis = getWindowLenis();
-      if (lenis) lenis.scrollTo(topOffset, { duration: 1.0 });
-      else window.scrollTo({ top: topOffset, behavior: 'smooth' });
+      const topOffset = Math.max(0, el.getBoundingClientRect().top + window.scrollY - 82);
+      smoothScrollTo(topOffset, { duration: 0.95 });
     }
     setActiveSection(item.id);
   };
 
-  const navLinks = [
-    { label: 'Beranda', id: 'beranda' },
-    { label: 'Indikator KPI', id: 'kpi' },
-    { label: 'Arsitektur Peran', id: 'arsitektur' },
-    { label: 'Kerangka PDCA', id: 'framework', to: '/framework' },
-    { label: 'Panduan', id: 'guide', to: '/guide' },
-    { label: 'Dokumen KPI', id: 'documents', to: '/documents' },
-  ];
+  const foldedWidthPx = isCompactViewport
+    ? Math.max(296, viewportWidth - 20)
+    : Math.min(780, Math.max(720, viewportWidth - 48));
+  const expandedWidthPx = Math.max(320, viewportWidth);
+  const foldedHeight = 54;
+  const expandedHeight = isCompactViewport ? 64 : 70;
+  const headerTransition = reduced ? { duration: 0 } : NAV_SPRING;
 
   return (
     <div
-      ref={wrapRef}
       style={{
         position: 'fixed',
         top: 0,
@@ -255,341 +141,411 @@ export default function Navbar() {
         pointerEvents: 'none',
       }}
     >
-      <header
-        ref={islandRef}
+      <motion.header
+        initial={reduced ? false : { y: -14, opacity: 0 }}
+        animate={{
+          y: isFolded ? (isCompactViewport ? 8 : 12) : 0,
+          opacity: 1,
+          maxWidth: isFolded ? foldedWidthPx : expandedWidthPx,
+          height: isFolded ? foldedHeight : expandedHeight,
+          borderRadius: isFolded ? 10 : 0,
+          paddingLeft: isFolded ? (isCompactViewport ? 12 : 16) : (isCompactViewport ? 16 : 32),
+          paddingRight: isFolded ? (isCompactViewport ? 12 : 16) : (isCompactViewport ? 16 : 32),
+          boxShadow: isFolded
+            ? '0 14px 34px -12px rgba(7, 37, 52, 0.18), 0 2px 6px rgba(7, 37, 52, 0.06)'
+            : '0 2px 12px rgba(7, 37, 52, 0.05)',
+          borderColor: isFolded ? '#BFD2DC' : '#CBD5E1',
+          backgroundColor: isFolded ? 'rgba(255, 255, 255, 0.96)' : 'rgba(255, 255, 255, 0.94)',
+        }}
+        transition={headerTransition}
         style={{
           pointerEvents: 'auto',
           position: 'relative',
+          zIndex: 1002,
           width: '100%',
-          maxWidth: '100%',
           minWidth: 0,
           boxSizing: 'border-box',
-          height: 'clamp(64px, 8vw, 72px)',
-          padding: '0 clamp(0.85rem, 2.5vw, 2.5rem)',
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '0.5rem',
-          borderRadius: '0px',
-          background: 'rgba(255, 255, 255, 0.94)',
           backdropFilter: 'blur(12px)',
           WebkitBackdropFilter: 'blur(12px)',
-          border: '1px solid #CBD5E1',
-          borderTop: 'none',
-          boxShadow: '0 2px 12px rgba(7, 37, 52, 0.06)',
-          willChange: 'border-radius, max-width, height, box-shadow',
+          borderStyle: 'solid',
+          borderWidth: isFolded ? '1px' : '0 0 1px 0',
+          willChange: 'max-width, height, border-radius, box-shadow, transform',
           transformOrigin: 'center top',
         }}
       >
-        <Link
-          to="/"
-          ref={brandRef}
+        <div
+          className="navbar-island-inner"
           style={{
-            position: 'relative',
-            zIndex: 2,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 'clamp(0.45rem, 2vw, 0.85rem)',
-            textDecoration: 'none',
-            flexShrink: 1,
-            minWidth: 0,
-            userSelect: 'none',
+            maxWidth: isFolded ? '100%' : '1320px',
+            gap: isFolded ? '0.75rem' : '1.25rem',
+            transition: 'max-width 0.38s cubic-bezier(0.16, 1, 0.3, 1)',
           }}
         >
-          <div
+          <Link
+            to="/"
             style={{
               position: 'relative',
+              zIndex: 2,
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
+              gap: isFolded ? '0.55rem' : '0.75rem',
+              textDecoration: 'none',
+              flexShrink: isCompactViewport ? 1 : 0,
+              minWidth: 0,
+              userSelect: 'none',
+              transition: 'gap 0.32s cubic-bezier(0.16, 1, 0.3, 1)',
             }}
           >
-            <img
-              src={logoPln}
-              alt="Logo Institut Teknologi PLN"
-              onError={(e) => {
-                e.currentTarget.src = '/logo_pln.png';
-              }}
+            <div
               style={{
-                height: isFolded ? '32px' : '38px',
-                width: 'auto',
-                objectFit: 'contain',
-                transition: 'height 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
-              }}
-            />
-          </div>
-
-          <div
-            style={{
-              width: '1px',
-              height: isFolded ? '20px' : '24px',
-              background: '#BFD2DC',
-              flexShrink: 0,
-              transition: 'height 0.4s ease',
-            }}
-          />
-
-          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
-              <span
-                style={{
-                  fontSize: isFolded ? 'clamp(0.88rem, 3.5vw, 1.08rem)' : 'clamp(0.92rem, 3.8vw, 1.18rem)',
-                  fontWeight: 800,
-                  color: '#072534',
-                  letterSpacing: '-0.025em',
-                  lineHeight: 1.1,
-                  whiteSpace: 'nowrap',
-                  fontFamily: 'Outfit, system-ui, sans-serif',
-                  transition: 'font-size 0.4s ease',
-                }}
-              >
-                PERFORMA ITPLN
-              </span>
-              <strong
-                className="navbar-brand-tag"
-                style={{
-                  fontFamily: 'var(--ent-mono)',
-                  fontSize: '0.62rem',
-                  fontWeight: 800,
-                  color: '#094E68',
-                  letterSpacing: '0.05em',
-                  textTransform: 'uppercase',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                PORTAL KPI
-              </strong>
-            </div>
-            <span
-              ref={brandSubRef}
-              className="navbar-brand-sub"
-              style={{
-                fontSize: '0.64rem',
-                color: '#334155',
-                fontWeight: 600,
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
-                marginTop: '1px',
-                maxHeight: '18px',
-                overflow: 'hidden',
-                lineHeight: 1.2,
-                transition: 'color 0.3s ease',
+                position: 'relative',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
               }}
             >
-              Institut Teknologi PLN
-            </span>
-          </div>
-        </Link>
-
-        <nav
-          ref={navTrackRef}
-          aria-label="Navigasi Utama"
-          className="navbar-desktop-nav"
-          style={{
-            position: 'relative',
-            zIndex: 2,
-            alignItems: 'center',
-            padding: '3px',
-            background: 'rgba(9, 78, 104, 0.05)',
-            borderRadius: '8px',
-            border: '1px solid rgba(9, 78, 104, 0.12)',
-          }}
-        >
-          {navLinks.map((item) => {
-            const active = item.to ? location.pathname === item.to : location.pathname === '/' && activeSection === item.id;
-            const href = item.to || `/#${item.id}`;
-            return (
-              <a
-                key={item.id}
-                href={href}
-                className="nav-btn-item"
-                aria-current={active ? 'page' : undefined}
-                onClick={(e) => handleNavClick(e, item)}
+              <motion.img
+                src={logoPln}
+                alt="Logo Institut Teknologi PLN"
+                animate={{ height: isFolded ? 28 : 36 }}
+                transition={headerTransition}
+                onError={(e) => {
+                  e.currentTarget.src = '/logo_pln.png';
+                }}
                 style={{
-                  position: 'relative',
-                  background: active ? '#ffffff' : 'transparent',
-                  color: active ? '#094E68' : '#334155',
-                  border: active ? '1px solid #D8E4EA' : '1px solid transparent',
-                  padding: isFolded ? '0.42rem 0.95rem' : '0.48rem 1.1rem',
-                  borderRadius: '6px',
-                  fontSize: '0.84rem',
-                  fontWeight: active ? 700 : 500,
-                  letterSpacing: '-0.01em',
-                  cursor: 'pointer',
-                  fontFamily: 'inherit',
-                  textDecoration: 'none',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                  boxShadow: active ? '0 1px 4px rgba(7, 37, 52, 0.08)' : 'none',
-                  transition:
-                    'padding 0.35s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s ease, color 0.2s ease',
+                  width: 'auto',
+                  objectFit: 'contain',
                 }}
-                onMouseEnter={(e) => {
-                  if (!active) {
-                    e.currentTarget.style.color = '#072534';
-                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.65)';
-                  }
+              />
+            </div>
+
+            <motion.div
+              animate={{ height: isFolded ? 18 : 24 }}
+              transition={headerTransition}
+              style={{
+                width: '1px',
+                background: '#BFD2DC',
+                flexShrink: 0,
+              }}
+            />
+
+            <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+                <span
+                  style={{
+                    fontSize: isFolded ? 'clamp(0.86rem, 3.2vw, 0.98rem)' : 'clamp(0.92rem, 3.6vw, 1.12rem)',
+                    fontWeight: 800,
+                    color: '#072534',
+                    letterSpacing: '-0.025em',
+                    lineHeight: 1.1,
+                    whiteSpace: 'nowrap',
+                    fontFamily: 'Outfit, system-ui, sans-serif',
+                    transition: 'font-size 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
+                  }}
+                >
+                  PERFORMA ITPLN
+                </span>
+                <motion.strong
+                  className="navbar-brand-tag"
+                  animate={{
+                    opacity: !isCompactViewport && isFolded ? 0 : 1,
+                    maxWidth: !isCompactViewport && isFolded ? 0 : 96,
+                    marginLeft: !isCompactViewport && isFolded ? 0 : 7,
+                  }}
+                  transition={reduced ? { duration: 0 } : { duration: 0.24, ease: ARCH_EASE }}
+                  style={{
+                    fontFamily: 'var(--ent-mono)',
+                    fontSize: '0.6rem',
+                    fontWeight: 800,
+                    color: '#094E68',
+                    letterSpacing: '0.05em',
+                    textTransform: 'uppercase',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    display: 'inline-block',
+                  }}
+                >
+                  PORTAL KPI
+                </motion.strong>
+              </div>
+              <motion.span
+                className="navbar-brand-sub"
+                animate={{
+                  opacity: isFolded ? 0 : 1,
+                  maxHeight: isFolded ? 0 : 16,
+                  marginTop: isFolded ? 0 : 2,
                 }}
-                onMouseLeave={(e) => {
-                  if (!active) {
-                    e.currentTarget.style.color = '#334155';
-                    e.currentTarget.style.background = 'transparent';
-                  }
+                transition={reduced ? { duration: 0 } : { duration: 0.24, ease: ARCH_EASE }}
+                style={{
+                  fontSize: '0.62rem',
+                  color: '#334155',
+                  fontWeight: 600,
+                  letterSpacing: '0.06em',
+                  textTransform: 'uppercase',
+                  overflow: 'hidden',
+                  lineHeight: 1.2,
+                  whiteSpace: 'nowrap',
                 }}
               >
-                {active && (
-                  <span
+                Institut Teknologi PLN
+              </motion.span>
+            </div>
+          </Link>
+
+          <nav
+            aria-label="Navigasi Utama"
+            className="navbar-desktop-nav"
+            onMouseLeave={() => setHoveredId(null)}
+          >
+            {NAV_LINKS.map((item) => {
+              const active = location.pathname === '/' && activeSection === item.id;
+              const isHovered = hoveredId === item.id && !active;
+              const href = `/#${item.id}`;
+              return (
+                <a
+                  key={item.id}
+                  href={href}
+                  className="nav-btn-item"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={(e) => handleNavClick(e, item)}
+                  onMouseEnter={() => setHoveredId(item.id)}
+                  style={{
+                    position: 'relative',
+                    color: active ? '#094E68' : '#334155',
+                    padding: isFolded ? '0.4rem 0.85rem' : '0.46rem 1.0rem',
+                    borderRadius: '6px',
+                    fontSize: isFolded ? '0.81rem' : '0.84rem',
+                    fontWeight: active ? 700 : 500,
+                    letterSpacing: '-0.01em',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    textDecoration: 'none',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.38rem',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    zIndex: 1,
+                    transition: 'padding 0.3s cubic-bezier(0.16, 1, 0.3, 1), color 0.18s ease',
+                  }}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="performa-nav-active-pill"
+                      transition={reduced ? { duration: 0 } : PILL_SPRING}
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        borderRadius: '6px',
+                        background: '#ffffff',
+                        border: '1px solid #D8E4EA',
+                        boxShadow: '0 2px 6px rgba(7, 37, 52, 0.08)',
+                        zIndex: -1,
+                      }}
+                    />
+                  )}
+                  {isHovered && (
+                    <motion.span
+                      layoutId="performa-nav-hover-pill"
+                      transition={reduced ? { duration: 0 } : PILL_SPRING}
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        borderRadius: '6px',
+                        background: 'rgba(255, 255, 255, 0.65)',
+                        zIndex: -2,
+                      }}
+                    />
+                  )}
+                  <motion.span
+                    animate={{
+                      scale: active ? 1 : 0,
+                      width: active ? 5 : 0,
+                      opacity: active ? 1 : 0,
+                    }}
+                    transition={reduced ? { duration: 0 } : { duration: 0.22, ease: ARCH_EASE }}
                     style={{
-                      width: '5px',
                       height: '5px',
                       borderRadius: '1px',
                       background: '#0E7480',
                       display: 'inline-block',
+                      overflow: 'hidden',
+                      flexShrink: 0,
                     }}
                   />
-                )}
-                <span>{item.label}</span>
-              </a>
-            );
-          })}
-        </nav>
+                  <span>{item.label}</span>
+                </a>
+              );
+            })}
+          </nav>
 
-        <div ref={ctaRef} className="navbar-desktop-cta" style={{ position: 'relative', zIndex: 2, flexShrink: 0 }}>
-          <Link
-            to="/login"
-            style={{
-              background: '#094E68',
-              color: '#ffffff',
-              textDecoration: 'none',
-              padding: isFolded ? '0.52rem 1.2rem' : '0.6rem 1.35rem',
-              fontSize: '0.83rem',
-              fontWeight: 600,
-              letterSpacing: '0.01em',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.5rem',
-              borderRadius: '6px',
-              border: '1px solid #094E68',
-              transition: 'background-color 0.22s ease, border-color 0.22s ease, transform 0.22s ease',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = '#0E7480';
-              e.currentTarget.style.borderColor = '#0E7480';
-              e.currentTarget.style.transform = 'translateY(-1px)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = '#094E68';
-              e.currentTarget.style.borderColor = '#094E68';
-              e.currentTarget.style.transform = 'translateY(0)';
-            }}
-          >
-            <LogIn size={15} />
-            <span>Masuk Portal</span>
-          </Link>
+          <div className="navbar-desktop-cta">
+            <Link
+              to="/login"
+              style={{
+                background: '#094E68',
+                color: '#ffffff',
+                textDecoration: 'none',
+                padding: isFolded ? '0.46rem 1.0rem' : '0.56rem 1.25rem',
+                fontSize: isFolded ? '0.8rem' : '0.83rem',
+                fontWeight: 600,
+                letterSpacing: '0.01em',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+                whiteSpace: 'nowrap',
+                borderRadius: '6px',
+                border: '1px solid #094E68',
+                transition: 'padding 0.3s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = '#0E7480';
+                e.currentTarget.style.borderColor = '#0E7480';
+                e.currentTarget.style.transform = 'translateY(-1px)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = '#094E68';
+                e.currentTarget.style.borderColor = '#094E68';
+                e.currentTarget.style.transform = 'translateY(0)';
+              }}
+            >
+              <LogIn size={14} aria-hidden="true" />
+              <span>Masuk Portal</span>
+            </Link>
+          </div>
+
+          <div className="navbar-mobile-toggle" style={{ flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => setIsOpen((prev) => !prev)}
+              aria-label={isOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
+              aria-expanded={isOpen}
+              style={{
+                background: '#F7FAFB',
+                border: '1px solid #64748B',
+                cursor: 'pointer',
+                minWidth: '44px',
+                minHeight: '44px',
+                padding: '0.45rem 0.65rem',
+                color: '#072534',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '0.35rem',
+                borderRadius: '6px',
+                fontSize: '0.76rem',
+                fontWeight: 700,
+                whiteSpace: 'nowrap',
+                boxSizing: 'border-box',
+                transition: 'background 0.2s ease, border-color 0.2s ease',
+              }}
+            >
+              {isOpen ? <X size={18} strokeWidth={2} /> : <Menu size={18} strokeWidth={2} />}
+              <span>{isOpen ? 'Tutup' : 'Menu'}</span>
+            </button>
+          </div>
         </div>
+      </motion.header>
 
-        <div className="navbar-mobile-toggle" style={{ position: 'relative', zIndex: 2, flexShrink: 0 }}>
-          <button
-            type="button"
-            onClick={() => setIsOpen(!isOpen)}
-            aria-label={isOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
-            aria-expanded={isOpen}
-            style={{
-              background: '#F7FAFB',
-              border: '1px solid #64748B',
-              cursor: 'pointer',
-              minWidth: '44px',
-              minHeight: '44px',
-              padding: '0.45rem 0.65rem',
-              color: '#072534',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.35rem',
-              borderRadius: '6px',
-              fontSize: '0.76rem',
-              fontWeight: 700,
-              whiteSpace: 'nowrap',
-              boxSizing: 'border-box',
-              transition: 'background 0.2s ease, border-color 0.2s ease',
-            }}
-          >
-            {isOpen ? <X size={18} strokeWidth={2} /> : <Menu size={18} strokeWidth={2} />}
-            <span>{isOpen ? 'Tutup' : 'Menu'}</span>
-          </button>
-        </div>
-      </header>
+      <AnimatePresence>
+        {isOpen && (
+          <>
+            <motion.div
+              key="mobile-backdrop"
+              className="navbar-mobile-backdrop"
+              aria-hidden="true"
+              onClick={() => setIsOpen(false)}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={reduced ? { duration: 0 } : { duration: 0.2 }}
+            />
+            <motion.div
+              key="mobile-drawer"
+              className="navbar-mobile-drawer"
+              role="navigation"
+              aria-label="Menu Mobile"
+              initial={reduced ? { opacity: 1 } : { opacity: 0, y: -12, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -10, scale: 0.98 }}
+              transition={reduced ? { duration: 0 } : NAV_SPRING}
+            >
+              {NAV_LINKS.map((item, idx) => {
+                const isItemActive = location.pathname === '/' && activeSection === item.id;
+                const href = `/#${item.id}`;
+                return (
+                  <motion.a
+                    key={item.id}
+                    href={href}
+                    className="mobile-nav-item"
+                    onClick={(e) => handleNavClick(e, item)}
+                    initial={reduced ? false : { opacity: 0, x: -8 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={reduced ? { duration: 0 } : { duration: 0.24, delay: idx * 0.04, ease: ARCH_EASE }}
+                    style={{
+                      background: isItemActive ? '#EDF5F7' : 'transparent',
+                      border: isItemActive ? '1px solid #094E68' : '1px solid transparent',
+                      textAlign: 'left',
+                      fontSize: '0.94rem',
+                      fontWeight: isItemActive ? 700 : 500,
+                      color: isItemActive ? '#094E68' : '#072534',
+                      minHeight: '44px',
+                      padding: '0.65rem 0.9rem',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      fontFamily: 'inherit',
+                      textDecoration: 'none',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      transition: 'background-color 0.2s ease',
+                    }}
+                  >
+                    <span>{item.label}</span>
+                    {isItemActive && (
+                      <div
+                        style={{
+                          width: '6px',
+                          height: '6px',
+                          borderRadius: '1px',
+                          background: '#0E7480',
+                        }}
+                      />
+                    )}
+                  </motion.a>
+                );
+              })}
 
-      {isOpen && (
-        <div className="navbar-mobile-drawer" role="navigation" aria-label="Menu Mobile">
-          {navLinks.map((item) => {
-            const isItemActive = item.to ? location.pathname === item.to : location.pathname === '/' && activeSection === item.id;
-            const href = item.to || `/#${item.id}`;
-            return (
-              <a
-                key={item.id}
-                href={href}
-                onClick={(e) => handleNavClick(e, item)}
+              <Link
+                to="/login"
+                className="mobile-nav-item"
+                onClick={() => setIsOpen(false)}
                 style={{
-                  background: isItemActive ? '#EDF5F7' : 'transparent',
-                  border: isItemActive ? '1px solid #094E68' : '1px solid transparent',
-                  textAlign: 'left',
-                  fontSize: '0.94rem',
-                  fontWeight: isItemActive ? 700 : 500,
-                  color: isItemActive ? '#094E68' : '#072534',
-                  minHeight: '44px',
-                  padding: '0.65rem 0.9rem',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  fontFamily: 'inherit',
+                  marginTop: '0.4rem',
+                  background: '#094E68',
+                  color: '#ffffff',
                   textDecoration: 'none',
+                  minHeight: '44px',
+                  padding: '0.75rem 1rem',
+                  fontSize: '0.9rem',
+                  fontWeight: 600,
                   display: 'flex',
                   alignItems: 'center',
-                  justifyContent: 'space-between',
-                  transition: 'background-color 0.2s ease',
+                  justifyContent: 'center',
+                  gap: '0.5rem',
+                  borderRadius: '6px',
                 }}
               >
-                <span>{item.label}</span>
-                {isItemActive && (
-                  <div
-                    style={{
-                      width: '6px',
-                      height: '6px',
-                      borderRadius: '1px',
-                      background: '#0E7480',
-                    }}
-                  />
-                )}
-              </a>
-            );
-          })}
-
-          <Link
-            to="/login"
-            onClick={() => setIsOpen(false)}
-            style={{
-              marginTop: '0.4rem',
-              background: '#094E68',
-              color: '#ffffff',
-              textDecoration: 'none',
-              minHeight: '44px',
-              padding: '0.75rem 1rem',
-              fontSize: '0.9rem',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.5rem',
-              borderRadius: '6px',
-            }}
-          >
-            <LogIn size={15} />
-            <span>Masuk Portal</span>
-          </Link>
-        </div>
-      )}
+                <LogIn size={15} aria-hidden="true" />
+                <span>Masuk Portal</span>
+              </Link>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

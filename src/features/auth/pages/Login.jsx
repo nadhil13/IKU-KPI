@@ -3,33 +3,58 @@ import { useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   Building2,
-  Layers,
   LogIn,
   ShieldCheck,
   Check,
   AlertCircle,
-  RotateCcw,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import gsap from 'gsap';
-import { useGSAP } from '@gsap/react';
 import { readMergedUsers } from '../authAccounts';
 import { useAuth } from '../hooks/useAuth';
-import { requestOsNotificationPermission } from '../../../lib/pwaNotifications';
+import { fetchPublicPortalMeta } from '../../../lib/realtimeSync';
+import { prefersReducedMotion } from '../../../lib/smoothScroll';
 
 export default function Login() {
   const navigate = useNavigate();
-  const { login, authenticate, mockAccounts, revokedNotice } = useAuth();
+  const { login, authenticate, mockAccounts, revokedNotice, clearRevokedNotice } = useAuth();
 
   const [usersRevision, setUsersRevision] = useState(0);
+  const [serverMeta, setServerMeta] = useState({
+    checked: false,
+    connected: false,
+    maintenanceMode: false,
+    maintenanceMessage: '',
+    activePeriodLabel: '',
+    dbMode: '',
+  });
+
   useEffect(() => {
+    let active = true;
+    fetchPublicPortalMeta().then((meta) => {
+      if (!active) return;
+      if (meta?.ok) {
+        setServerMeta({
+          checked: true,
+          connected: true,
+          maintenanceMode: Boolean(meta.maintenanceMode),
+          maintenanceMessage: meta.maintenanceMessage || '',
+          activePeriodLabel: meta.activePeriod?.label || '',
+          dbMode: meta.database?.persistent ? 'SQLite WAL Persisten' : 'SQLite WAL',
+        });
+        setUsersRevision((n) => n + 1);
+      } else {
+        setServerMeta((prev) => ({ ...prev, checked: true, connected: false }));
+      }
+    });
     const refresh = () => setUsersRevision((n) => n + 1);
     window.addEventListener('prp-admin-updated', refresh);
     window.addEventListener('storage', refresh);
-    window.addEventListener('performa:state-updated', refresh);
     return () => {
+      active = false;
       window.removeEventListener('prp-admin-updated', refresh);
       window.removeEventListener('storage', refresh);
-      window.removeEventListener('performa:state-updated', refresh);
     };
   }, []);
 
@@ -48,40 +73,20 @@ export default function Login() {
 
   const [email, setEmail] = useState(() => defaultAccount?.email || 'admin@itpln.ac.id');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [lockoutMeta, setLockoutMeta] = useState({ remainingAttempts: null, retryAfterSec: 0 });
   const [focusedField, setFocusedField] = useState(null);
 
-  const [step, setStep] = useState('credentials');
-  const [pendingDualUser, setPendingDualUser] = useState(null);
-  const [hoveredGate, setHoveredGate] = useState(null);
-
   const containerRef = useRef(null);
-  const bgPhotoRef = useRef(null);
-  const hudCardRef = useRef(null);
-  const formStageRef = useRef(null);
-  const gateStageRef = useRef(null);
-  const svgLineIkuRef = useRef(null);
-  const svgLineKpiRef = useRef(null);
+  const isInitialUnitSwitchRef = useRef(true);
 
   const matchedByEmail = unitAccounts.find(
     (acc) => acc.email.toLowerCase() === email.trim().toLowerCase(),
   );
   const activeAccount = matchedByEmail || defaultAccount;
-
-  const isIkuActive =
-    step === 'workspace_gate' && hoveredGate
-      ? hoveredGate === 'iku'
-      : activeAccount.role === 'iku_only'
-        || activeAccount.role === 'spi'
-        || ['dual', 'superadmin_prp'].includes(activeAccount.role);
-
-  const isKpiActive =
-    step === 'workspace_gate' && hoveredGate
-      ? hoveredGate === 'kpi'
-      : activeAccount.role === 'kpi_only'
-        || activeAccount.role === 'spi'
-        || ['dual', 'superadmin_prp'].includes(activeAccount.role);
+  const selectedUnitKey = matchedByEmail?.email || '__custom__';
 
   const handleSelectUnitWorkAccount = (targetEmail) => {
     const found = unitAccounts.find((acc) => acc.email.toLowerCase() === targetEmail.toLowerCase());
@@ -89,176 +94,157 @@ export default function Login() {
     setEmail(found.email);
     setPassword('');
     setErrorMessage('');
+    setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
+    clearRevokedNotice?.();
   };
 
-  useGSAP(
-    () => {
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        return undefined;
+  // Koreografi masuk adaptif perangkat pada panel identitas kiri dan formulir autentikasi kanan.
+  useEffect(() => {
+    const rootEl = containerRef.current;
+    if (!rootEl) return undefined;
+
+    if (prefersReducedMotion()) {
+      const allItems = gsap.utils.toArray('.stagger-left, .login-stagger, .morph-text-item', rootEl);
+      if (allItems.length) {
+        gsap.set(allItems, { opacity: 1, clearProps: 'transform' });
       }
+      return undefined;
+    }
 
-      const tl = gsap.timeline();
-      tl.fromTo(
-        '.login-left-pane',
-        { clipPath: 'inset(0 100% 0 0)' },
-        { clipPath: 'inset(0 0% 0 0)', duration: 0.9, ease: 'expo.inOut' },
-      )
-        .fromTo(
-          bgPhotoRef.current,
-          { scale: 1.12, filter: 'brightness(0.9)' },
-          { scale: 1.05, filter: 'brightness(1.0)', duration: 1.1, ease: 'expo.out' },
-          '-=0.65',
-        )
-        .fromTo(
-          '.stagger-left',
-          { y: 18, opacity: 0 },
-          { y: 0, opacity: 1, duration: 0.65, stagger: 0.06, ease: 'expo.out' },
-          '-=0.8',
-        )
-        .fromTo(
-          '.stagger-right',
-          { y: 16, opacity: 0 },
-          { y: 0, opacity: 1, duration: 0.65, stagger: 0.05, ease: 'expo.out' },
-          '-=0.7',
-        );
-    },
-    { scope: containerRef },
-  );
+    const mm = gsap.matchMedia();
+    mm.add(
+      {
+        isDesktop: '(min-width: 1025px)',
+        isCompact: '(max-width: 1024px)',
+      },
+      (context) => {
+        const { isDesktop } = context.conditions;
+        const shiftY = isDesktop ? 14 : 8;
 
-  useGSAP(
-    () => {
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
-
-      gsap.fromTo(
-        '.morph-text-item',
-        { y: 5, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.35, stagger: 0.03, ease: 'expo.out', overwrite: 'auto' },
-      );
-
-      if (svgLineIkuRef.current) {
-        gsap.to(svgLineIkuRef.current, {
-          opacity: isIkuActive ? 1 : 0.25,
-          strokeWidth: isIkuActive ? 2.2 : 1.2,
-          duration: 0.35,
-          ease: 'expo.out',
-        });
-      }
-      if (svgLineKpiRef.current) {
-        gsap.to(svgLineKpiRef.current, {
-          opacity: isKpiActive ? 1 : 0.25,
-          strokeWidth: isKpiActive ? 2.2 : 1.2,
-          duration: 0.35,
-          ease: 'expo.out',
-        });
-      }
-    },
-    { dependencies: [activeAccount.email, isIkuActive, isKpiActive], scope: containerRef },
-  );
-
-  const handleLoginSubmit = (e) => {
-    e.preventDefault();
-    setErrorMessage('');
-    setLoading(true);
-    requestOsNotificationPermission().catch(() => undefined);
-
-    setTimeout(async () => {
-      try {
-        const result =
-          typeof authenticate === 'function'
-            ? await authenticate(email, password)
-            : login(email, password);
-
-        if (!result?.success) {
-          setLoading(false);
-          setErrorMessage(
-            result?.message || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.',
-          );
-          return;
+        if (isDesktop) {
+          const leftItems = gsap.utils.toArray('.stagger-left', rootEl);
+          if (leftItems.length) {
+            gsap.fromTo(
+              leftItems,
+              { y: shiftY, opacity: 0 },
+              {
+                y: 0,
+                opacity: 1,
+                duration: 0.44,
+                stagger: 0.04,
+                ease: 'expo.out',
+                clearProps: 'transform',
+                overwrite: 'auto',
+              },
+            );
+          }
         }
 
-        const targetRoute = result.user?.role === 'superadmin_prp'
-          ? '/internal/admin'
-          : result.user?.role === 'spi'
-            ? '/internal/spi-rekap'
-            : '/internal/dashboard';
-        performPortalExit(targetRoute);
-      } catch (err) {
-        setLoading(false);
-        setErrorMessage(err?.message || 'Terjadi gangguan jaringan saat menghubungi server autentikasi.');
-      }
-    }, 280);
-  };
-
-  const handleBackToCredentials = () => {
-    setHoveredGate(null);
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setStep('credentials');
-      setPendingDualUser(null);
-      return;
-    }
-
-    gsap.to(gateStageRef.current, {
-      y: 14,
-      opacity: 0,
-      duration: 0.25,
-      ease: 'power3.in',
-      onComplete: () => {
-        setStep('credentials');
-        setPendingDualUser(null);
-        requestAnimationFrame(() => {
+        const rightItems = gsap.utils.toArray('.login-stagger', rootEl);
+        if (rightItems.length) {
           gsap.fromTo(
-            formStageRef.current,
-            { y: -14, opacity: 0 },
-            { y: 0, opacity: 1, duration: 0.45, ease: 'expo.out' },
+            rightItems,
+            { y: shiftY, opacity: 0 },
+            {
+              y: 0,
+              opacity: 1,
+              duration: 0.44,
+              stagger: 0.04,
+              ease: 'expo.out',
+              clearProps: 'transform',
+              overwrite: 'auto',
+            },
           );
-        });
+        }
       },
-    });
-  };
+      rootEl,
+    );
 
-  const handleChooseDualPortal = (chosenMenu) => {
-    if (!pendingDualUser) return;
-    completeDualLogin(pendingDualUser, chosenMenu);
-    performPortalExit('/internal');
-  };
+    return () => {
+      mm.revert();
+    };
+  }, []);
 
-  const performPortalExit = (destination) => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      navigate(destination);
-      return;
+  // Penyegaran halus deskripsi otoritas unit kerja saat pemilih unit berubah.
+  useEffect(() => {
+    if (isInitialUnitSwitchRef.current) {
+      isInitialUnitSwitchRef.current = false;
+      return undefined;
+    }
+    const rootEl = containerRef.current;
+    if (!rootEl) return undefined;
+    const morphEls = gsap.utils.toArray('.morph-text-item', rootEl);
+    if (!morphEls.length) return undefined;
+
+    if (prefersReducedMotion()) {
+      gsap.set(morphEls, { opacity: 1, clearProps: 'transform' });
+      return undefined;
     }
 
-    const tl = gsap.timeline({
-      onComplete: () => navigate(destination),
-    });
-
-    tl.to('.right-inner-wrap', {
-      y: -12,
-      opacity: 0,
-      duration: 0.25,
-      ease: 'power3.in',
-    }).to(
-      '.login-right-pane',
-      { opacity: 0, duration: 0.35, ease: 'power2.inOut' },
-      '<',
+    gsap.fromTo(
+      morphEls,
+      { y: 5, opacity: 0.7 },
+      {
+        y: 0,
+        opacity: 1,
+        duration: 0.22,
+        stagger: 0.02,
+        ease: 'power2.out',
+        clearProps: 'transform',
+        overwrite: 'auto',
+      },
     );
+    return undefined;
+  }, [selectedUnitKey]);
+
+  const handleLoginSubmit = async (e) => {
+    e.preventDefault();
+    clearRevokedNotice?.();
+    setErrorMessage('');
+    setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
+    setLoading(true);
+
+    try {
+      const result =
+        typeof authenticate === 'function'
+          ? await authenticate(email, password)
+          : login(email, password);
+
+      if (!result?.success) {
+        setLoading(false);
+        setErrorMessage(
+          result?.message || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.',
+        );
+        setLockoutMeta({
+          remainingAttempts: typeof result?.remainingAttempts === 'number' ? result.remainingAttempts : null,
+          retryAfterSec: Number(result?.retryAfterSec) || 0,
+        });
+        return;
+      }
+
+      const targetRoute = result.user?.role === 'superadmin_prp'
+        ? '/internal/admin'
+        : result.user?.role === 'spi'
+          ? '/internal/spi-rekap'
+          : '/internal/dashboard';
+      navigate(targetRoute);
+    } catch (err) {
+      setLoading(false);
+      setErrorMessage(err?.message || 'Terjadi gangguan jaringan saat menghubungi server autentikasi.');
+    }
   };
 
   const submitLabel = loading
     ? 'Memverifikasi Kredensial...'
-    : activeAccount.role === 'superadmin_prp'
-      ? 'Masuk sebagai Admin'
-      : activeAccount.role === 'spi'
-        ? 'Masuk Akun Unit SPI'
-        : `Masuk Portal KPI (${activeAccount.unit || activeAccount.name})`;
+    : !matchedByEmail
+      ? 'Masuk ke Portal KPI'
+      : activeAccount.role === 'superadmin_prp'
+        ? 'Masuk sebagai Admin'
+        : activeAccount.role === 'spi'
+          ? 'Masuk Akun Unit SPI'
+          : `Masuk Portal KPI (${activeAccount.shortName || activeAccount.unit || activeAccount.name})`;
 
-  const formatUnitOptionLabel = (acc) => {
-    const unitLabel = acc.unit || acc.name;
-    if (acc.role === 'superadmin_prp') return `Admin (${acc.email}) - Otoritas Penuh Seluruh Unit KPI`;
-    if (acc.role === 'spi') return `${unitLabel} (${acc.email}) - Rekap Tervalidasi & Input Mandiri SPI`;
-    const picCode = acc.picCodes?.length ? ` [PIC: ${acc.picCodes.join(', ')}]` : '';
-    return `${unitLabel}${picCode} (${acc.email})`;
-  };
+  const formatUnitOptionLabel = (acc) => `${acc.shortName || acc.name} (${acc.email})`;
 
   return (
     <div
@@ -277,7 +263,7 @@ export default function Login() {
         .corp-field-wrap {
           position: relative;
           border-bottom: 1.5px solid #64748B;
-          transition: border-color 0.25s ease;
+          transition: border-color 0.2s ease;
         }
         .corp-field-line {
           position: absolute;
@@ -287,7 +273,8 @@ export default function Login() {
           height: 2px;
           background: #094E68;
           transform-origin: left center;
-          transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+          transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+          pointer-events: none;
         }
         .corp-input {
           width: 100%;
@@ -298,17 +285,45 @@ export default function Login() {
           font-size: 1rem;
           font-weight: 500;
           color: #072534;
-          border-radius: 4px;
+          border-radius: 6px;
         }
         .corp-input:focus {
           outline: none;
         }
-        .corp-input:focus-visible {
-          outline: 2px solid #0E7480;
+        .corp-input:focus-visible,
+        .pw-toggle-btn:focus-visible,
+        .submit-corp-btn:focus-visible,
+        a.login-back-pill:focus-visible,
+        a.mobile-back-link:focus-visible {
+          outline: 2px solid #072534;
           outline-offset: 2px;
+          box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #0E7480;
         }
         .corp-input::placeholder {
           color: #475569;
+          letter-spacing: normal;
+        }
+        .pw-toggle-btn {
+          position: absolute;
+          right: 0;
+          top: 50%;
+          transform: translateY(-50%);
+          min-width: 44px;
+          min-height: 44px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          background: transparent;
+          border: none;
+          border-radius: 6px;
+          color: #334155;
+          cursor: pointer;
+          padding: 0;
+          transition: color 0.18s ease, background-color 0.18s ease;
+        }
+        .pw-toggle-btn:hover {
+          color: #072534;
+          background: #EDF3F6;
         }
         input:-webkit-autofill,
         input:-webkit-autofill:hover,
@@ -345,7 +360,7 @@ export default function Login() {
           border-color: #ffffff;
         }
         .submit-corp-btn {
-          margin-top: 0.5rem;
+          margin-top: 0.25rem;
           min-height: 48px;
           padding: 0.9rem 1.5rem;
           background: #094E68;
@@ -367,31 +382,6 @@ export default function Login() {
           border-color: #072534;
           color: #ffffff !important;
         }
-        .gate-option-card {
-          width: 100%;
-          text-align: left;
-          padding: 1.3rem 1.45rem;
-          border-radius: 8px;
-          border: 1.5px solid #64748B;
-          background: #ffffff;
-          color: #072534;
-          cursor: pointer;
-          transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease;
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 1.25rem;
-        }
-        @media (hover: hover) {
-          .gate-option-card:hover {
-            background: #094E68;
-            color: #ffffff !important;
-            border-color: #094E68;
-          }
-          .gate-option-card:hover * {
-            color: #ffffff !important;
-          }
-        }
         a.mobile-back-link {
           display: none;
           color: #072534 !important;
@@ -399,6 +389,15 @@ export default function Login() {
         a.mobile-back-link:hover {
           background: #EDF3F6 !important;
           color: #094E68 !important;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .corp-field-wrap,
+          .corp-field-line,
+          .pw-toggle-btn,
+          .submit-corp-btn,
+          a.login-back-pill {
+            transition: none !important;
+          }
         }
         @media (max-width: 1024px) {
           .login-left-pane {
@@ -431,10 +430,9 @@ export default function Login() {
         }}
       >
         <div
-          ref={bgPhotoRef}
           style={{
             position: 'absolute',
-            inset: '-6%',
+            inset: 0,
             backgroundImage: 'url(/pln_view.jpg)',
             backgroundSize: 'cover',
             backgroundPosition: 'center 28%',
@@ -505,7 +503,6 @@ export default function Login() {
           </p>
 
           <div
-            ref={hudCardRef}
             className="stagger-left"
             style={{
               border: '1px solid rgba(197, 222, 232, 0.34)',
@@ -548,7 +545,7 @@ export default function Login() {
                     fontFamily: "'Outfit', sans-serif",
                   }}
                 >
-                  {activeAccount.unit || activeAccount.name}
+                  {matchedByEmail ? (matchedByEmail.unit || matchedByEmail.name) : (email.trim() || 'Input Email Manual')}
                 </div>
               </div>
 
@@ -562,13 +559,15 @@ export default function Login() {
                   flexShrink: 0,
                 }}
               >
-                {activeAccount.role === 'superadmin_prp'
-                  ? 'OTORITAS ADMIN'
-                  : activeAccount.role === 'spi'
-                    ? 'UNIT SPI · REKAP & INPUT'
-                    : activeAccount.picCodes?.length
-                      ? `KODE PIC: ${activeAccount.picCodes[0]}`
-                      : 'UNIT KPI AKTIF'}
+                {!matchedByEmail
+                  ? 'EMAIL MANUAL'
+                  : activeAccount.role === 'superadmin_prp'
+                    ? 'OTORITAS ADMIN'
+                    : activeAccount.role === 'spi'
+                      ? 'UNIT SPI · REKAP & INPUT'
+                      : activeAccount.picCodes?.length
+                        ? `KODE PIC: ${activeAccount.picCodes[0]}`
+                        : 'UNIT KPI AKTIF'}
               </strong>
             </div>
 
@@ -589,11 +588,13 @@ export default function Login() {
                   </span>
                 </div>
                 <div style={{ fontSize: '0.84rem', fontWeight: 700, fontFamily: "'Outfit', sans-serif", color: '#ffffff' }}>
-                  {activeAccount.role === 'superadmin_prp'
-                    ? 'Review, Sahkan, & Batal Sahkan'
-                    : activeAccount.role === 'spi'
-                      ? 'Rekap Tervalidasi & Input Mandiri SPI'
-                      : `Inputan & Dashboard KPI (${(activeAccount.picCodes || []).join(', ') || 'PIC'})`}
+                  {!matchedByEmail
+                    ? 'Sesuai Akun Email Terdaftar'
+                    : activeAccount.role === 'superadmin_prp'
+                      ? 'Review, Sahkan, & Batal Sahkan'
+                      : activeAccount.role === 'spi'
+                        ? 'Rekap Tervalidasi & Input Mandiri SPI'
+                        : `Inputan & Dashboard KPI (${(activeAccount.picCodes || []).join(', ') || 'PIC'})`}
                 </div>
               </div>
 
@@ -663,7 +664,7 @@ export default function Login() {
 
         <div className="right-inner-wrap" style={{ width: '100%', maxWidth: '456px' }}>
           <div
-            className="stagger-right"
+            className="stagger-right login-stagger"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -713,367 +714,316 @@ export default function Login() {
             </div>
           </div>
 
-          {step === 'credentials' && (
-            <div ref={formStageRef}>
-              <h1
-                className="stagger-right"
-                style={{
-                  fontFamily: "'Outfit', sans-serif",
-                  fontSize: 'clamp(1.9rem, 3vw, 2.35rem)',
-                  fontWeight: 800,
-                  color: '#072534',
-                  letterSpacing: '-0.035em',
-                  margin: '0 0 0.4rem',
-                  lineHeight: 1.1,
-                }}
-              >
-                Masuk per Unit Kerja.
-              </h1>
-              <p
-                className="stagger-right"
-                style={{
-                  color: '#334155',
-                  fontSize: '0.9rem',
-                  margin: '0 0 1.35rem',
-                  lineHeight: 1.55,
-                }}
-              >
-                Pilih Unit Kerja Anda atau masukkan alamat email resmi unit beserta kata sandi untuk mengakses modul kinerja.
-              </p>
+          <div>
+            <h1
+              className="stagger-right login-stagger"
+              style={{
+                fontFamily: "'Outfit', sans-serif",
+                fontSize: 'clamp(1.9rem, 3vw, 2.35rem)',
+                fontWeight: 800,
+                color: '#072534',
+                letterSpacing: '-0.035em',
+                margin: '0 0 0.4rem',
+                lineHeight: 1.1,
+              }}
+            >
+              Masuk per Unit Kerja.
+            </h1>
+            <p
+              className="stagger-right login-stagger"
+              style={{
+                color: '#334155',
+                fontSize: '0.9rem',
+                margin: '0 0 1.35rem',
+                lineHeight: 1.55,
+              }}
+            >
+              Pilih Unit Kerja Anda atau masukkan alamat email resmi unit beserta kata sandi untuk mengakses modul kinerja.
+            </p>
 
-              {/* Single Clean Unit Kerja Selector (No Stacked Roles or PIC Tabs) */}
-              <div className="stagger-right" style={{ marginBottom: '1.35rem' }}>
+            {serverMeta.maintenanceMode && (
+              <div
+                role="alert"
+                style={{
+                  marginBottom: '1.1rem',
+                  padding: '0.78rem 0.95rem',
+                  borderRadius: '8px',
+                  background: '#FFFBEB',
+                  border: '1px solid #F59E0B',
+                  color: '#78350F',
+                  fontSize: '0.78rem',
+                  lineHeight: 1.5,
+                }}
+              >
+                <strong style={{ display: 'block', marginBottom: '0.18rem' }}>
+                  Mode Pemeliharaan Sistem Sedang Aktif
+                </strong>
+                <span>
+                  {serverMeta.maintenanceMessage || 'Hanya akun Admin yang dapat masuk selama pembaruan sistem berlangsung.'}
+                </span>
+              </div>
+            )}
+
+            <div
+              className="stagger-right login-stagger"
+              style={{
+                marginBottom: '1.35rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.45rem',
+                padding: '0.85rem 0.95rem',
+                background: '#F7FAFB',
+                border: '1px solid #CBD5E1',
+                borderRadius: '8px',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.5rem',
+                  flexWrap: 'wrap',
+                }}
+              >
                 <label
                   htmlFor="unit-kerja-select"
                   style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.42rem',
-                    padding: '0.85rem 0.95rem',
-                    background: '#F7FAFB',
-                    border: '1px solid #CBD5E1',
-                    borderRadius: '8px',
-                  }}
-                >
-                  <span
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '0.5rem',
-                      flexWrap: 'wrap',
-                      fontSize: '0.74rem',
-                      fontWeight: 800,
-                      color: '#072534',
-                    }}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                      <Building2 size={15} color="#094E68" />
-                      <span>Pilih Unit Kerja</span>
-                    </span>
-                    <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', color: '#094E68', fontWeight: 700 }}>
-                      {unitAccounts.length} Unit Terdaftar
-                    </span>
-                  </span>
-
-                  <select
-                    id="unit-kerja-select"
-                    aria-label="Pilih Unit Kerja"
-                    className="ent-select"
-                    value={activeAccount.email}
-                    onChange={(e) => handleSelectUnitWorkAccount(e.target.value)}
-                    style={{ minHeight: '44px', background: '#FFFFFF', fontSize: '0.83rem', fontWeight: 700 }}
-                  >
-                    {unitAccounts.map((acc) => (
-                      <option key={acc.email} value={acc.email}>
-                        {formatUnitOptionLabel(acc)}
-                      </option>
-                    ))}
-                  </select>
-
-                  <div
-                    className="morph-text-item"
-                    style={{
-                      marginTop: '0.3rem',
-                      fontSize: '0.77rem',
-                      color: '#334155',
-                      lineHeight: 1.5,
-                    }}
-                  >
-                    <strong style={{ color: '#094E68' }}>{activeAccount.unit || activeAccount.name}:</strong>{' '}
-                    {activeAccount.description || 'Hak akses terisolasi sesuai tanggung jawab Unit Kerja.'}
-                  </div>
-                </label>
-              </div>
-
-              {(revokedNotice || errorMessage) && (
-                <div
-                  role="alert"
-                  style={{
-                    display: 'flex',
+                    display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '0.6rem',
-                    padding: '0.8rem 1rem',
-                    borderRadius: '8px',
-                    background: '#FEF2F2',
-                    border: '1px solid #FECACA',
-                    color: '#B91C1C',
-                    fontSize: '0.82rem',
-                    fontWeight: 700,
-                    marginBottom: '1.2rem',
+                    gap: '0.4rem',
+                    fontSize: '0.74rem',
+                    fontWeight: 800,
+                    color: '#072534',
+                    cursor: 'pointer',
                   }}
                 >
-                  <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                  <span>{errorMessage || revokedNotice}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                <div className="stagger-right">
-                  <label
-                    htmlFor="email-input"
-                    style={{
-                      display: 'block',
-                      fontFamily: 'var(--ent-mono)',
-                      fontSize: '0.68rem',
-                      fontWeight: 700,
-                      letterSpacing: '0.08em',
-                      textTransform: 'uppercase',
-                      color: focusedField === 'email' ? '#094E68' : '#475569',
-                    }}
-                  >
-                    Email Unit Kerja
-                  </label>
-                  <div className="corp-field-wrap">
-                    <input
-                      id="email-input"
-                      type="email"
-                      autoComplete="username"
-                      required
-                      className="corp-input"
-                      value={email}
-                      onFocus={() => setFocusedField('email')}
-                      onBlur={() => setFocusedField(null)}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="unit@itpln.ac.id"
-                    />
-                    <div
-                      className="corp-field-line"
-                      style={{ transform: focusedField === 'email' ? 'scaleX(1)' : 'scaleX(0)' }}
-                    />
-                  </div>
-                </div>
-
-                <div className="stagger-right">
-                  <label
-                    htmlFor="pass-input"
-                    style={{
-                      display: 'block',
-                      fontFamily: 'var(--ent-mono)',
-                      fontSize: '0.68rem',
-                      fontWeight: 700,
-                      letterSpacing: '0.08em',
-                      textTransform: 'uppercase',
-                      color: focusedField === 'password' ? '#094E68' : '#475569',
-                    }}
-                  >
-                    Kata Sandi
-                  </label>
-                  <div className="corp-field-wrap">
-                    <input
-                      id="pass-input"
-                      type="password"
-                      autoComplete="current-password"
-                      required
-                      className="corp-input"
-                      value={password}
-                      onFocus={() => setFocusedField('password')}
-                      onBlur={() => setFocusedField(null)}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Masukkan kata sandi"
-                      style={{ letterSpacing: '1.5px' }}
-                    />
-                    <div
-                      className="corp-field-line"
-                      style={{ transform: focusedField === 'password' ? 'scaleX(1)' : 'scaleX(0)' }}
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="stagger-right submit-corp-btn"
-                  style={{ cursor: loading ? 'wait' : 'pointer' }}
-                >
-                  <LogIn size={17} />
-                  <span className="morph-text-item">{submitLabel}</span>
-                </button>
-              </form>
-            </div>
-          )}
-
-          {step === 'workspace_gate' && (
-            <div ref={gateStageRef}>
-              <div
-                className="gate-stagger"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.45rem',
-                  color: '#166534',
-                  fontFamily: 'var(--ent-mono)',
-                  fontSize: '0.7rem',
-                  fontWeight: 800,
-                  letterSpacing: '0.06em',
-                  textTransform: 'uppercase',
-                  marginBottom: '0.75rem',
-                }}
-              >
-                <ShieldCheck size={15} /> Kredensial Unit Kerja Terverifikasi
+                  <Building2 size={15} color="#094E68" />
+                  <span>Pilih Unit Kerja</span>
+                </label>
+                <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', color: '#094E68', fontWeight: 700 }}>
+                  {unitAccounts.length} Unit Terdaftar
+                </span>
               </div>
 
-              <h2
-                className="gate-stagger"
-                style={{
-                  fontFamily: "'Outfit', sans-serif",
-                  fontSize: 'clamp(1.8rem, 2.8vw, 2.2rem)',
-                  fontWeight: 800,
-                  color: '#072534',
-                  letterSpacing: '-0.035em',
-                  margin: '0 0 0.5rem',
-                  lineHeight: 1.12,
-                }}
+              <select
+                id="unit-kerja-select"
+                name="unitKerja"
+                className="ent-select"
+                value={matchedByEmail ? matchedByEmail.email : '__custom__'}
+                onChange={(e) => handleSelectUnitWorkAccount(e.target.value)}
+                style={{ minHeight: '44px', background: '#FFFFFF', fontSize: '0.83rem', fontWeight: 700 }}
               >
-                Pilih Ruang Kerja Tujuan.
-              </h2>
+                <option value="__custom__" disabled>
+                  Input Email Manual...
+                </option>
+                {unitAccounts.map((acc) => (
+                  <option key={acc.email} value={acc.email}>
+                    {formatUnitOptionLabel(acc)}
+                  </option>
+                ))}
+              </select>
 
-              <p
-                className="gate-stagger"
+              <div
+                className="morph-text-item"
                 style={{
-                  fontSize: '0.9rem',
+                  marginTop: '0.2rem',
+                  fontSize: '0.77rem',
                   color: '#334155',
-                  lineHeight: 1.6,
-                  margin: '0 0 1.45rem',
+                  lineHeight: 1.5,
                 }}
               >
-                Unit <strong style={{ color: '#072534' }}>{pendingDualUser?.unit || pendingDualUser?.email}</strong> memiliki wewenang pelaporan pada kedua instrumen. Pilih ruang kerja yang ingin dibuka terlebih dahulu:
-              </p>
+                {matchedByEmail ? (
+                  <>
+                    <strong style={{ color: '#094E68' }}>{matchedByEmail.unit || matchedByEmail.name}:</strong>{' '}
+                    {matchedByEmail.description || 'Hak akses terisolasi sesuai tanggung jawab Unit Kerja.'}
+                  </>
+                ) : (
+                  <span>
+                    Menggunakan alamat email manual. Anda juga dapat memilih langsung dari daftar Unit Kerja di atas.
+                  </span>
+                )}
+              </div>
+            </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', marginBottom: '1.4rem' }}>
-                <button
-                  type="button"
-                  className="gate-stagger gate-option-card"
-                  onMouseEnter={() => setHoveredGate('iku')}
-                  onMouseLeave={() => setHoveredGate(null)}
-                  onClick={() => handleChooseDualPortal('iku')}
-                >
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.35rem' }}>
-                      <span
-                        style={{
-                          fontFamily: "'Outfit', sans-serif",
-                          fontSize: '1.12rem',
-                          fontWeight: 800,
-                          letterSpacing: '-0.02em',
-                        }}
-                      >
-                        Masuk Ruang Kerja 8 IKU
-                      </span>
-                      <strong
-                        style={{
-                          fontFamily: 'var(--ent-mono)',
-                          fontSize: '0.64rem',
-                          fontWeight: 800,
-                          color: hoveredGate === 'iku' ? '#C5DEE8' : '#094E68',
-                        }}
-                      >
-                        STANDAR KEMENTERIAN
-                      </strong>
-                    </div>
-                    <p
-                      style={{
-                        margin: 0,
-                        fontSize: '0.83rem',
-                        color: hoveredGate === 'iku' ? '#C5DEE8' : '#334155',
-                        lineHeight: 1.5,
-                      }}
-                    >
-                      Kelola dan pantau capaian 8 Indikator Kinerja Utama standar Kemendikbudristek.
-                    </p>
-                  </div>
-                  <Layers size={20} style={{ flexShrink: 0 }} />
-                </button>
+            {(revokedNotice || errorMessage) && (
+              <div
+                role="alert"
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '0.6rem',
+                  padding: '0.8rem 1rem',
+                  borderRadius: '8px',
+                  background: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  color: '#B91C1C',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  marginBottom: '1.2rem',
+                }}
+              >
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div style={{ display: 'grid', gap: '0.25rem' }}>
+                  <span>{errorMessage || revokedNotice}</span>
+                  {lockoutMeta.retryAfterSec > 0 && (
+                    <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#991B1B' }}>
+                      Tunggu sekitar {lockoutMeta.retryAfterSec} detik sebelum mencoba masuk kembali.
+                    </span>
+                  )}
+                  {lockoutMeta.retryAfterSec <= 0 && lockoutMeta.remainingAttempts !== null && (
+                    <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#991B1B' }}>
+                      {lockoutMeta.remainingAttempts > 0
+                        ? `Sisa percobaan sebelum penguncian sementara: ${lockoutMeta.remainingAttempts} kali.`
+                        : 'Batas percobaan tercapai. Akun akan dikunci sementara pada percobaan berikutnya.'}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
 
-                <button
-                  type="button"
-                  className="gate-stagger gate-option-card"
-                  onMouseEnter={() => setHoveredGate('kpi')}
-                  onMouseLeave={() => setHoveredGate(null)}
-                  onClick={() => handleChooseDualPortal('kpi')}
+            <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+              <div className="stagger-right login-stagger">
+                <label
+                  htmlFor="email-input"
+                  style={{
+                    display: 'block',
+                    fontFamily: 'var(--ent-mono)',
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                    letterSpacing: '0.08em',
+                    textTransform: 'uppercase',
+                    color: focusedField === 'email' ? '#094E68' : '#475569',
+                  }}
                 >
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.35rem' }}>
-                      <span
-                        style={{
-                          fontFamily: "'Outfit', sans-serif",
-                          fontSize: '1.12rem',
-                          fontWeight: 800,
-                          letterSpacing: '-0.02em',
-                        }}
-                      >
-                        Masuk Lembar Kerja KPI Unit
-                      </span>
-                      <strong
-                        style={{
-                          fontFamily: 'var(--ent-mono)',
-                          fontSize: '0.64rem',
-                          fontWeight: 800,
-                          color: hoveredGate === 'kpi' ? '#C5DEE8' : '#094E68',
-                        }}
-                      >
-                        OPERASIONAL ITPLN
-                      </strong>
-                    </div>
-                    <p
-                      style={{
-                        margin: 0,
-                        fontSize: '0.83rem',
-                        color: hoveredGate === 'kpi' ? '#C5DEE8' : '#334155',
-                        lineHeight: 1.5,
-                      }}
-                    >
-                      Isi indikator KPI sesuai tanggung jawab PIC Utama serta pantau indikator kolaborasi Co-PIC.
-                    </p>
-                  </div>
-                  <Building2 size={20} style={{ flexShrink: 0 }} />
-                </button>
+                  Email Unit Kerja
+                </label>
+                <div className="corp-field-wrap">
+                  <input
+                    id="email-input"
+                    name="email"
+                    type="email"
+                    autoComplete="username"
+                    required
+                    className="corp-input"
+                    value={email}
+                    onFocus={() => setFocusedField('email')}
+                    onBlur={() => setFocusedField(null)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (errorMessage) setErrorMessage('');
+                      if (revokedNotice) clearRevokedNotice?.();
+                    }}
+                    placeholder="unit@itpln.ac.id"
+                  />
+                  <div
+                    className="corp-field-line"
+                    style={{ transform: focusedField === 'email' ? 'scaleX(1)' : 'scaleX(0)' }}
+                  />
+                </div>
+              </div>
+
+              <div className="stagger-right login-stagger">
+                <label
+                  htmlFor="pass-input"
+                  style={{
+                    display: 'block',
+                    fontFamily: 'var(--ent-mono)',
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                    letterSpacing: '0.08em',
+                    textTransform: 'uppercase',
+                    color: focusedField === 'password' ? '#094E68' : '#475569',
+                  }}
+                >
+                  Kata Sandi
+                </label>
+                <div className="corp-field-wrap">
+                  <input
+                    id="pass-input"
+                    name="password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    required
+                    maxLength={256}
+                    className="corp-input"
+                    value={password}
+                    onFocus={() => setFocusedField('password')}
+                    onBlur={() => setFocusedField(null)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (errorMessage) setErrorMessage('');
+                      if (revokedNotice) clearRevokedNotice?.();
+                    }}
+                    placeholder="Masukkan kata sandi"
+                    style={{
+                      paddingRight: '3rem',
+                      letterSpacing: password && !showPassword ? '0.08em' : 'normal',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="pw-toggle-btn"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    aria-pressed={showPassword}
+                  >
+                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                  <div
+                    className="corp-field-line"
+                    style={{ transform: focusedField === 'password' ? 'scaleX(1)' : 'scaleX(0)' }}
+                  />
+                </div>
+                <p
+                  style={{
+                    margin: '0.45rem 0 0',
+                    fontSize: '0.76rem',
+                    color: '#475569',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  Lupa kata sandi? Hubungi Admin Sistem KPI untuk reset kata sandi.
+                </p>
               </div>
 
               <button
-                type="button"
-                onClick={handleBackToCredentials}
-                className="gate-stagger"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.5rem',
-                  minHeight: '44px',
-                  background: 'transparent',
-                  border: 'none',
-                  borderRadius: '6px',
-                  padding: '0.45rem 0.5rem',
-                  color: '#475569',
-                  fontSize: '0.82rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
+                type="submit"
+                disabled={loading}
+                className="stagger-right login-stagger submit-corp-btn"
+                style={{ cursor: loading ? 'wait' : 'pointer' }}
               >
-                <RotateCcw size={15} />
-                <span>Kembali &amp; ganti Unit Kerja</span>
+                <LogIn size={17} />
+                <span className="morph-text-item">{submitLabel}</span>
               </button>
-            </div>
-          )}
+
+              {serverMeta.checked && (
+                <div
+                  style={{
+                    marginTop: '0.85rem',
+                    fontFamily: 'var(--ent-mono)',
+                    fontSize: '0.67rem',
+                    color: '#475569',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.4rem',
+                  }}
+                >
+                  <span>
+                    Server &amp; Basis Data:{' '}
+                    <strong style={{ color: serverMeta.connected ? '#166534' : '#92400E' }}>
+                      {serverMeta.connected ? `TERHUBUNG (${serverMeta.dbMode})` : 'MODE LURING'}
+                    </strong>
+                  </span>
+                  {serverMeta.activePeriodLabel && (
+                    <strong style={{ color: '#094E68' }}>{serverMeta.activePeriodLabel}</strong>
+                  )}
+                </div>
+              )}
+            </form>
+          </div>
         </div>
       </div>
     </div>

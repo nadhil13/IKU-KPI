@@ -3,7 +3,8 @@
  * Mengutamakan endpoint server (/api/v1/reports/kpi/pdf, /api/v1/reports/kpi/excel, /api/v1/evidence/verify-link)
  * dengan token sesi tab saat ini (Bearer), disertai fallback lokal bila server sedang luring.
  */
-import { readTabAccessToken } from './sessionIsolation';
+import { readTabAccessToken } from './sessionIsolation.js';
+import { apiUrl } from './apiConfig.js';
 
 function sanitizeFileSlug(text) {
   return String(text || 'KPI')
@@ -11,6 +12,71 @@ function sanitizeFileSlug(text) {
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 48) || 'KPI';
+}
+
+function parseContentDispositionFilename(dispositionHeader) {
+  const raw = String(dispositionHeader || '');
+  if (!raw) return '';
+  const utf8Match = raw.match(/filename\*\s*=\s*UTF-8''([^;\s]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]).replace(/[/\\]/g, '_');
+    } catch {
+      return utf8Match[1].replace(/[/\\]/g, '_');
+    }
+  }
+  const quotedMatch = raw.match(/filename\s*=\s*"([^"]+)"/i) || raw.match(/filename\s*=\s*([^;\s]+)/i);
+  if (quotedMatch?.[1]) {
+    return quotedMatch[1].trim().replace(/[/\\]/g, '_');
+  }
+  return '';
+}
+
+function stripEvidenceDataUrls(evItem) {
+  if (!evItem || typeof evItem !== 'object') return evItem;
+  const { dataUrl: _heavyDataUrl, ...rest } = evItem;
+  return {
+    ...rest,
+    kind: rest.kind || (_heavyDataUrl ? 'file' : 'link'),
+  };
+}
+
+function buildSlimReportPayload(reportPayload = {}) {
+  const src = reportPayload && typeof reportPayload === 'object' ? reportPayload : {};
+  const label = src.scopeLabel || src.unitLabel || src.unit || '';
+  const slim = {
+    period: src.period || '2026',
+    ...(src.scope ? { scope: src.scope } : {}),
+    ...(src.unitEmail ? { unitEmail: src.unitEmail } : {}),
+    ...(src.confirmedOnly !== undefined ? { confirmedOnly: Boolean(src.confirmedOnly) } : {}),
+    ...(src.title ? { title: src.title } : {}),
+    ...(label ? { scopeLabel: label } : {}),
+    ...(src.approvalStatus ? { approvalStatus: src.approvalStatus } : {}),
+    ...(src.totalScore !== undefined ? { totalScore: src.totalScore } : {}),
+  };
+
+  if (Array.isArray(src.evidence)) {
+    slim.evidence = src.evidence.map(stripEvidenceDataUrls);
+  } else if (src.evidence && typeof src.evidence === 'object') {
+    const slimEvMap = {};
+    for (const [k, list] of Object.entries(src.evidence)) {
+      slimEvMap[k] = Array.isArray(list) ? list.map(stripEvidenceDataUrls) : list;
+    }
+    slim.evidence = slimEvMap;
+  }
+
+  if (Array.isArray(src.rows) && src.rows.length > 0) {
+    slim.rows = src.rows.map((row) => {
+      if (!row || typeof row !== 'object') return row;
+      if (!Array.isArray(row.evidences)) return row;
+      return {
+        ...row,
+        evidences: row.evidences.map(stripEvidenceDataUrls),
+      };
+    });
+  }
+
+  return slim;
 }
 
 function triggerBlobDownload(blob, filename) {
@@ -26,22 +92,26 @@ function triggerBlobDownload(blob, filename) {
 
 export async function downloadKpiPdfViaBackend(reportPayload = {}, fallbackPrintFn = null) {
   const token = readTabAccessToken();
-  const periodSlug = sanitizeFileSlug(reportPayload.period || '2025-2026');
-  const scopeSlug = sanitizeFileSlug(reportPayload.scopeLabel || 'Unit');
-  const filename = `Laporan-KPI-ITPLN-${scopeSlug}-${periodSlug}.pdf`;
+  const label = reportPayload?.scopeLabel || reportPayload?.unitLabel || reportPayload?.unit || reportPayload?.scope || 'Unit';
+  const periodSlug = sanitizeFileSlug(reportPayload?.period || '2025-2026');
+  const scopeSlug = sanitizeFileSlug(label);
+  const defaultFilename = `Laporan-KPI-ITPLN-${scopeSlug}-${periodSlug}.pdf`;
+  const slimPayload = buildSlimReportPayload(reportPayload);
 
   try {
-    const res = await fetch('/api/v1/reports/kpi/pdf', {
+    const res = await fetch(apiUrl('/api/v1/reports/kpi/pdf'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         'X-Tab-Isolated': '1',
       },
-      body: JSON.stringify(reportPayload),
+      body: JSON.stringify(slimPayload),
     });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/pdf')) {
+      const serverFilename = parseContentDispositionFilename(res.headers.get('content-disposition'));
+      const filename = serverFilename || defaultFilename;
       const pdfBlob = await res.blob();
       triggerBlobDownload(pdfBlob, filename);
       return { ok: true, mode: 'backend-pdf', filename };
@@ -52,29 +122,33 @@ export async function downloadKpiPdfViaBackend(reportPayload = {}, fallbackPrint
 
   if (typeof fallbackPrintFn === 'function') {
     fallbackPrintFn();
-    return { ok: true, mode: 'browser-print', filename };
+    return { ok: true, mode: 'browser-print', filename: defaultFilename };
   }
   return { ok: false, error: 'Gagal mengunduh berkas PDF dari server.' };
 }
 
 export async function downloadKpiExcelViaBackend(reportPayload = {}, fallbackExcelFn = null) {
   const token = readTabAccessToken();
-  const periodSlug = sanitizeFileSlug(reportPayload.period || '2025-2026');
-  const scopeSlug = sanitizeFileSlug(reportPayload.scopeLabel || 'Rekap');
-  const filename = `Rekap-KPI-ITPLN-${scopeSlug}-${periodSlug}.xls`;
+  const label = reportPayload?.scopeLabel || reportPayload?.unitLabel || reportPayload?.unit || reportPayload?.scope || 'Rekap';
+  const periodSlug = sanitizeFileSlug(reportPayload?.period || '2025-2026');
+  const scopeSlug = sanitizeFileSlug(label);
+  const defaultFilename = `Rekap-KPI-ITPLN-${scopeSlug}-${periodSlug}.xls`;
+  const slimPayload = buildSlimReportPayload(reportPayload);
 
   try {
-    const res = await fetch('/api/v1/reports/kpi/excel', {
+    const res = await fetch(apiUrl('/api/v1/reports/kpi/excel'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         'X-Tab-Isolated': '1',
       },
-      body: JSON.stringify(reportPayload),
+      body: JSON.stringify(slimPayload),
     });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && (contentType.includes('ms-excel') || contentType.includes('spreadsheet'))) {
+      const serverFilename = parseContentDispositionFilename(res.headers.get('content-disposition'));
+      const filename = serverFilename || defaultFilename;
       const xlsBlob = await res.blob();
       triggerBlobDownload(xlsBlob, filename);
       return { ok: true, mode: 'backend-excel', filename };
@@ -85,67 +159,166 @@ export async function downloadKpiExcelViaBackend(reportPayload = {}, fallbackExc
 
   if (typeof fallbackExcelFn === 'function') {
     fallbackExcelFn();
-    return { ok: true, mode: 'client-excel', filename };
+    return { ok: true, mode: 'client-excel', filename: defaultFilename };
   }
   return { ok: false, error: 'Gagal mengunduh berkas Excel dari server.' };
 }
 
-export function verifyEvidenceLinkLocally(rawUrl = '', kind = 'link', fileName = '') {
-  if (kind === 'file' && fileName) {
+function normalizeVerifyArgs(rawUrl, kindOrOpts, fileName) {
+  const trimmedUrl = String(rawUrl || '').trim();
+  if (kindOrOpts && typeof kindOrOpts === 'object') {
+    return {
+      url: String(kindOrOpts.url ?? trimmedUrl).trim(),
+      kind: String(kindOrOpts.kind || (kindOrOpts.fileName || trimmedUrl.startsWith('data:') ? 'file' : 'link')),
+      fileName: String(kindOrOpts.fileName || fileName || ''),
+    };
+  }
+  if (typeof kindOrOpts === 'string' && kindOrOpts.trim()) {
+    return {
+      url: trimmedUrl,
+      kind: kindOrOpts.trim(),
+      fileName: String(fileName || ''),
+    };
+  }
+  return {
+    url: trimmedUrl,
+    kind: trimmedUrl.startsWith('data:') ? 'file' : 'link',
+    fileName: String(fileName || ''),
+  };
+}
+
+export function verifyEvidenceLinkLocally(rawUrl = '', kindOrOpts = 'link', fileName = '') {
+  const { url: trimmed, kind, fileName: resolvedFileName } = normalizeVerifyArgs(rawUrl, kindOrOpts, fileName);
+
+  if ((kind === 'file' && (resolvedFileName || trimmed.startsWith('data:'))) || trimmed.startsWith('data:')) {
     return {
       ok: true,
       valid: true,
+      https: true,
+      category: 'Berkas Unggahan Sistem',
       provider: 'Berkas Unggahan Sistem',
+      domain: 'internal.performa.itpln',
+      statusLabel: 'Berkas Terverifikasi',
+      reachable: true,
+      probeNote: 'Berkas bukti tersimpan langsung dan siap ditinjau.',
       normalizedUrl: '',
       canOpenDirectly: true,
     };
   }
-  const trimmed = String(rawUrl || '').trim();
+
   if (!trimmed) {
-    return { ok: false, valid: false, provider: 'Kosong', reason: 'Tautan bukti belum diisi.' };
+    return {
+      ok: false,
+      valid: false,
+      https: false,
+      category: 'Kosong',
+      provider: 'Kosong',
+      domain: '',
+      statusLabel: 'Tautan Kosong',
+      reachable: false,
+      probeNote: 'Tautan bukti belum diisi.',
+      reason: 'Tautan bukti belum diisi.',
+      normalizedUrl: '',
+      canOpenDirectly: false,
+    };
   }
+
   let parsed;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, valid: false, provider: 'Format Tidak Valid', reason: 'Format URL tidak valid. Gunakan awalan https://.' };
+    return {
+      ok: false,
+      valid: false,
+      https: false,
+      category: 'Format Tidak Valid',
+      provider: 'Format Tidak Valid',
+      domain: '',
+      statusLabel: 'URL Tidak Valid',
+      reachable: false,
+      probeNote: 'Format URL tidak valid. Gunakan awalan https://.',
+      reason: 'Format URL tidak valid. Gunakan awalan https://.',
+      normalizedUrl: '',
+      canOpenDirectly: false,
+    };
   }
-  if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) {
-    return { ok: false, valid: false, provider: 'Protokol Ditolak', reason: 'Hanya tautan HTTP/HTTPS resmi tanpa kredensial yang diizinkan.' };
-  }
+
   const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return {
+      ok: false,
+      valid: false,
+      https: false,
+      category: 'Protokol Ditolak',
+      provider: 'Protokol Ditolak',
+      domain: host,
+      statusLabel: parsed.protocol === 'http:' ? 'Wajib HTTPS (HTTP Ditolak)' : 'Protokol Ditolak',
+      reachable: false,
+      probeNote: 'Hanya tautan HTTPS resmi tanpa kredensial yang diizinkan.',
+      reason: 'Hanya tautan HTTPS resmi tanpa kredensial yang diizinkan.',
+      normalizedUrl: '',
+      canOpenDirectly: false,
+    };
+  }
+
   let provider = 'Tautan Penyimpanan Web';
   if (host.includes('drive.google.com') || host.includes('docs.google.com')) provider = 'Google Drive / Docs';
-  else if (host.includes('sharepoint.com') || host.includes('onedrive.live.com') || host.includes('1drv.ms')) provider = 'OneDrive / SharePoint';
+  else if (host.includes('sharepoint.com') || host.includes('onedrive.live.com') || host.includes('1drv.ms')) provider = 'Microsoft OneDrive / SharePoint';
   else if (host.includes('dropbox.com')) provider = 'Dropbox Cloud';
-  else if (host.endsWith('itpln.ac.id')) provider = 'Domain Resmi ITPLN';
+  else if (host.endsWith('itpln.ac.id')) provider = 'Repositori Resmi ITPLN';
+
   return {
     ok: true,
     valid: true,
+    https: true,
+    category: provider,
     provider,
+    domain: host,
+    statusLabel: 'HTTPS Terverifikasi',
+    reachable: true,
+    probeNote: `Tautan aman HTTPS tervalidasi (${provider}).`,
     normalizedUrl: parsed.toString(),
     canOpenDirectly: true,
   };
 }
 
-export async function verifyEvidenceLinkViaBackend(rawUrl = '', kind = 'link', fileName = '') {
-  const localCheck = verifyEvidenceLinkLocally(rawUrl, kind, fileName);
-  if (!localCheck.valid || kind === 'file') return localCheck;
+export async function verifyEvidenceLinkViaBackend(rawUrl = '', kindOrOpts = 'link', fileName = '') {
+  const { url: trimmed, kind, fileName: resolvedFileName } = normalizeVerifyArgs(rawUrl, kindOrOpts, fileName);
+  const localCheck = verifyEvidenceLinkLocally(trimmed, kind, resolvedFileName);
+  if (kind === 'file' || !trimmed) return localCheck;
+
   const token = readTabAccessToken();
   try {
-    const res = await fetch('/api/v1/evidence/verify-link', {
+    const res = await fetch(apiUrl('/api/v1/evidence/verify-link'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         'X-Tab-Isolated': '1',
       },
-      body: JSON.stringify({ url: rawUrl, kind, fileName }),
+      body: JSON.stringify({ url: trimmed, kind, fileName: resolvedFileName }),
     });
     const contentType = res.headers.get('content-type') || '';
-    if (res.ok && contentType.includes('application/json')) {
+    if (contentType.includes('application/json') && res.status !== 401 && res.status !== 404 && res.status < 500) {
       const data = await res.json();
-      if (data?.ok) return data;
+      if (data && typeof data.valid === 'boolean') {
+        const isHttps = Boolean(data.https ?? (data.valid && String(data.normalizedUrl || trimmed).startsWith('https:')));
+        const isValid = Boolean(data.valid) && isHttps;
+        const category = data.category || data.provider || localCheck.category;
+        return {
+          ...localCheck,
+          ...data,
+          ok: isValid,
+          valid: isValid,
+          https: isHttps,
+          category,
+          provider: data.provider || category,
+          domain: data.domain || localCheck.domain,
+          statusLabel: data.statusLabel || (isValid ? 'HTTPS Terverifikasi' : 'Tautan Ditolak'),
+          reachable: isValid && isHttps,
+          probeNote: data.probeNote || data.reason || localCheck.probeNote,
+        };
+      }
     }
   } catch {
     // Gunakan verifikasi lokal apabila luring

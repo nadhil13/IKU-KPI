@@ -11,6 +11,11 @@ const INTERACTIVE_SELECTOR =
 export function useHorizontalScrollControl(externalRef, { dragDisabled = false } = {}) {
   const internalRef = useRef(null);
   const scrollRef = externalRef || internalRef;
+  const scrollRefHolder = useRef(scrollRef);
+  useEffect(() => {
+    scrollRefHolder.current = scrollRef;
+  }, [scrollRef]);
+
   const [metrics, setMetrics] = useState({
     hasOverflow: false,
     canLeft: false,
@@ -20,7 +25,7 @@ export function useHorizontalScrollControl(externalRef, { dragDisabled = false }
   const [dragging, setDragging] = useState(false);
 
   const measure = useCallback(() => {
-    const el = scrollRef.current;
+    const el = scrollRefHolder.current?.current;
     if (!el) return;
     const sw = el.scrollWidth || 0;
     const cw = el.clientWidth || 0;
@@ -36,7 +41,7 @@ export function useHorizontalScrollControl(externalRef, { dragDisabled = false }
         ? prev
         : { hasOverflow, canLeft, canRight, scrollWidth: sw }
     );
-  }, [scrollRef]);
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -145,16 +150,15 @@ export function useHorizontalScrollControl(externalRef, { dragDisabled = false }
     };
   }, [scrollRef, dragDisabled]);
 
-  const panBy = useCallback(
-    (deltaX) => {
-      const el = scrollRef.current;
-      if (!el) return;
-      el.scrollBy({ left: deltaX, behavior: 'smooth' });
-    },
-    [scrollRef]
-  );
+  const panBy = useCallback((deltaX) => {
+    const el = scrollRefHolder.current?.current;
+    if (!el) return;
+    el.scrollBy({ left: deltaX, behavior: 'smooth' });
+  }, []);
 
-  return { scrollRef, metrics, dragging, panBy, measure };
+  const getScrollEl = useCallback(() => scrollRefHolder.current?.current || null, []);
+
+  return { scrollRef, metrics, dragging, panBy, measure, getScrollEl };
 }
 
 /**
@@ -174,12 +178,12 @@ export default function HorizontalTableViewport({
 }) {
   const topTrackRef = useRef(null);
   const syncLockRef = useRef(false);
-  const { scrollRef, metrics, dragging, panBy } = useHorizontalScrollControl(externalRef, {
+  const { scrollRef, metrics, dragging, panBy, getScrollEl } = useHorizontalScrollControl(externalRef, {
     dragDisabled,
   });
 
   const handleViewportScroll = useCallback(() => {
-    const vp = scrollRef.current;
+    const vp = getScrollEl();
     const top = topTrackRef.current;
     if (!vp || !top || syncLockRef.current) return;
     syncLockRef.current = true;
@@ -187,10 +191,10 @@ export default function HorizontalTableViewport({
     requestAnimationFrame(() => {
       syncLockRef.current = false;
     });
-  }, [scrollRef]);
+  }, [getScrollEl]);
 
   const handleTopTrackScroll = useCallback(() => {
-    const vp = scrollRef.current;
+    const vp = getScrollEl();
     const top = topTrackRef.current;
     if (!vp || !top || syncLockRef.current) return;
     syncLockRef.current = true;
@@ -198,15 +202,15 @@ export default function HorizontalTableViewport({
     requestAnimationFrame(() => {
       syncLockRef.current = false;
     });
-  }, [scrollRef]);
+  }, [getScrollEl]);
 
   useEffect(() => {
-    const vp = scrollRef.current;
+    const vp = getScrollEl();
     const top = topTrackRef.current;
     if (vp && top && Math.abs(top.scrollLeft - vp.scrollLeft) > 1) {
       top.scrollLeft = vp.scrollLeft;
     }
-  }, [metrics.scrollWidth, metrics.hasOverflow, scrollRef]);
+  }, [metrics.scrollWidth, metrics.hasOverflow, getScrollEl]);
 
   return (
     <div className="htv-root" style={{ width: '100%', maxWidth: '100%', minWidth: 0, ...outerStyle }}>

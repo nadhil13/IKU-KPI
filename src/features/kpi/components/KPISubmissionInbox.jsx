@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
+import gsap from 'gsap';
 import {
   Check, ExternalLink, Eye, Download, FileText, Image as ImageIcon,
   Link2, Search, ShieldCheck, X, Layers, History, CheckCircle2,
-  Save, FolderDown, PenLine, Send, MessageSquareWarning, Trash2, Plus, Lock, Unlock, Undo2, FileSpreadsheet, Printer,
+  Save, FolderDown, PenLine, Send, MessageSquareWarning, Trash2, Plus, Lock, Undo2, FileSpreadsheet, Printer,
 } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { KPI_SECTIONS_CONFIG } from '../kpiTemplateConfig';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
+import { prefersReducedMotion, runArchitecturalMotion } from '../../../lib/smoothScroll';
 import KPIDataEntrySheet, { EvidencePreviewModal } from './KPIDataEntrySheet';
 import {
   KPI_TRANSITIONS,
@@ -32,10 +34,12 @@ import {
   setRenbangFinalValidation,
   listKpiPeriodsWithStatus,
   getFormForPeriod,
+  doesFormMatchPeriod,
+  ensureValidPdfDataUrl,
   MAX_EVIDENCE_FILE_BYTES,
   ALLOWED_EVIDENCE_MIME_TYPES,
 } from '../kpiWorkflowStore';
-import { computeKpiItem, formatIndonesianNumber } from '../kpiSchema';
+import { computeKpiItem, formatIndonesianNumber, getKpiAchievementMeta, resolveItemPicRoles } from '../kpiSchema';
 import { downloadKpiExcelViaBackend, downloadKpiPdfViaBackend } from '../../../lib/reportClient';
 import { readAudit } from '../../internal/adminStore';
 
@@ -82,6 +86,8 @@ function formatBytes(bytes) {
 
 export default function KPISubmissionInbox({ selected: controlledSelected, onSelect }) {
   const { currentUser } = useAuth();
+  const rootRef = useRef(null);
+  const reviewModalCardRef = useRef(null);
   const [state, setState] = useState(readKpiWorkflow);
   const [auditTick, setAuditTick] = useState(0);
   const [localSelected, setLocalSelected] = useState(null);
@@ -121,7 +127,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     setComplete(false);
     setError('');
     setAdminUnitEdits(null);
-    setSavedNotice('');
+    if (next) setSavedNotice('');
     setEvActionPanel(null);
     setNewUnitEv(null);
   }, [onSelect]);
@@ -149,10 +155,12 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     return active?.year || active?.id || '2026';
   });
 
-  const latestForm = useMemo(
-    () => getFormForPeriod(selectedPeriod, state, { fallbackToLatest: true }) || state.forms[state.forms.length - 1] || null,
-    [selectedPeriod, state],
-  );
+  const latestForm = useMemo(() => {
+    if (selectedPeriod === 'ALL') {
+      return [...state.forms].reverse().find((f) => !/\b2027\b/.test(String(f.period || ''))) || state.forms[state.forms.length - 1] || null;
+    }
+    return getFormForPeriod(selectedPeriod, state, { fallbackToLatest: true }) || state.forms[state.forms.length - 1] || null;
+  }, [selectedPeriod, state]);
   const integratedBoard = useMemo(
     () => (latestForm ? readIntegratedKpiBoard(latestForm.id, state, { confirmedOnly: false }) : null),
     [latestForm, state],
@@ -179,12 +187,53 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
   );
 
   useEffect(() => {
+    if (!rootRef.current) return undefined;
+    return runArchitecturalMotion(rootRef.current, {
+      heroSelector: '.inbox-summary-strip',
+      revealGroups: [
+        { selector: '.inbox-unit-card', stagger: 0.04 },
+        { selector: '.inbox-audit-panel', stagger: 0.05 },
+      ],
+    });
+  }, [selectedPeriod]);
+
+  const selectedModalKey = selected && form ? `${selected.formId}:${selected.email}` : '';
+  useEffect(() => {
+    if (!selectedModalKey || !reviewModalCardRef.current) return undefined;
+    if (prefersReducedMotion()) {
+      gsap.set(reviewModalCardRef.current, { opacity: 1, clearProps: 'transform' });
+      return undefined;
+    }
+    const tween = gsap.fromTo(
+      reviewModalCardRef.current,
+      { opacity: 0, y: 10 },
+      {
+        opacity: 1,
+        y: 0,
+        duration: 0.24,
+        ease: 'expo.out',
+        clearProps: 'transform',
+        overwrite: 'auto',
+      },
+    );
+    return () => {
+      tween.kill();
+    };
+  }, [selectedModalKey]);
+
+  useEffect(() => {
     if (!selected || !form) return undefined;
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
-        if (pendingResetUnit) setPendingResetUnit(null);
-        else if (pendingUnlock) setPendingUnlock(null);
-        else if (!previewDoc) updateSelected(null);
+        if (pendingResetUnit) {
+          event.stopPropagation();
+          setPendingResetUnit(null);
+        } else if (pendingUnlock) {
+          event.stopPropagation();
+          setPendingUnlock(null);
+        } else if (!previewDoc && !(typeof document !== 'undefined' && document.querySelector('[data-top-modal="true"]'))) {
+          updateSelected(null);
+        }
       }
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -276,7 +325,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     files.forEach((ev, idx) => {
       setTimeout(() => {
         const a = document.createElement('a');
-        a.href = ev.dataUrl;
+        const isPdf = ev.mimeType === 'application/pdf' || /\.pdf$/i.test(ev.fileName || '') || /^data:application\/pdf/i.test(ev.dataUrl || '');
+        a.href = isPdf ? ensureValidPdfDataUrl(ev.dataUrl, ev.label || ev.fileName || '') : ev.dataUrl;
         const safeUnit = (ev.unitPicCodes?.[0] || ev.unitName || 'UNIT').replace(/[^a-z0-9_-]/gi, '_');
         a.download = `${safeUnit}_${ev.fileName || `${ev.label}.pdf`}`;
         document.body.appendChild(a);
@@ -330,10 +380,227 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     return map;
   }, [form]);
 
+  const buildInboxExportRowsHtml = (targetForm, targetBoard, isExcel = true) => {
+    if (!targetForm || !targetBoard) return '';
+    const esc = (val) => {
+      const raw = String(val ?? '');
+      const trimmed = raw.trimStart();
+      const isSignedNum = /^-?\d+([.,]\d+)?%?$/.test(trimmed);
+      const safe = isExcel && !isSignedNum && /^[=+\-@]/.test(trimmed) ? `'${raw}` : raw;
+      return safe.replace(/[&<>'"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
+    };
+    let html = '';
+    (targetForm.sections || []).forEach((sec) => {
+      html += `<tr style="background:#EDF3F6;font-weight:bold;color:#072534;">
+        <td style="border:1px solid #CBD5E1;text-align:center;padding:6px;">${esc(sec.code)}</td>
+        <td colspan="4" style="border:1px solid #CBD5E1;padding:6px;">${esc(sec.title)}</td>
+        <td style="border:1px solid #CBD5E1;text-align:center;padding:6px;">${esc(sec.weightDisplay ?? sec.totalWeight)}</td>
+        <td colspan="5" style="border:1px solid #CBD5E1;padding:6px;"></td>
+      </tr>`;
+      (sec.items || []).forEach((item) => {
+        const res = computeKpiItem(item, targetBoard.values || {}, Boolean(sec.isPenaltySection), targetForm.sections);
+        const capMeta = getKpiAchievementMeta(res.ratioPercent, { isPenaltySection: Boolean(sec.isPenaltySection) });
+        const picRoles = resolveItemPicRoles(item);
+        const picLabel = picRoles.primaryPic
+          ? (picRoles.coPics.length ? `Utama: ${picRoles.primaryPic} | Co-PIC: ${picRoles.coPics.join(', ')}` : picRoles.primaryPic)
+          : (item.picDisplay || '-');
+        const itemEvList = (targetBoard.evidenceByItem || {})[item.id] || [];
+        const evText = itemEvList.map((e) => `${e.label || e.fileName || 'Bukti'} (${e.kind === 'file' ? e.fileName || 'Berkas' : e.url || '-'})`).join('; ');
+        const noteText = (targetBoard.notes || {})[item.id] || '';
+        const combinedNote = [evText ? `Bukti: ${evText}` : '', noteText ? `Ket: ${noteText}` : ''].filter(Boolean).join(' | ') || '-';
+        const subCount = res.parsedSubs.length || 1;
+        res.parsedSubs.forEach((sub, sIdx) => {
+          if (sIdx === 0) {
+            html += `<tr>
+              <td rowspan="${subCount}" style="border:1px solid #CBD5E1;text-align:center;font-weight:bold;">${esc(item.no)}</td>
+              <td rowspan="${subCount}" style="border:1px solid #CBD5E1;padding:6px;font-weight:600;">${esc(item.indikator)}</td>
+              <td rowspan="${subCount}" style="border:1px solid #CBD5E1;padding:6px;">${esc(picLabel)}</td>
+              <td style="border:1px solid #CBD5E1;padding:6px;">${esc(sub.label)}</td>
+              <td style="border:1px solid #CBD5E1;text-align:right;padding:6px;font-weight:bold;">${esc(sub.raw || (isExcel ? '' : '-'))}</td>
+              <td rowspan="${subCount}" style="border:1px solid #CBD5E1;text-align:center;padding:6px;">${esc(item.bobotDisplay ?? item.bobot)}</td>
+              <td rowspan="${subCount}" style="border:1px solid #CBD5E1;text-align:center;padding:6px;">${esc(item.targetDisplay ?? item.targetNum)}</td>
+              <td rowspan="${subCount}" style="border:1px solid #CBD5E1;text-align:center;padding:6px;">${esc(item.satuan || '-')}</td>
+              <td rowspan="${subCount}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;font-weight:bold;color:${capMeta.color};">${res.ratioPercent !== null ? esc(`${formatIndonesianNumber(res.ratioPercent, 2)}%`) : (isExcel ? '' : '-')}</td>
+              <td rowspan="${subCount}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;font-weight:bold;">${res.weightedScore !== null ? esc(formatIndonesianNumber(res.weightedScore, 2)) : (isExcel ? '' : '-')}</td>
+              <td rowspan="${subCount}" style="border:1px solid #CBD5E1;padding:6px;">${esc(combinedNote)}</td>
+            </tr>`;
+          } else {
+            html += `<tr>
+              <td style="border:1px solid #CBD5E1;padding:6px;">${esc(sub.label)}</td>
+              <td style="border:1px solid #CBD5E1;text-align:right;padding:6px;font-weight:bold;">${esc(sub.raw || (isExcel ? '' : '-'))}</td>
+            </tr>`;
+          }
+        });
+      });
+    });
+    return html;
+  };
+
+  const handleExportInboxExcel = async () => {
+    if (!latestForm || !activeBoard) return;
+    setError('');
+    const isConf = resolvedBoardMode === 'confirmed';
+    const scopeLabel = isConf ? 'Rekapitulasi-Terkonfirmasi-Admin' : 'Rekapitulasi-Konsolidasi-Live';
+    const fallbackExcel = () => {
+      const rowsHtml = buildInboxExportRowsHtml(latestForm, activeBoard, true);
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body style="font-family:Calibri,Arial,sans-serif;font-size:10pt;color:#072534;">
+        <h3>REKAPITULASI KPI ITPLN PERIODE ${latestForm.period} (${isConf ? 'FINAL TERKONFIRMASI' : 'KONSOLIDASI LIVE'})</h3>
+        <p><strong>Skor Institusi:</strong> ${formatIndonesianNumber(activeBoard.totalScore, 2)} / 100 Poin</p>
+        <table style="border-collapse:collapse;width:100%;">
+          <thead><tr style="background:#094E68;color:#FFFFFF;font-weight:bold;">
+            <th style="border:1px solid #CBD5E1;padding:6px;">NO</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">INDIKATOR KINERJA</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">PIC</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">RUMUSAN ISIAN</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">ISIAN</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">BOBOT</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">TARGET</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">SATUAN</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">CAPAIAN (%)</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">SKOR</th>
+            <th style="border:1px solid #CBD5E1;padding:6px;">BUKTI &amp; KETERANGAN</th>
+          </tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </body></html>`;
+      const blob = new Blob(['\ufeff' + html], { type: 'application/vnd.ms-excel;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Rekap-KPI-ITPLN-${scopeLabel}-${latestForm.period}.xls`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    };
+    const res = await downloadKpiExcelViaBackend({
+      period: latestForm.period,
+      scopeLabel,
+      unitLabel: isConf ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live',
+      confirmedOnly: isConf,
+      title: `Rekapitulasi KPI ITPLN Periode ${latestForm.period}`,
+      sections: latestForm.sections,
+      values: activeBoard.values,
+      notes: activeBoard.notes,
+      evidence: Object.values(activeBoard.evidenceByItem || {}).flat(),
+    }, fallbackExcel);
+    if (!res?.ok) {
+      setError(res?.error || 'Gagal mengekspor berkas Excel.');
+      return;
+    }
+    setSavedNotice(`Rekapitulasi Excel periode ${latestForm.period} berhasil diunduh.`);
+  };
+
+  const handleExportInboxPdf = async () => {
+    if (!latestForm || !activeBoard) return;
+    setError('');
+    const isConf = resolvedBoardMode === 'confirmed';
+    const scopeLabel = isConf ? 'Rekapitulasi-Terkonfirmasi-Admin' : 'Rekapitulasi-Konsolidasi-Live';
+    let popupBlocked = false;
+    const fallbackPrint = () => {
+      const printWin = window.open('', '_blank', 'width=1240,height=880');
+      if (!printWin) {
+        popupBlocked = true;
+        setError('Pop-up diblokir browser. Izinkan pop-up pada bilah alamat untuk mencetak laporan PDF.');
+        return;
+      }
+      const rowsHtml = buildInboxExportRowsHtml(latestForm, activeBoard, false);
+      printWin.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title>Laporan KPI ITPLN Periode ${latestForm.period}</title>
+        <style>@page{size:A4 landscape;margin:8mm;}body{font-family:Inter,Arial,sans-serif;font-size:8pt;color:#072534;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #CBD5E1;padding:4px 5px;}th{background:#EDF3F6;}</style>
+      </head><body>
+        <h2 style="margin:0 0 4px;">LAPORAN EVALUASI KPI ITPLN PERIODE ${latestForm.period}</h2>
+        <p style="margin:0 0 10px;"><strong>Cakupan:</strong> ${isConf ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live'} · <strong>Skor Institusi:</strong> ${formatIndonesianNumber(activeBoard.totalScore, 2)} / 100 Poin</p>
+        <table><thead><tr><th>NO</th><th>INDIKATOR</th><th>PIC</th><th>RUMUSAN</th><th>ISIAN</th><th>BOBOT</th><th>TARGET</th><th>SATUAN</th><th>CAPAIAN</th><th>SKOR</th><th>BUKTI &amp; KETERANGAN</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+        <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
+      </body></html>`);
+      printWin.document.close();
+    };
+    const res = await downloadKpiPdfViaBackend({
+      period: latestForm.period,
+      scopeLabel,
+      unitLabel: isConf ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live',
+      confirmedOnly: isConf,
+      title: `Laporan Evaluasi KPI ITPLN Periode ${latestForm.period}`,
+      sections: latestForm.sections,
+      values: activeBoard.values,
+      notes: activeBoard.notes,
+      evidence: Object.values(activeBoard.evidenceByItem || {}).flat(),
+    }, fallbackPrint);
+    if (popupBlocked) return;
+    if (!res?.ok) {
+      setError(res?.error || 'Gagal mengekspor laporan PDF.');
+      return;
+    }
+    setSavedNotice(res.mode === 'backend-pdf' ? `Laporan PDF periode ${latestForm.period} berhasil diunduh.` : `Jendela cetak laporan PDF periode ${latestForm.period} dibuka.`);
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', minWidth: 0, width: '100%', maxWidth: '100%' }}>
+    <div ref={rootRef} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', minWidth: 0, width: '100%', maxWidth: '100%' }}>
+      {savedNotice && !selected && (
+        <div
+          role="status"
+          style={{
+            padding: '0.75rem 1rem',
+            borderRadius: '8px',
+            background: '#F0FDF4',
+            border: '1px solid #86EFAC',
+            color: '#14532D',
+            fontSize: '0.8rem',
+            fontWeight: 700,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+            <CheckCircle2 size={16} color="#166534" style={{ flexShrink: 0 }} />
+            <span>{savedNotice}</span>
+          </span>
+          <button
+            type="button"
+            className="gov-button"
+            style={{ minHeight: '44px', padding: '0.25rem 0.65rem', fontSize: '0.72rem' }}
+            onClick={() => setSavedNotice('')}
+          >
+            <X size={13} />
+            <span>Tutup</span>
+          </button>
+        </div>
+      )}
+      {error && !selected && (
+        <div
+          role="alert"
+          style={{
+            padding: '0.75rem 1rem',
+            borderRadius: '8px',
+            background: '#FEF2F2',
+            border: '1px solid #FCA5A5',
+            color: '#B91C1C',
+            fontSize: '0.8rem',
+            fontWeight: 700,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            className="gov-button"
+            style={{ minHeight: '44px', padding: '0.25rem 0.65rem', fontSize: '0.72rem', borderColor: '#FCA5A5', color: '#B91C1C', background: '#FFFFFF' }}
+            onClick={() => setError('')}
+          >
+            <X size={13} />
+            <span>Tutup</span>
+          </button>
+        </div>
+      )}
       {latestForm && activeBoard && boardMetrics && (
-        <section className="gov-table" aria-label="Papan Integrasi & Tabel Final KPI Terkonsolidasi">
+        <section className="gov-table inbox-summary-strip" aria-label="Papan Integrasi & Tabel Final KPI Terkonsolidasi">
           <div className="gov-table-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.85rem' }}>
             <div>
               <h2>Tabel Final KPI Terkonsolidasi &amp; Gudang Berkas Unit</h2>
@@ -343,6 +610,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
               <select
+                name="inbox_selected_period"
                 aria-label="Filter periode evaluasi pada Pusat Review Unit"
                 value={selectedPeriod}
                 onChange={(e) => setSelectedPeriod(e.target.value)}
@@ -357,33 +625,21 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                   fontWeight: 700,
                 }}
               >
-                {periodsWithStatus.map((p) => (
-                  <option key={p.id || p.year} value={p.year || p.id}>
-                    Periode {p.year || p.id} ({p.inputOpen ? 'Aktif' : 'Arsip/Terkunci'})
-                  </option>
-                ))}
+                {periodsWithStatus.map((p) => {
+                  const pVal = p.year || p.id;
+                  return (
+                    <option key={p.id || pVal} value={pVal}>
+                      Periode {pVal} ({p.inputOpen ? 'Aktif' : 'Arsip/Terkunci'})
+                    </option>
+                  );
+                })}
+                <option value="ALL">Semua Periode Aktif &amp; Historis</option>
               </select>
               <button
                 type="button"
                 className="ent-btn"
                 style={{ minHeight: '44px' }}
-                onClick={async () => {
-                  try {
-                    await downloadKpiPdfViaBackend({
-                      period: latestForm.period,
-                      confirmedOnly: resolvedBoardMode === 'confirmed',
-                      title: `Laporan Evaluasi KPI ITPLN Periode ${latestForm.period}`,
-                      unitLabel: resolvedBoardMode === 'confirmed' ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live',
-                      sections: latestForm.sections,
-                      values: activeBoard.values,
-                      notes: activeBoard.notes,
-                      evidence: Object.values(activeBoard.evidenceByItem || {}).flat(),
-                    });
-                    setSavedNotice('Lembar laporan PDF berhasil diekspor dari backend.');
-                  } catch (err) {
-                    setError(err.message || 'Gagal mengekspor PDF.');
-                  }
-                }}
+                onClick={handleExportInboxPdf}
               >
                 <Printer size={14} />
                 <span>Ekspor PDF</span>
@@ -392,23 +648,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 type="button"
                 className="ent-btn"
                 style={{ minHeight: '44px' }}
-                onClick={async () => {
-                  try {
-                    await downloadKpiExcelViaBackend({
-                      period: latestForm.period,
-                      confirmedOnly: resolvedBoardMode === 'confirmed',
-                      title: `Rekapitulasi KPI ITPLN Periode ${latestForm.period}`,
-                      unitLabel: resolvedBoardMode === 'confirmed' ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live',
-                      sections: latestForm.sections,
-                      values: activeBoard.values,
-                      notes: activeBoard.notes,
-                      evidence: Object.values(activeBoard.evidenceByItem || {}).flat(),
-                    });
-                    setSavedNotice('Rekapitulasi Excel berhasil diunduh.');
-                  } catch (err) {
-                    setError(err.message || 'Gagal mengekspor Excel.');
-                  }
-                }}
+                onClick={handleExportInboxExcel}
               >
                 <FileSpreadsheet size={14} />
                 <span>Ekspor Excel</span>
@@ -607,13 +847,13 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '0.65rem' }}>
-                <select className="gov-field" aria-label="Filter unit pada gudang berkas" value={vaultUnitFilter} onChange={(e) => setVaultUnitFilter(e.target.value)}>
+                <select name="vault_unit_filter" className="gov-field" aria-label="Filter unit pada gudang berkas" value={vaultUnitFilter} onChange={(e) => setVaultUnitFilter(e.target.value)}>
                   <option value="">Semua unit pengirim ({latestForm.units?.length || 0})</option>
                   {(latestForm.units || []).map((u) => (
                     <option key={u.email} value={u.email}>{u.name} ({(u.picCodes || []).join(', ') || 'PIC'})</option>
                   ))}
                 </select>
-                <select className="gov-field" aria-label="Filter status verifikasi berkas" value={vaultStatusFilter} onChange={(e) => setVaultStatusFilter(e.target.value)}>
+                <select name="vault_status_filter" className="gov-field" aria-label="Filter status verifikasi berkas" value={vaultStatusFilter} onChange={(e) => setVaultStatusFilter(e.target.value)}>
                   <option value="">Semua status verifikasi</option>
                   <option value="VERIFIED">Terverifikasi (VERIFIED)</option>
                   <option value="NEEDS_REVISION">Perlu Revisi (NEEDS_REVISION)</option>
@@ -621,12 +861,6 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                   <option value="REJECTED">Ditolak (REJECTED)</option>
                 </select>
               </div>
-
-              {savedNotice && !selected && (
-                <div role="status" style={{ padding: '0.65rem 0.9rem', borderRadius: '8px', background: '#F0FDF4', border: '1px solid #86EFAC', color: '#14532D', fontSize: '0.75rem', fontWeight: 600 }}>
-                  {savedNotice}
-                </div>
-              )}
 
               {filteredVaultEvidence.length === 0 ? (
                 <div className="gov-placeholder">Belum ada berkas atau tautan bukti dukung yang cocok dengan filter aktif.</div>
@@ -692,7 +926,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           ) : (
                             <>
                               <button type="button" className="gov-button" style={{ minHeight: '44px', fontSize: '0.7rem' }} onClick={() => setPreviewDoc({ ...ev, _formId: latestForm.id, _email: ev.unitEmail })}>
-                                <PenLine size={12} /> Revisi / Edit
+                                <Eye size={12} /> Pratinjau &amp; Edit
                               </button>
                               <a
                                 href={ev.url}
@@ -769,8 +1003,9 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               </div>
 
               <KPIDataEntrySheet
-                key={`integrated:${latestForm.id}:${resolvedBoardMode}:${auditTick}`}
+                key={`integrated:${latestForm.id}:${resolvedBoardMode}:${auditTick}:${latestForm.resetAt || ''}`}
                 period={latestForm.period}
+                confirmedOnly={resolvedBoardMode === 'confirmed'}
                 sectionsOverride={latestForm.sections}
                 valuesOverride={activeBoard.values}
                 notesOverride={activeBoard.notes}
@@ -784,7 +1019,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         </section>
       )}
 
-      <div className="gov-table">
+      <div className="gov-table inbox-summary-strip">
         <div className="gov-table-head">
           <div>
             <h2>Pusat Review Tata Kelola Isian &amp; Pengesahan KPI Unit</h2>
@@ -805,6 +1040,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
           <div style={{ position: 'relative' }}>
             <Search size={14} color="#475569" style={{ position: 'absolute', left: '0.8rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
             <input
+              name="inbox_search_unit"
               className="gov-field"
               style={{ paddingLeft: '2.2rem' }}
               aria-label="Cari unit, PIC, atau periode"
@@ -813,19 +1049,30 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <select className="gov-field" aria-label="Status" value={filter} onChange={(e) => setFilter(e.target.value)}>
+          <select name="inbox_status_filter" className="gov-field" aria-label="Status" value={filter} onChange={(e) => setFilter(e.target.value)}>
             <option value="">Semua status pengisian</option>
             {Object.entries(labels).map(([value, label]) => (
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
+          <select
+            name="inbox_table_period_filter"
+            className="gov-field"
+            aria-label="Filter periode pada daftar unit"
+            value={selectedPeriod}
+            onChange={(e) => setSelectedPeriod(e.target.value)}
+          >
+            {periodsWithStatus.map((p) => {
+              const pVal = p.year || p.id;
+              return (
+                <option key={p.id || pVal} value={pVal}>
+                  Periode {pVal} ({p.inputOpen ? 'Aktif' : 'Arsip'})
+                </option>
+              );
+            })}
+            <option value="ALL">Semua Periode Aktif &amp; Historis</option>
+          </select>
         </div>
-
-        {error && !selected && (
-          <div role="alert" style={{ margin: '1rem 1.3rem', padding: '0.75rem 1rem', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#7F1D1D', fontSize: '0.78rem', fontWeight: 600 }}>
-            {error}
-          </div>
-        )}
 
         {!state.forms.length && (
           <div className="gov-placeholder" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem' }}>
@@ -841,7 +1088,10 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
           </div>
         )}
 
-        {[...state.forms].reverse().filter((f) => !/\b2027\b/.test(String(f.period || ''))).map((f) => {
+        {[...state.forms]
+          .reverse()
+          .filter((f) => !/\b2027\b/.test(String(f.period || '')) && (selectedPeriod === 'ALL' || doesFormMatchPeriod(f, selectedPeriod)))
+          .map((f) => {
           const unitEntries = f.units
             .filter((u) => `${u.name} ${u.email} ${(u.picCodes || []).join(' ')} ${f.period}`.toLowerCase().includes(search.toLowerCase()))
             .map((u) => {
@@ -877,7 +1127,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             .filter(Boolean);
 
           return (
-          <section key={f.id} style={{ borderBottom: '1px solid #D8E4EA' }}>
+          <section key={f.id} className="inbox-unit-card" style={{ borderBottom: '1px solid #D8E4EA' }}>
             <div style={{ padding: '0.8rem 1.3rem', background: '#F7FAFB', borderBottom: '1px solid #D8E4EA', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
               <h3 style={{ margin: 0, fontSize: '0.84rem', fontWeight: 700, color: '#072534', fontFamily: 'Outfit, sans-serif' }}>
                 Periode {f.period} · Versi v{f.version}
@@ -1021,6 +1271,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 unitEntries.map(({ u, r, evList, effectiveStatus, assignedCount, verifiedCount }) => (
                   <article
                     key={`mob-${f.id}-${u.email}`}
+                    className="inbox-unit-card"
                     style={{
                       padding: '0.9rem 1rem',
                       borderTop: '1px solid #D8E4EA',
@@ -1097,7 +1348,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         })}
       </div>
 
-      <section className="gov-table" aria-label="Rekap Audit Trail KPI Terpusat">
+      <section className="gov-table inbox-audit-panel" aria-label="Rekap Audit Trail KPI Terpusat">
         <div className="gov-table-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
           <div>
             <h2>Rekap Audit Trail KPI Terpusat</h2>
@@ -1253,6 +1504,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             }}
           >
             <div
+              ref={reviewModalCardRef}
               style={{
                 width: 'min(1340px, 100%)',
                 maxHeight: 'calc(100dvh - 1.3rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))',
@@ -1342,6 +1594,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                     <label style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.78rem', fontWeight: 700, color: '#334155' }}>
                       Catatan pemeriksaan &amp; instruksi revisi PRP (berlaku saat meminta revisi, edit langsung, atau menolak)
                       <textarea
+                        name="unit_review_note"
                         className="ent-textarea"
                         rows={3}
                         placeholder="Tuliskan catatan verifikasi, perbaikan isian, atau instruksi revisi untuk unit ini..."
@@ -1351,7 +1604,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                     </label>
 
                     <label style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', marginTop: '0.95rem', fontSize: '0.78rem', fontWeight: 600, color: '#334155', cursor: 'pointer' }}>
-                      <input type="checkbox" style={{ accentColor: '#094E68', width: '16px', height: '16px', flexShrink: 0 }} checked={complete} onChange={(e) => setComplete(e.target.checked)} />
+                      <input name="unit_review_complete" type="checkbox" style={{ accentColor: '#094E68', width: '16px', height: '16px', flexShrink: 0 }} checked={complete} onChange={(e) => setComplete(e.target.checked)} />
                       <span>Saya telah memeriksa kesesuaian capaian, bukti fisik/digital, dan keterangan unit.</span>
                     </label>
 
@@ -1467,7 +1720,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           style={{ minHeight: '44px', padding: '0.38rem 0.75rem', fontSize: '0.71rem' }}
                           onClick={() => {
                             const unitItems = getEditableItemsForUser(form, {
-                              role: 'kpi_only',
+                              role: isSpiTarget ? 'spi' : 'kpi_only',
                               status: 'Aktif',
                               email: targetEmail,
                               picCodes: unitPicCodes,
@@ -1515,7 +1768,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
 
                     {newUnitEv && (() => {
                       const selectableUnitItems = getEditableItemsForUser(form, {
-                        role: 'kpi_only',
+                        role: isSpiTarget ? 'spi' : 'kpi_only',
                         status: 'Aktif',
                         email: targetEmail,
                         picCodes: unitPicCodes,
@@ -1526,9 +1779,19 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                         : (form.sections || []).flatMap((section) => (section.items || []).map((item) => ({ section, item })));
 
                       return (
-                        <div style={{ marginBottom: '0.85rem', padding: '0.8rem', borderRadius: '8px', background: '#EDF3F6', border: '1px solid #94B8C7', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                        <div
+                          onKeyDown={(ev) => {
+                            if (ev.key === 'Escape') {
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              setNewUnitEv(null);
+                            }
+                          }}
+                          style={{ marginBottom: '0.85rem', padding: '0.8rem', borderRadius: '8px', background: '#EDF3F6', border: '1px solid #94B8C7', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}
+                        >
                           <strong style={{ fontSize: '0.75rem', color: '#072534' }}>Tambah Bukti Baru untuk {unitDisplayName}</strong>
                           <select
+                            name="admin_new_ev_indicator"
                             className="gov-field"
                             aria-label="Indikator target bukti"
                             value={newUnitEv.indicatorId}
@@ -1540,6 +1803,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           </select>
                           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: '0.45rem' }}>
                             <input
+                              name="admin_new_ev_label"
+                              aria-label="Judul dokumen bukti baru"
                               type="text"
                               className="gov-field"
                               placeholder="Judul dokumen/gambar bukti..."
@@ -1547,6 +1812,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                               onChange={(e) => setNewUnitEv((prev) => ({ ...prev, label: e.target.value }))}
                             />
                             <select
+                              name="admin_new_ev_kind"
+                              aria-label="Jenis bukti baru"
                               className="gov-field"
                               value={newUnitEv.kind}
                               onChange={(e) => setNewUnitEv((prev) => ({ ...prev, kind: e.target.value }))}
@@ -1557,6 +1824,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           </div>
                           {newUnitEv.kind === 'link' ? (
                             <input
+                              name="admin_new_ev_url"
+                              aria-label="URL bukti baru"
                               type="url"
                               className="gov-field"
                               placeholder="https://drive.google.com/..."
@@ -1566,6 +1835,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           ) : (
                             <div>
                               <input
+                                name="admin_new_ev_file"
+                                aria-label="Berkas bukti baru"
                                 type="file"
                                 accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
                                 onChange={(event) => {
@@ -1695,15 +1966,25 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                   )}
                                 </>
                               ) : (
-                                <a
-                                  href={e.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="gov-button"
-                                  style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem', textDecoration: 'none' }}
-                                >
-                                  <ExternalLink size={12} /> Buka Tautan
-                                </a>
+                                <>
+                                  <button
+                                    type="button"
+                                    className="gov-button"
+                                    style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem' }}
+                                    onClick={() => setPreviewDoc({ ...e, _formId: form.id, _email: targetEmail })}
+                                  >
+                                    <Eye size={12} /> Pratinjau
+                                  </button>
+                                  <a
+                                    href={e.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="gov-button"
+                                    style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem', textDecoration: 'none' }}
+                                  >
+                                    <ExternalLink size={12} /> Buka Tautan
+                                  </a>
+                                </>
                               )}
 
                               <button
@@ -1780,11 +2061,22 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                             </div>
 
                             {evActionPanel?.id === e.id && evActionPanel.mode === 'revise' && (
-                              <div style={{ marginTop: '0.3rem', padding: '0.6rem', borderRadius: '6px', background: '#FFFBEB', border: '1px solid #F59E0B', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                              <div
+                                onKeyDown={(ev) => {
+                                  if (ev.key === 'Escape') {
+                                    ev.preventDefault();
+                                    ev.stopPropagation();
+                                    setEvActionPanel(null);
+                                  }
+                                }}
+                                style={{ marginTop: '0.3rem', padding: '0.6rem', borderRadius: '6px', background: '#FFFBEB', border: '1px solid #F59E0B', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}
+                              >
                                 <strong style={{ fontSize: '0.71rem', color: '#78350F' }}>
                                   Catatan Revisi Gambar / Dokumen ({e.label})
                                 </strong>
                                 <textarea
+                                  name={`inbox_rev_ev_${e.id}`}
+                                  aria-label={`Catatan revisi ${e.label}`}
                                   rows={2}
                                   className="ent-textarea"
                                   placeholder="Jelaskan revisi pada gambar/PDF/tautan bukti ini (misal: lampiran buram atau belum bertanda tangan)..."
@@ -1812,12 +2104,23 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                             )}
 
                             {evActionPanel?.id === e.id && evActionPanel.mode === 'edit' && (
-                              <div style={{ marginTop: '0.3rem', padding: '0.6rem', borderRadius: '6px', background: '#FFFFFF', border: '1px solid #94B8C7', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                              <div
+                                onKeyDown={(ev) => {
+                                  if (ev.key === 'Escape') {
+                                    ev.preventDefault();
+                                    ev.stopPropagation();
+                                    setEvActionPanel(null);
+                                  }
+                                }}
+                                style={{ marginTop: '0.3rem', padding: '0.6rem', borderRadius: '6px', background: '#FFFFFF', border: '1px solid #94B8C7', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}
+                              >
                                 <strong style={{ fontSize: '0.71rem', color: '#072534' }}>
                                   Edit / Ganti Berkas Bukti ({e.label})
                                 </strong>
                                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: '0.4rem' }}>
                                   <input
+                                    name={`inbox_edit_ev_label_${e.id}`}
+                                    aria-label={`Judul bukti ${e.label}`}
                                     type="text"
                                     className="gov-field"
                                     placeholder="Judul dokumen bukti..."
@@ -1825,6 +2128,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                     onChange={(ev) => setEvActionPanel((prev) => ({ ...prev, label: ev.target.value }))}
                                   />
                                   <select
+                                    name={`inbox_edit_ev_kind_${e.id}`}
+                                    aria-label={`Jenis bukti ${e.label}`}
                                     className="gov-field"
                                     value={evActionPanel.kind || 'link'}
                                     onChange={(ev) => setEvActionPanel((prev) => ({ ...prev, kind: ev.target.value }))}
@@ -1835,6 +2140,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                 </div>
                                 {evActionPanel.kind === 'link' ? (
                                   <input
+                                    name={`inbox_edit_ev_url_${e.id}`}
+                                    aria-label={`URL bukti ${e.label}`}
                                     type="url"
                                     className="gov-field"
                                     placeholder="https://drive.google.com/..."
@@ -1844,6 +2151,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                 ) : (
                                   <div>
                                     <input
+                                      name={`inbox_edit_ev_file_${e.id}`}
+                                      aria-label={`Berkas pengganti ${e.label}`}
                                       type="file"
                                       accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
                                       onChange={(event) => {
@@ -1942,7 +2251,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
 
                 <div style={{ minWidth: 0, maxWidth: '100%' }}>
                   <KPIDataEntrySheet
-                    key={`${form.id}:${targetEmail}:${activeUnitStatus}`}
+                    key={`${form.id}:${targetEmail}:${activeUnitStatus}:${form.resetAt || ''}`}
                     period={form.period}
                     sectionsOverride={form.sections}
                     valuesOverride={unitInitialValues}
@@ -1999,6 +2308,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="kpi-unlock-title"
+            data-top-modal="true"
             onClick={(event) => {
               if (event.target === event.currentTarget) setPendingUnlock(null);
             }}
@@ -2039,6 +2349,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginBottom: '1rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
                   Catatan Perbaikan untuk Unit
                   <textarea
+                    name="unlock_unit_note"
                     className="ent-textarea"
                     rows={3}
                     value={pendingUnlock.nextNote || ''}
@@ -2094,6 +2405,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             role="dialog"
             aria-modal="true"
             aria-labelledby="kpi-reset-unit-title"
+            data-top-modal="true"
             style={{
               position: 'fixed',
               inset: 0,
@@ -2140,6 +2452,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                     setPendingResetUnit(null);
                     mutate(() => {
                       resetUnitKpiByAdmin(target.formId, target.email, currentUser);
+                      setSavedNotice(`Data unit ${target.unitDisplayName} (${target.email}) telah direset ke kondisi awal.`);
                       updateSelected(null);
                     });
                   }}

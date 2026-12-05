@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
 import { Link } from 'react-router-dom';
+import {
+  prefersReducedMotion,
+  resolveScrollContainer,
+  runArchitecturalMotion,
+} from '../../../lib/smoothScroll';
 import {
   BarChart3,
   Bell,
@@ -47,6 +51,16 @@ import {
 
 gsap.registerPlugin(ScrollTrigger);
 
+function formatItemExcelCoord(itemExcelMeta) {
+  const startRow = itemExcelMeta?.startRow;
+  if (!startRow) return '-';
+  const endRow =
+    itemExcelMeta?.subRows?.[itemExcelMeta.subRows.length - 1]
+    ?? itemExcelMeta?.endRow
+    ?? startRow;
+  return endRow > startRow ? `E${startRow}:E${endRow}` : `E${startRow}`;
+}
+
 const formatClock = () =>
   new Date().toLocaleTimeString('id-ID', {
     hour: '2-digit',
@@ -67,7 +81,7 @@ function LiveClock() {
 export default function AdminPRPDashboard() {
   const pageRef = useRef(null);
   const [tick, refresh] = useState(0);
-  const [exportMsg, setExportMsg] = useState('');
+  const [exportStatus, setExportStatus] = useState(null);
 
   useEffect(() => {
     const sections = readPublishedKpiConfig()?.sections || normalizeKpiSections(KPI_SECTIONS_CONFIG);
@@ -155,9 +169,7 @@ export default function AdminPRPDashboard() {
         const computed = computeKpiItem(item, values, Boolean(sec.isPenaltySection), sections);
         const { primaryPic, coPics } = resolveItemPicRoles(item);
         const rowExcel = excelRowMap.itemRowInfo.get(item.id);
-        const excelCoord = rowExcel
-          ? (rowExcel.startRow === rowExcel.endRow ? `E${rowExcel.startRow}` : `E${rowExcel.startRow}:E${rowExcel.endRow}`)
-          : '-';
+        const excelCoord = formatItemExcelCoord(rowExcel);
         const parsedSubs = computed.parsedSubs || [];
         const hasFilledSubRow = parsedSubs.some((sr) => sr.isFilled);
         const isFilled = hasFilledSubRow && computed.ratioPercent !== null && Number.isFinite(computed.ratioPercent);
@@ -396,25 +408,71 @@ export default function AdminPRPDashboard() {
       }),
     }));
 
-  useGSAP(
-    () => {
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        return undefined;
-      }
+  useEffect(() => {
+    if (!pageRef.current) return undefined;
+    return runArchitecturalMotion(pageRef.current, {
+      maskRevealSelector: '.prp-title-line',
+      heroSelector: '.prp-meta-strip, .prp-mast-sub',
+      lineSelector: '.prp-keyline',
+      revealGroups: [{ selector: '.exec-anim-block', stagger: 0.055 }],
+      odometerSelector: '.prp-exec-odometer',
+    });
+  }, [selectedPeriodId]);
 
-      const tl = gsap.timeline({ defaults: { ease: 'expo.out' } });
-      tl.fromTo('.prp-meta-strip', { opacity: 0, y: -8 }, { opacity: 1, y: 0, duration: 0.45 })
-        .fromTo('.prp-title-line', { yPercent: 110 }, { yPercent: 0, duration: 0.7, stagger: 0.06 }, '-=0.25')
-        .fromTo('.prp-mast-sub', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.5, stagger: 0.04 }, '-=0.45')
-        .fromTo(
-          '.prp-keyline',
-          { scaleX: 0 },
-          { scaleX: 1, transformOrigin: 'left center', duration: 0.75, ease: 'expo.inOut' },
-          '-=0.45',
-        );
-    },
-    { scope: pageRef },
-  );
+  useEffect(() => {
+    const root = pageRef.current;
+    if (!root) return undefined;
+    const bars = gsap.utils.toArray('.prp-persp-bar-fill', root);
+    if (!bars.length) return undefined;
+
+    if (prefersReducedMotion()) {
+      gsap.set(bars, { scaleX: 1, clearProps: 'transform' });
+      return undefined;
+    }
+
+    const scroller = resolveScrollContainer(root);
+    const viewportBottom =
+      scroller && scroller !== window && scroller instanceof Element
+        ? scroller.getBoundingClientRect().bottom
+        : window.innerHeight || document.documentElement.clientHeight || 800;
+
+    const animateBars = () =>
+      gsap.fromTo(
+        bars,
+        { scaleX: 0, transformOrigin: 'left center' },
+        {
+          scaleX: 1,
+          duration: 0.65,
+          stagger: 0.045,
+          ease: 'expo.out',
+          clearProps: 'transform',
+          overwrite: 'auto',
+        },
+      );
+
+    const firstRect = bars[0].getBoundingClientRect();
+    if (firstRect.top <= viewportBottom * 0.96) {
+      const tween = animateBars();
+      return () => {
+        tween.kill();
+      };
+    }
+
+    gsap.set(bars, { scaleX: 0, transformOrigin: 'left center' });
+    const trigger = ScrollTrigger.create({
+      trigger: bars[0],
+      scroller,
+      start: 'top 93%',
+      once: true,
+      onEnter: () => {
+        animateBars();
+      },
+    });
+
+    return () => {
+      trigger.kill();
+    };
+  }, [selectedPeriodId, perspectiveFilter]);
 
   const isSelectedPeriodActive = Boolean(
     selectedPeriodMeta.isOpenForInput ?? selectedPeriodMeta.inputOpen ?? selectedPeriodMeta.status === 'Active',
@@ -463,13 +521,11 @@ export default function AdminPRPDashboard() {
           color: #072534;
         }
         .prp-title-mask {
-          overflow: hidden;
           display: block;
           padding-bottom: 0.05em;
         }
         .prp-title-line {
           display: block;
-          will-change: transform;
         }
         .prp-mast-lede {
           margin: 0.75rem 0 0;
@@ -753,16 +809,34 @@ export default function AdminPRPDashboard() {
             className="ent-btn"
             style={{ minHeight: '44px' }}
             onClick={async () => {
-              await downloadKpiExcelViaBackend({
-                period: selectedPeriodId,
-                title: `Laporan Eksekutif KPI ITPLN Periode ${selectedPeriodId}`,
-                unitLabel: 'Rekapitulasi Konsolidasi Admin',
-                sections: execDashboard.sections,
-                values: execDashboard.board?.values || {},
-                notes: execDashboard.board?.notes || {},
-                evidence: Object.values(execDashboard.board?.evidenceByItem || {}).flat(),
-              });
-              setExportMsg('Rekapitulasi Excel Eksekutif berhasil diunduh.');
+              try {
+                const res = await downloadKpiExcelViaBackend({
+                  period: selectedPeriodId,
+                  title: `Laporan Eksekutif KPI ITPLN Periode ${selectedPeriodId}`,
+                  unitLabel: 'Rekapitulasi Konsolidasi Admin',
+                  scopeLabel: 'Rekapitulasi Konsolidasi Admin',
+                  sections: execDashboard.sections,
+                  values: execDashboard.board?.values || {},
+                  notes: execDashboard.board?.notes || {},
+                  evidence: Object.values(execDashboard.board?.evidenceByItem || {}).flat(),
+                });
+                if (res?.ok) {
+                  setExportStatus({
+                    ok: true,
+                    message: 'Rekapitulasi Excel Eksekutif berhasil diunduh.',
+                  });
+                } else {
+                  setExportStatus({
+                    ok: false,
+                    message: res?.error || 'Gagal mengunduh berkas laporan Excel.',
+                  });
+                }
+              } catch (err) {
+                setExportStatus({
+                  ok: false,
+                  message: err?.message || 'Gagal mengunduh berkas laporan Excel.',
+                });
+              }
             }}
           >
             <FileSpreadsheet size={15} />
@@ -773,16 +847,40 @@ export default function AdminPRPDashboard() {
             className="ent-btn"
             style={{ minHeight: '44px' }}
             onClick={async () => {
-              await downloadKpiPdfViaBackend({
-                period: selectedPeriodId,
-                title: `Laporan Eksekutif KPI ITPLN - Periode ${selectedPeriodId}`,
-                unitLabel: 'Rekapitulasi Konsolidasi Admin',
-                sections: execDashboard.sections,
-                values: execDashboard.board?.values || {},
-                notes: execDashboard.board?.notes || {},
-                evidence: Object.values(execDashboard.board?.evidenceByItem || {}).flat(),
-              });
-              setExportMsg('Lembar Laporan PDF Eksekutif berhasil diunduh dari backend.');
+              try {
+                const res = await downloadKpiPdfViaBackend({
+                  period: selectedPeriodId,
+                  title: `Laporan Eksekutif KPI ITPLN - Periode ${selectedPeriodId}`,
+                  unitLabel: 'Rekapitulasi Konsolidasi Admin',
+                  scopeLabel: 'Rekapitulasi Konsolidasi Admin',
+                  sections: execDashboard.sections,
+                  values: execDashboard.board?.values || {},
+                  notes: execDashboard.board?.notes || {},
+                  evidence: Object.values(execDashboard.board?.evidenceByItem || {}).flat(),
+                });
+                if (res?.ok) {
+                  setExportStatus({
+                    ok: true,
+                    message: 'Lembar Laporan PDF Eksekutif berhasil diunduh dari server.',
+                  });
+                } else {
+                  setExportStatus({
+                    ok: false,
+                    message: `${res?.error || 'Gagal mengunduh berkas laporan PDF.'} Membuka dialog cetak peramban sebagai cadangan.`,
+                  });
+                  if (typeof window !== 'undefined' && typeof window.print === 'function') {
+                    window.print();
+                  }
+                }
+              } catch (err) {
+                setExportStatus({
+                  ok: false,
+                  message: `${err?.message || 'Gagal mengunduh berkas laporan PDF.'} Membuka dialog cetak peramban sebagai cadangan.`,
+                });
+                if (typeof window !== 'undefined' && typeof window.print === 'function') {
+                  window.print();
+                }
+              }
             }}
           >
             <Printer size={15} />
@@ -799,9 +897,21 @@ export default function AdminPRPDashboard() {
         </div>
       </div>
 
-      {exportMsg && (
-        <div role="status" style={{ marginBottom: '1rem', padding: '0.7rem 1rem', borderRadius: '6px', background: '#F0FDF4', border: '1px solid #86EFAC', color: '#14532D', fontSize: '0.78rem', fontWeight: 700 }}>
-          {exportMsg}
+      {exportStatus && (
+        <div
+          role={exportStatus.ok ? 'status' : 'alert'}
+          style={{
+            marginBottom: '1rem',
+            padding: '0.7rem 1rem',
+            borderRadius: '6px',
+            background: exportStatus.ok ? '#F0FDF4' : '#FEF2F2',
+            border: `1px solid ${exportStatus.ok ? '#166534' : '#B91C1C'}`,
+            color: exportStatus.ok ? '#14532D' : '#7F1D1D',
+            fontSize: '0.78rem',
+            fontWeight: 700,
+          }}
+        >
+          {exportStatus.message}
         </div>
       )}
 
@@ -809,7 +919,7 @@ export default function AdminPRPDashboard() {
 
       {/* Dedicated Executive KPI Dashboard Panel */}
       <div className="prp-exec-panel" aria-label="Modul Dashboard Eksekutif KPI">
-        <div className="prp-exec-toolbar">
+        <div className="prp-exec-toolbar exec-anim-block">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
             <BarChart3 size={18} color="#094E68" aria-hidden="true" />
             <div>
@@ -856,6 +966,7 @@ export default function AdminPRPDashboard() {
               <Filter size={14} color="#094E68" aria-hidden="true" />
               <span>Perspektif:</span>
               <select
+                name="exec_perspective_filter"
                 aria-label="Filter Perspektif KPI Eksekutif"
                 className="ent-select"
                 style={{ minHeight: '44px', minWidth: '175px', fontWeight: 700 }}
@@ -884,13 +995,18 @@ export default function AdminPRPDashboard() {
         </div>
 
         {/* 4 Aggregate Executive Metrics */}
-        <div className="prp-exec-kpi-grid">
+        <div className="prp-exec-kpi-grid exec-anim-block">
           <div className="prp-exec-kpi-card">
             <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.07em' }}>
               01 · SKOR INSTITUSI
             </span>
             <div>
-              <strong style={{ fontFamily: 'Outfit, sans-serif', fontSize: '2.35rem', fontWeight: 800, color: '#072534', letterSpacing: '-0.04em', fontVariantNumeric: 'tabular-nums' }}>
+              <strong
+                className="prp-exec-odometer"
+                data-target={Number(execDashboard.institutionScore || 0)}
+                data-decimals="2"
+                style={{ fontFamily: 'Outfit, sans-serif', fontSize: '2.35rem', fontWeight: 800, color: '#072534', letterSpacing: '-0.04em', fontVariantNumeric: 'tabular-nums' }}
+              >
                 {formatIndonesianNumber(execDashboard.institutionScore, 2)}
               </strong>
               <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#475569', marginLeft: '0.35rem' }}>
@@ -911,6 +1027,10 @@ export default function AdminPRPDashboard() {
             </span>
             <div>
               <strong
+                className={execDashboard.avgRatioPercent !== null ? 'prp-exec-odometer' : undefined}
+                data-target={execDashboard.avgRatioPercent !== null ? Number(execDashboard.avgRatioPercent) : undefined}
+                data-decimals="2"
+                data-suffix="%"
                 style={{
                   fontFamily: 'Outfit, sans-serif',
                   fontSize: '2.35rem',
@@ -978,34 +1098,61 @@ export default function AdminPRPDashboard() {
 
         {/* Perspective Breakdown */}
         <div className="prp-exec-persp-grid">
-          {execDashboard.perspectiveSummaries.map((sec) => (
-            <div key={sec.id} className="prp-exec-persp-cell">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.5rem' }}>
-                <strong style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', color: '#094E68', fontWeight: 800 }}>
-                  PERSPEKTIF {sec.code}
-                </strong>
-                <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', color: '#475569', fontWeight: 700 }}>
-                  Bobot {formatIndonesianNumber(sec.totalWeight, 1)}
-                </span>
+          {execDashboard.perspectiveSummaries.map((sec) => {
+            const barPct = sec.avgRatio !== null ? Math.min(100, Math.max(0, sec.avgRatio)) : 0;
+            const barColor = sec.avgMeta ? sec.avgMeta.color : '#0E7480';
+            return (
+              <div key={sec.id} className="prp-exec-persp-cell exec-anim-block">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.5rem' }}>
+                  <strong style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', color: '#094E68', fontWeight: 800 }}>
+                    PERSPEKTIF {sec.code}
+                  </strong>
+                  <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', color: '#475569', fontWeight: 700 }}>
+                    Bobot {formatIndonesianNumber(sec.totalWeight, 1)}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#072534', marginTop: '0.2rem' }}>
+                  {sec.title}
+                </div>
+                <div
+                  aria-hidden="true"
+                  style={{
+                    marginTop: '0.55rem',
+                    width: '100%',
+                    height: '4px',
+                    borderRadius: '2px',
+                    background: '#D8E4EA',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    className="prp-persp-bar-fill"
+                    style={{
+                      width: `${barPct}%`,
+                      height: '100%',
+                      borderRadius: '2px',
+                      background: barColor,
+                      transformOrigin: 'left center',
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.45rem', fontSize: '0.75rem' }}>
+                  <span>
+                    Skor: <strong style={{ color: '#072534' }}>{formatIndonesianNumber(sec.totalScore, 2)}</strong>
+                  </span>
+                  <strong style={{ color: sec.avgMeta ? sec.avgMeta.color : '#475569', fontWeight: 800 }}>
+                    {sec.avgRatio !== null ? `Capaian ${formatIndonesianNumber(sec.avgRatio, 1)}%` : 'Belum terisi'}
+                  </strong>
+                </div>
               </div>
-              <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#072534', marginTop: '0.2rem' }}>
-                {sec.title}
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.45rem', fontSize: '0.75rem' }}>
-                <span>
-                  Skor: <strong style={{ color: '#072534' }}>{formatIndonesianNumber(sec.totalScore, 2)}</strong>
-                </span>
-                <strong style={{ color: sec.avgMeta ? sec.avgMeta.color : '#475569', fontWeight: 800 }}>
-                  {sec.avgRatio !== null ? `Capaian ${formatIndonesianNumber(sec.avgRatio, 1)}%` : 'Belum terisi'}
-                </strong>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {!execDashboard.hasSnapshot && (
           <div
             role="status"
+            className="exec-anim-block"
             style={{
               padding: '0.9rem 1.3rem',
               background: '#FFFBEB',
@@ -1040,7 +1187,9 @@ export default function AdminPRPDashboard() {
                   <tr key={row.id}>
                     <td style={{ fontFamily: 'var(--ent-mono)', fontWeight: 800, color: '#094E68', whiteSpace: 'nowrap' }}>
                       <div>{row.code}</div>
-                      <span style={{ fontSize: '0.64rem', color: '#475569', fontWeight: 700 }}>[{row.excelCoord}]</span>
+                      <span style={{ fontSize: '0.64rem', color: '#475569', fontWeight: 700 }}>
+                        {row.excelCoord === '-' ? '-' : `[${row.excelCoord}]`}
+                      </span>
                     </td>
                     <td style={{ minWidth: '240px', fontWeight: 600, lineHeight: 1.45 }}>
                       {row.indikator}
@@ -1101,7 +1250,7 @@ export default function AdminPRPDashboard() {
       </div>
 
       {/* Operational Control Ledger */}
-      <div className="prp-ledger-grid">
+      <div className="prp-ledger-grid exec-anim-block">
         {controlLedger.map((item) => (
           <Link className="prp-ledger-cell" key={item.idx} to={item.to}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1134,7 +1283,7 @@ export default function AdminPRPDashboard() {
 
       {/* Lower 2-Column Ledger: Audit Stream & Module Index */}
       <div className="prp-lower-grid">
-        <div className="prp-scroll-block">
+        <div className="prp-scroll-block exec-anim-block">
           <div className="prp-block-head">
             <div>
               <span
@@ -1204,7 +1353,7 @@ export default function AdminPRPDashboard() {
           </div>
         </div>
 
-        <div className="prp-scroll-block">
+        <div className="prp-scroll-block exec-anim-block">
           <div className="prp-block-head">
             <div>
               <span

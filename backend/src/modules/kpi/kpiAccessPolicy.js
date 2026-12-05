@@ -225,18 +225,21 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           if (seenEvIds.has(evId)) continue;
           seenEvIds.add(evId);
           const prevEv = prevEvById.get(evId);
-          const isUnchangedVerified = prevEv?.status === 'VERIFIED'
+          const isUnchangedEvidence = Boolean(prevEv)
             && prevEv.indicatorId === ev.indicatorId
             && String(prevEv.url || '') === String(ev.url || '')
             && String(prevEv.dataUrl || '') === String(ev.dataUrl || '')
             && String(prevEv.fileName || '') === String(ev.fileName || '');
+          const preservedStatus = isUnchangedEvidence && (prevEv.status === 'VERIFIED' || prevEv.status === 'REJECTED')
+            ? prevEv.status
+            : 'PENDING';
           cleanEvList.push({
             ...ev,
             id: evId,
             owner: callerEmail,
             ownerUnit: callerUser.unit || callerUser.name,
             picCodes: callerUser.picCodes || [],
-            status: isUnchangedVerified ? 'VERIFIED' : 'PENDING',
+            status: preservedStatus,
           });
         }
         if (cleanEvList.length > 0) {
@@ -487,7 +490,8 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
 
     for (const [fId, ovrVal] of Object.entries(workflow.adminOverrides || {})) {
       const formObj = formsById.get(String(fId));
-      if (formObj?.renbangValidatedFinal && !formObj?.renbangExplicitlyLocked) {
+      const valStatus = validationByFormId[fId];
+      if ((formObj?.renbangValidatedFinal || valStatus?.isValidated100) && !formObj?.renbangExplicitlyLocked) {
         filteredOverrides[fId] = ovrVal;
       }
     }
@@ -557,6 +561,7 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
       for (const [entryKey, subRec] of Object.entries(workflow.submissions || {})) {
         const { formId } = splitFormAndEmailKey(entryKey);
         if (formId !== form.id || !subRec?.values) continue;
+        if (!['APPROVED', 'LOCKED'].includes(subRec.status)) continue;
         for (const [k, v] of Object.entries(subRec.values)) {
           if (allowedSharedKeys.has(k) && String(v ?? '').trim() !== '') {
             sharedValues[k] = v;

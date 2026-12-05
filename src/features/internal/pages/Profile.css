@@ -172,7 +172,8 @@
   padding-top: 1.2rem;
 }
 
-.profile-form label {
+.profile-form label,
+.profile-field-caption {
   display: flex;
   flex-direction: column;
   gap: 0.38rem;
@@ -181,9 +182,13 @@
   font-weight: 700;
 }
 
+.profile-field-caption {
+  margin-bottom: 0.35rem;
+}
+
 .profile-form input {
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0.58rem 0.8rem;
   border: 1px solid #64748B;
   border-radius: 6px;
@@ -193,6 +198,36 @@
   font-size: 0.81rem;
   font-weight: 500;
   transition: border-color 0.18s ease;
+}
+
+.profile-password-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.profile-password-field input {
+  padding-right: 3rem;
+}
+
+.profile-pw-toggle {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: #475569;
+  cursor: pointer;
+}
+
+.profile-pw-toggle:hover {
+  color: #072534;
 }
 
 .profile-form input:focus,

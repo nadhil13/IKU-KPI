@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
@@ -83,7 +83,7 @@ const QUICK_TEMPLATES = [
     label: 'Notifikasi Khusus 1 Akun (Targeted)',
     priority: 'URGENT',
     targetType: 'USER',
-    targetValue: 'bakt@itpln.ac.id',
+    targetValue: '',
     title: 'Tindak Lanjut Revisi & Bukti Capaian Khusus Unit Anda',
     message:
       'Mohon segera memeriksa catatan revisi dari Admin dan memperbarui angka capaian serta lampiran bukti pada baris indikator milik unit Anda.',
@@ -99,10 +99,24 @@ const QUICK_TEMPLATES = [
     title: 'Kelengkapan Bukti Capaian (Eviden) Wajib Per Baris Indikator',
     message:
       'Setiap baris indikator wajib dilampiri dokumen resmi (unggah PDF/gambar atau tautan penyimpanan berkas HTTPS) sebelum disahkan oleh Admin.',
-    actionUrl: '/internal/kpi',
+    actionUrl: '/internal',
     actionLabel: 'Periksa Bukti Capaian',
   },
 ];
+
+function resolveBroadcastActionUrl(rawUrl, user) {
+  const url = rawUrl || '/internal';
+  if (user?.role === 'superadmin_prp' && (url === '/internal' || url === '/internal/kpi' || url === '/internal/dashboard')) {
+    return '/internal/admin/governance?tab=submissions';
+  }
+  if (user?.role === 'spi' && url === '/internal/kpi') {
+    return '/internal/spi-kpi';
+  }
+  if (user?.role === 'spi' && url === '/internal/dashboard') {
+    return '/internal/spi-rekap';
+  }
+  return url;
+}
 
 function getActiveKpiUnitAccountCount() {
   return readMergedUsers().filter(
@@ -312,7 +326,7 @@ export function ActiveBroadcastBanner({ onOpenManager }) {
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', alignSelf: 'center' }}>
               {b.actionUrl && (
                 <Link
-                  to={isSuperadmin && b.actionUrl === '/internal' ? '/internal/kpi' : b.actionUrl}
+                  to={resolveBroadcastActionUrl(b.actionUrl, currentUser)}
                   style={{
                     minHeight: '44px',
                     padding: '0.4rem 0.78rem',
@@ -400,13 +414,23 @@ export function BroadcastComposerModal({ open, onClose }) {
   const [feedback, setFeedback] = useState('');
   const [sending, setSending] = useState(false);
   const [confirmStopId, setConfirmStopId] = useState(null);
+  const titleInputRef = useRef(null);
 
   const allAccounts = readMergedUsers().filter((u) => u.status !== 'Nonaktif');
   const picCatalog = readMasterPicCatalog();
   const emailOutbox = readEmailOutbox();
 
+  const defaultTargetUserEmail =
+    allAccounts.find((a) => a.role === 'kpi_only' || a.role === 'dual')?.email
+    || allAccounts.find((a) => a.role !== 'superadmin_prp')?.email
+    || allAccounts[0]?.email
+    || '';
+
   useEffect(() => {
     if (!open) return undefined;
+    const raf = requestAnimationFrame(() => {
+      titleInputRef.current?.focus();
+    });
     const unsub = subscribeBroadcasts(() => {
       setBroadcastVersion((v) => v + 1);
     });
@@ -417,6 +441,7 @@ export function BroadcastComposerModal({ open, onClose }) {
     };
     window.addEventListener('keydown', onKey);
     return () => {
+      cancelAnimationFrame(raf);
       unsub();
       window.removeEventListener('prp-notifications-updated', onNotif);
       window.removeEventListener('keydown', onKey);
@@ -432,7 +457,14 @@ export function BroadcastComposerModal({ open, onClose }) {
     setMessage(tpl.message);
     setPriority(tpl.priority);
     setTargetType(tpl.targetType);
-    setTargetValue(tpl.targetValue);
+    if (tpl.targetType === 'USER') {
+      const validUser = allAccounts.some((a) => a.email === tpl.targetValue)
+        ? tpl.targetValue
+        : defaultTargetUserEmail;
+      setTargetValue(validUser);
+    } else {
+      setTargetValue(tpl.targetValue);
+    }
     setActionUrl(tpl.actionUrl);
     setActionLabel(tpl.actionLabel);
     setFeedback(`Template "${tpl.label}" diterapkan. Anda dapat menyesuaikan isi pesan sebelum mengirim.`);
@@ -443,7 +475,7 @@ export function BroadcastComposerModal({ open, onClose }) {
     if (nextType === 'ALL') setTargetValue('');
     else if (nextType === 'ROLE') setTargetValue('kpi_only');
     else if (nextType === 'PIC') setTargetValue(picCatalog[0]?.code || MASTER_KPI_PICS[0]?.code || 'BAKT');
-    else if (nextType === 'USER') setTargetValue(allAccounts.find((a) => a.role === 'kpi_only')?.email || 'bakt@itpln.ac.id');
+    else if (nextType === 'USER') setTargetValue(defaultTargetUserEmail);
   };
 
   const handleSubmit = async (event) => {
@@ -519,8 +551,8 @@ export function BroadcastComposerModal({ open, onClose }) {
           maxHeight: 'calc(100dvh - 1.5rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))',
           overflowY: 'auto',
           background: '#FFFFFF',
-          borderRadius: '10px',
-          border: '1px solid #D8E4EA',
+          borderRadius: '8px',
+          border: '1px solid #094E68',
           boxShadow: '0 24px 48px rgba(7, 37, 52, 0.22)',
           display: 'flex',
           flexDirection: 'column',
@@ -641,9 +673,11 @@ export function BroadcastComposerModal({ open, onClose }) {
                 gap: '0.85rem',
               }}
             >
-              <label style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
+              <label htmlFor="bc-target-type" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
                 <span>Tujuan Penerima Siaran</span>
                 <select
+                  id="bc-target-type"
+                  name="targetType"
                   value={targetType}
                   onChange={(e) => handleTargetTypeChange(e.target.value)}
                   style={{
@@ -665,9 +699,11 @@ export function BroadcastComposerModal({ open, onClose }) {
               </label>
 
               {targetType === 'ROLE' && (
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
+                <label htmlFor="bc-target-role" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
                   <span>Pilih Kelompok Peran</span>
                   <select
+                    id="bc-target-role"
+                    name="targetRole"
                     value={targetValue}
                     onChange={(e) => setTargetValue(e.target.value)}
                     style={{
@@ -690,9 +726,11 @@ export function BroadcastComposerModal({ open, onClose }) {
               )}
 
               {targetType === 'PIC' && (
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
+                <label htmlFor="bc-target-pic" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
                   <span>Pilih Kode PIC Tujuan</span>
                   <select
+                    id="bc-target-pic"
+                    name="targetPic"
                     value={targetValue}
                     onChange={(e) => setTargetValue(e.target.value)}
                     style={{
@@ -716,9 +754,11 @@ export function BroadcastComposerModal({ open, onClose }) {
               )}
 
               {targetType === 'USER' && (
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
+                <label htmlFor="bc-target-user" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
                   <span>Pilih Akun Khusus Tujuan (Hanya 1 Akun)</span>
                   <select
+                    id="bc-target-user"
+                    name="targetUser"
                     value={targetValue}
                     onChange={(e) => setTargetValue(e.target.value)}
                     style={{
@@ -741,9 +781,11 @@ export function BroadcastComposerModal({ open, onClose }) {
                 </label>
               )}
 
-              <label style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
+              <label htmlFor="bc-priority" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
                 <span>Tingkat Prioritas</span>
                 <select
+                  id="bc-priority"
+                  name="priority"
                   value={priority}
                   onChange={(e) => setPriority(e.target.value)}
                   style={{
@@ -764,9 +806,12 @@ export function BroadcastComposerModal({ open, onClose }) {
               </label>
             </div>
 
-            <label style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
+            <label htmlFor="bc-title-input" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
               <span>Judul Siaran / Instruksi</span>
               <input
+                id="bc-title-input"
+                name="title"
+                ref={titleInputRef}
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
@@ -782,9 +827,11 @@ export function BroadcastComposerModal({ open, onClose }) {
               />
             </label>
 
-            <label style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
+            <label htmlFor="bc-message-input" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
               <span>Isi Pesan Instruksi</span>
               <textarea
+                id="bc-message-input"
+                name="message"
                 rows={3}
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
@@ -801,8 +848,10 @@ export function BroadcastComposerModal({ open, onClose }) {
               />
             </label>
 
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534', cursor: 'pointer' }}>
+            <label htmlFor="bc-send-email" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', minHeight: '44px', fontSize: '0.76rem', fontWeight: 700, color: '#072534', cursor: 'pointer' }}>
               <input
+                id="bc-send-email"
+                name="sendEmail"
                 type="checkbox"
                 checked={sendEmail}
                 onChange={(e) => setSendEmail(e.target.checked)}
@@ -968,7 +1017,7 @@ export function BroadcastComposerModal({ open, onClose }) {
                             minHeight: '44px',
                             padding: '0.35rem 0.7rem',
                             borderRadius: '6px',
-                            border: '1px solid #FCA5A5',
+                            border: '1px solid #B91C1C',
                             background: '#FEF2F2',
                             color: '#991B1B',
                             fontSize: '0.72rem',
@@ -1037,11 +1086,13 @@ export function BroadcastComposerModal({ open, onClose }) {
                           style={{
                             fontSize: '0.64rem',
                             fontWeight: 800,
-                            color: '#166534',
+                            color: (mail.status === 'TERKIRIM_GATEWAY' || mail.status === 'SENT_VIA_GATEWAY') ? '#166534' : '#094E68',
                             fontFamily: 'var(--ent-mono)',
                           }}
                         >
-                          {mail.status === 'SENT_VIA_GATEWAY' ? 'TERKIRIM VIA GATEWAY' : 'TERCATAT DI OUTBOX AUDIT'}
+                          {(mail.status === 'TERKIRIM_GATEWAY' || mail.status === 'SENT_VIA_GATEWAY')
+                            ? 'TERKIRIM VIA GATEWAY'
+                            : 'TERCATAT DI OUTBOX AUDIT'}
                         </strong>
                         <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#094E68' }}>
                           Ke: {(mail.toEmails || []).join(', ')}

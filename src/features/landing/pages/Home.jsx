@@ -1,329 +1,72 @@
-import { useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, BookOpen, Compass, LogIn } from 'lucide-react';
-import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
+import { motion, useReducedMotion, useScroll, useSpring, useTransform } from 'framer-motion';
+import { Compass, LogIn } from 'lucide-react';
+import { readMergedUsers } from '../../auth/authAccounts';
+import { fetchPublicPortalMeta } from '../../../lib/realtimeSync';
+import { smoothScrollTo } from '../../../lib/smoothScroll';
+import {
+  ARCH_EASE,
+  ARCH_SPRING,
+} from '../../../shared/components/motionTokens';
+import {
+  ScrollCurtainCard,
+  ScrollMaskLine,
+  ScrollOdometer,
+  ScrollReveal,
+  ScrollRule,
+} from '../../../shared/components/ScrollChoreography';
 import EnterpriseArchitecture from '../components/EnterpriseArchitecture';
 
-gsap.registerPlugin(ScrollTrigger);
-
-const CORPORATE_PILLARS = [
-  { idx: '01', target: 4, suffix: '', pad: true, label: 'Perspektif KPI Unit', sub: 'Keberlanjutan · Mahasiswa · Bisnis Internal · Kepatuhan' },
-  { idx: '02', target: 100, suffix: '%', pad: false, label: 'Standar Target Capaian', sub: 'Capaian di bawah 100% ditandai otomatis untuk evaluasi' },
-  { idx: '03', target: 3, suffix: '', pad: true, label: 'Entitas Otoritas Sistem', sub: 'Admin Terpusat · Unit Kerja (Termasuk PRP) · Unit SPI' },
-  { idx: '04', target: 18, suffix: '', pad: true, label: 'Akun KPI Terdaftar', sub: 'Isolasi sesi multi-tab mandiri & rantai audit SHA-256' },
-];
-
-const EDITORIAL_INDEX = [
-  {
-    code: '01',
-    tag: 'METODOLOGI PDCA',
-    title: 'Kerangka Strategis Manajemen KPI',
-    desc: 'Siklus terpadu Plan-Do-Check-Act yang menyelaraskan target 4 perspektif KPI hingga unit pelaksana.',
-    to: '/framework',
-  },
-  {
-    code: '02',
-    tag: 'PROSEDUR PELAPORAN',
-    title: 'Panduan Input, Pengesahan & Batal Sahkan',
-    desc: 'Tata cara pengisian koordinat Excel, verifikasi tautan eviden, pengesahan Admin, serta audit SPI.',
-    to: '/guide',
-  },
-  {
-    code: '03',
-    tag: 'INSTRUMEN EVALUASI',
-    title: 'Spesifikasi Laporan PDF, Excel & Eviden',
-    desc: 'Standar koordinat tabel dinamis A s.d. L, cetak PDF A4 Landscape, serta verifikasi bukti dukung.',
-    to: '/documents',
-  },
-  {
-    code: '04',
-    tag: 'TERMINOLOGI & BANTUAN',
-    title: 'Glosarium & Pusat Bantuan KPI',
-    desc: 'Daftar istilah resmi tata kelola KPI serta layanan koordinasi teknis unit kerja ITPLN.',
-    to: '/faq',
-  },
-];
-
 export default function Home() {
-  const mainRef = useRef(null);
-  const magBtnRef = useRef(null);
+  const heroRef = useRef(null);
+  const reduced = useReducedMotion();
+  const [accountCount, setAccountCount] = useState(() => readMergedUsers().length);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      return undefined;
+  useEffect(() => {
+    let active = true;
+    fetchPublicPortalMeta().then((meta) => {
+      if (active && meta?.ok && typeof meta.accountCount === 'number' && meta.accountCount > 0) {
+        setAccountCount(meta.accountCount);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Koreografi kontinu Hero saat digulir turun dan kembali terbuka mulus saat digulir naik ke puncak.
+  const { scrollYProgress: heroScrollProgress } = useScroll({
+    target: heroRef,
+    offset: ['start start', 'end start'],
+  });
+  const heroSmooth = useSpring(heroScrollProgress, ARCH_SPRING);
+  const heroBgY = useTransform(heroSmooth, [0, 1], ['0%', '16%']);
+  const heroBgScale = useTransform(heroSmooth, [0, 1], [1.05, 1.12]);
+  const heroContentY = useTransform(heroSmooth, [0, 1], [0, -34]);
+  const heroContentOpacity = useTransform(heroSmooth, [0, 0.85, 1], [1, 0.35, 0.15]);
+
+  const corporatePillars = useMemo(
+    () => [
+      { idx: '01', target: 4, suffix: '', pad: true, label: 'Perspektif KPI Unit', sub: 'Keberlanjutan · Mahasiswa · Bisnis Internal · Kepatuhan' },
+      { idx: '02', target: 100, suffix: '%', pad: false, label: 'Standar Target Capaian', sub: 'Capaian di bawah 100% ditandai otomatis untuk evaluasi' },
+      { idx: '03', target: 3, suffix: '', pad: true, label: 'Entitas Otoritas Sistem', sub: 'Admin Terpusat · Unit Kerja (Termasuk PRP) · Unit SPI' },
+      { idx: '04', target: accountCount, suffix: '', pad: true, label: 'Akun KPI Terdaftar', sub: 'Isolasi sesi multi-tab mandiri & rantai audit SHA-256' },
+    ],
+    [accountCount],
+  );
+
+  const handleScrollToArsitektur = (event) => {
+    event.preventDefault();
+    const target = document.getElementById('arsitektur');
+    if (target) {
+      const topOffset = Math.max(0, target.getBoundingClientRect().top + window.scrollY - 82);
+      smoothScrollTo(topOffset, { duration: 0.95 });
     }
-
-    // Hero line reveal and hairline draw
-    const tl = gsap.timeline({ defaults: { ease: 'expo.out' } });
-    tl.fromTo(
-      '.hero-watermark',
-      { opacity: 0, y: 18 },
-      { opacity: 1, y: 0, duration: 0.9, delay: 0.12 }
-    )
-      .fromTo(
-        '.hero-mask-line',
-        { yPercent: 115 },
-        { yPercent: 0, duration: 1.15, stagger: 0.1 },
-        '-=0.65'
-      )
-      .fromTo(
-        '.hero-line',
-        { scaleX: 0 },
-        { scaleX: 1, duration: 1.2, ease: 'expo.inOut', transformOrigin: 'left center' },
-        '-=0.85'
-      )
-      .fromTo(
-        '.reveal-hero-sub',
-        { y: 24, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.9, stagger: 0.08 },
-        '-=0.85'
-      );
-
-    // Subtle magnetic pull on primary hero CTA
-    const magEl = magBtnRef.current;
-    let cleanMagnetic = () => {};
-    if (magEl) {
-      const xTo = gsap.quickTo(magEl, 'x', { duration: 0.45, ease: 'power3.out' });
-      const yTo = gsap.quickTo(magEl, 'y', { duration: 0.45, ease: 'power3.out' });
-      const onMove = (e) => {
-        const rect = magEl.getBoundingClientRect();
-        const dx = e.clientX - (rect.left + rect.width / 2);
-        const dy = e.clientY - (rect.top + rect.height / 2);
-        xTo(dx * 0.18);
-        yTo(dy * 0.22);
-      };
-      const onLeave = () => {
-        xTo(0);
-        yTo(0);
-      };
-      magEl.addEventListener('mousemove', onMove);
-      magEl.addEventListener('mouseleave', onLeave);
-      cleanMagnetic = () => {
-        magEl.removeEventListener('mousemove', onMove);
-        magEl.removeEventListener('mouseleave', onLeave);
-      };
-    }
-
-    // Hero background scroll-scrubbed depth (user-driven, no endless loop)
-    gsap.fromTo(
-      '.hero-bg-inner',
-      { scale: 1.05, yPercent: 0 },
-      {
-        scale: 1.12,
-        yPercent: 6,
-        ease: 'none',
-        scrollTrigger: {
-          trigger: '.hero-section',
-          start: 'top top',
-          end: 'bottom top',
-          scrub: true,
-        },
-      }
-    );
-
-    // Hero scroll-scrubbed depth recession
-    gsap.to('.hero-content-wrap', {
-      yPercent: 28,
-      opacity: 0,
-      ease: 'none',
-      scrollTrigger: {
-        trigger: '.hero-section',
-        start: 'top top',
-        end: 'bottom top',
-        scrub: true,
-      },
-    });
-
-    // Ledger odometer roll-up and self-drawing keyline
-    gsap.fromTo(
-      '.ledger-top-rule',
-      { scaleX: 0 },
-      {
-        scaleX: 1,
-        transformOrigin: 'left center',
-        duration: 1.1,
-        ease: 'expo.inOut',
-        scrollTrigger: { trigger: '.corp-pillars-strip', start: 'top 90%', once: true },
-      }
-    );
-
-    gsap.utils.toArray('.pillar-odometer').forEach((el) => {
-      const target = Number(el.getAttribute('data-target') || 0);
-      const suffix = el.getAttribute('data-suffix') || '';
-      const pad = el.getAttribute('data-pad') === 'true';
-      const counter = { v: 0 };
-      gsap.to(counter, {
-        v: target,
-        duration: 1.4,
-        ease: 'expo.out',
-        scrollTrigger: {
-          trigger: '.corp-pillars-strip',
-          start: 'top 86%',
-          once: true,
-        },
-        onUpdate: () => {
-          const n = Math.round(counter.v);
-          el.textContent = `${pad ? String(n).padStart(2, '0') : n}${suffix}`;
-        },
-      });
-    });
-
-    gsap.fromTo(
-      '.corp-pillar-cell',
-      { y: 28, opacity: 0 },
-      {
-        y: 0,
-        opacity: 1,
-        duration: 0.85,
-        stagger: 0.08,
-        ease: 'expo.out',
-        clearProps: 'transform',
-        scrollTrigger: { trigger: '.corp-pillars-strip', start: 'top 86%', once: true },
-      }
-    );
-
-    // Clip-path curtain reveal with counter-parallax on the IKU and KPI photos
-    gsap.utils.toArray('.arch-photo-frame').forEach((frame) => {
-      gsap.fromTo(
-        frame,
-        { clipPath: 'inset(10% 8% 10% 8%)' },
-        {
-          clipPath: 'inset(0% 0% 0% 0%)',
-          ease: 'power2.out',
-          scrollTrigger: {
-            trigger: frame,
-            start: 'top 92%',
-            end: 'top 45%',
-            scrub: 1,
-          },
-        }
-      );
-    });
-
-    gsap.fromTo(
-      '.card-img-2',
-      { yPercent: -10, scale: 1.14 },
-      {
-        yPercent: 12,
-        scale: 1.04,
-        ease: 'none',
-        scrollTrigger: { trigger: '.kpi-section', start: 'top bottom', end: 'bottom top', scrub: 1 },
-      }
-    );
-
-    gsap.utils.toArray('.clean-float').forEach((el) => {
-      gsap.fromTo(
-        el,
-        { y: 54, opacity: 0 },
-        {
-          y: 0,
-          opacity: 1,
-          ease: 'power3.out',
-          scrollTrigger: {
-            trigger: el,
-            start: 'top 92%',
-            end: 'top 62%',
-            scrub: 1,
-          },
-        }
-      );
-    });
-
-    // Reference ledger dividers draw in and rows stagger
-    gsap.utils.toArray('.ed-row-line').forEach((line) => {
-      gsap.fromTo(
-        line,
-        { scaleX: 0 },
-        {
-          scaleX: 1,
-          transformOrigin: 'left center',
-          duration: 0.95,
-          ease: 'expo.inOut',
-          scrollTrigger: { trigger: line, start: 'top 92%', once: true },
-        }
-      );
-    });
-
-    gsap.fromTo(
-      '.ed-ledger-row',
-      { y: 26, opacity: 0 },
-      {
-        y: 0,
-        opacity: 1,
-        duration: 0.75,
-        stagger: 0.08,
-        ease: 'expo.out',
-        clearProps: 'transform',
-        scrollTrigger: { trigger: '.gov-res-section', start: 'top 84%', once: true },
-      }
-    );
-
-    // Opposing marquee tracks scrubbed by scroll
-    gsap.to('.marquee-track-left', {
-      xPercent: -20,
-      ease: 'none',
-      scrollTrigger: {
-        trigger: '.marquee-section',
-        start: 'top bottom',
-        end: 'bottom top',
-        scrub: 1,
-      },
-    });
-
-    gsap.fromTo(
-      '.marquee-track-right',
-      { xPercent: -20 },
-      {
-        xPercent: 0,
-        ease: 'none',
-        scrollTrigger: {
-          trigger: '.marquee-section',
-          start: 'top bottom',
-          end: 'bottom top',
-          scrub: 1,
-        },
-      }
-    );
-
-    gsap.fromTo(
-      '.closing-portal-card',
-      { clipPath: 'inset(8% 4% 8% 4%)', y: 48 },
-      {
-        clipPath: 'inset(0% 0% 0% 0%)',
-        y: 0,
-        ease: 'power2.out',
-        scrollTrigger: {
-          trigger: '.marquee-section',
-          start: 'top 88%',
-          end: 'center center',
-          scrub: 1,
-        },
-      }
-    );
-
-    gsap.fromTo(
-      '.closing-portal-bg',
-      { scale: 1.18, yPercent: -8 },
-      {
-        scale: 1.04,
-        yPercent: 8,
-        ease: 'none',
-        scrollTrigger: {
-          trigger: '.marquee-section',
-          start: 'top bottom',
-          end: 'bottom top',
-          scrub: 1.1,
-        },
-      }
-    );
-
-    return () => cleanMagnetic();
-  }, { scope: mainRef });
+  };
 
   return (
-    <div ref={mainRef} style={{ background: '#ffffff', overflow: 'hidden', color: '#072534' }}>
+    <div style={{ background: '#ffffff', overflowX: 'clip', color: '#072534' }}>
       <style>{`
         .home-ledger-grid {
           max-width: 1400px;
@@ -345,44 +88,6 @@ export default function Home() {
         .corp-pillar-cell:hover {
           background: #F7FAFB;
         }
-        .ed-ledger-row {
-          display: grid;
-          grid-template-columns: 72px 180px 1.2fr 1fr 48px;
-          align-items: center;
-          gap: 1.5rem;
-          padding: 1.85rem 1.25rem;
-          text-decoration: none;
-          color: #072534;
-          background: #ffffff;
-          transition: background-color 0.28s cubic-bezier(0.16, 1, 0.3, 1),
-            color 0.28s cubic-bezier(0.16, 1, 0.3, 1),
-            padding-left 0.32s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .ed-ledger-row:hover {
-          background: #062C3D;
-          color: #ffffff;
-          padding-left: 1.85rem;
-        }
-        .ed-ledger-row .ed-code {
-          color: #0E7480;
-          transition: color 0.25s ease;
-        }
-        .ed-ledger-row:hover .ed-code {
-          color: #1B9AAA;
-        }
-        .ed-ledger-row .ed-muted {
-          color: #475569;
-          transition: color 0.25s ease;
-        }
-        .ed-ledger-row:hover .ed-muted {
-          color: #C5DEE8;
-        }
-        .ed-ledger-row .ed-arrow {
-          transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .ed-ledger-row:hover .ed-arrow {
-          transform: translate(5px, -5px);
-        }
         .arch-inline-cta {
           display: inline-flex;
           align-items: center;
@@ -399,12 +104,13 @@ export default function Home() {
           letter-spacing: 0.08em;
           text-transform: uppercase;
           text-decoration: none;
-          transition: background-color 0.22s ease, border-color 0.22s ease, color 0.22s ease;
+          transition: background-color 0.22s ease, border-color 0.22s ease, color 0.22s ease, transform 0.22s ease;
         }
         .arch-inline-cta:hover {
           background: #0E7480;
           border-color: #0E7480;
           color: #ffffff;
+          transform: translateY(-1px);
         }
         @media (max-width: 1024px) {
           .home-ledger-grid {
@@ -416,25 +122,6 @@ export default function Home() {
           .corp-pillar-cell:nth-child(1),
           .corp-pillar-cell:nth-child(2) {
             border-bottom: 1px solid #D8E4EA;
-          }
-          .ed-ledger-row {
-            grid-template-columns: 48px 1fr 32px;
-            row-gap: 0.35rem;
-            column-gap: 0.75rem;
-          }
-          .ed-ledger-row .ed-tag-cell {
-            grid-column: 2;
-          }
-          .ed-ledger-row .ed-title-cell {
-            grid-column: 2;
-          }
-          .ed-ledger-row .ed-desc-cell {
-            grid-column: 2;
-          }
-          .ed-ledger-row .ed-arrow-cell {
-            grid-column: 3;
-            grid-row: 1 / span 3;
-            align-self: center;
           }
         }
         @media (max-width: 600px) {
@@ -451,6 +138,7 @@ export default function Home() {
 
       <section
         id="beranda"
+        ref={heroRef}
         className="hero-section"
         style={{
           position: 'relative',
@@ -463,7 +151,7 @@ export default function Home() {
         }}
       >
         <div className="hero-bg" style={{ position: 'absolute', inset: '-10%', zIndex: 0 }}>
-          <div
+          <motion.div
             className="hero-bg-inner"
             style={{
               position: 'absolute',
@@ -471,7 +159,9 @@ export default function Home() {
               backgroundImage: 'url(/pln_view.jpg)',
               backgroundSize: 'cover',
               backgroundPosition: 'center',
-              transform: 'scale(1.05)',
+              y: reduced ? 0 : heroBgY,
+              scale: reduced ? 1.05 : heroBgScale,
+              willChange: 'transform',
             }}
           />
         </div>
@@ -486,13 +176,23 @@ export default function Home() {
           }}
         />
 
-        <div
+        <motion.div
           className="container hero-content-wrap home-hero-content"
-          style={{ position: 'relative', zIndex: 10, width: '100%' }}
+          style={{
+            position: 'relative',
+            zIndex: 10,
+            width: '100%',
+            y: reduced ? 0 : heroContentY,
+            opacity: reduced ? 1 : heroContentOpacity,
+            willChange: 'transform, opacity',
+          }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-            <div
+            <motion.div
               className="hero-watermark"
+              initial={reduced ? false : { opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={reduced ? { duration: 0 } : { duration: 0.56, ease: ARCH_EASE }}
               style={{
                 fontFamily: 'var(--ent-mono)',
                 fontSize: '0.72rem',
@@ -506,9 +206,9 @@ export default function Home() {
                 gap: '0.85rem',
               }}
             >
-              <div style={{ width: '32px', height: '2px', background: '#1B9AAA' }} />
+              <ScrollRule immediate delay={0.05} style={{ width: '32px', height: '2px', background: '#1B9AAA' }} />
               INSTITUT TEKNOLOGI PLN · PORTAL EVALUASI KPI
-            </div>
+            </motion.div>
 
             <h1
               className="home-hero-title"
@@ -516,22 +216,19 @@ export default function Home() {
                 color: '#ffffff',
                 fontWeight: 400,
                 margin: '0 0 0.5rem',
-                lineHeight: 1.02,
+                lineHeight: 1.04,
                 letterSpacing: '-0.045em',
               }}
             >
-              <span style={{ display: 'block', overflow: 'hidden', paddingBottom: '0.06em' }}>
-                <span className="hero-mask-line" style={{ display: 'block' }}>Portal Evaluasi</span>
-              </span>
-              <span style={{ display: 'block', overflow: 'hidden', paddingBottom: '0.08em' }}>
-                <span className="hero-mask-line" style={{ display: 'block' }}>
-                  <strong style={{ fontWeight: 800 }}>KPI Unit ITPLN.</strong>
-                </span>
-              </span>
+              <ScrollMaskLine immediate delay={0.08}>Portal Evaluasi</ScrollMaskLine>
+              <ScrollMaskLine immediate delay={0.18}>
+                <strong style={{ fontWeight: 800 }}>KPI Unit ITPLN.</strong>
+              </ScrollMaskLine>
             </h1>
 
-            <div
-              className="hero-line"
+            <ScrollRule
+              immediate
+              delay={0.26}
               style={{
                 height: '1px',
                 background: 'rgba(255, 255, 255, 0.42)',
@@ -541,8 +238,11 @@ export default function Home() {
               }}
             />
 
-            <p
-              className="reveal-hero-sub home-hero-desc"
+            <motion.p
+              className="home-hero-desc"
+              initial={reduced ? false : { opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={reduced ? { duration: 0 } : { duration: 0.64, delay: 0.28, ease: ARCH_EASE }}
               style={{
                 color: '#F1F7FA',
                 maxWidth: '620px',
@@ -552,11 +252,15 @@ export default function Home() {
               }}
             >
               Ruang pengisian, verifikasi bukti dukung, pengesahan terpusat Admin, serta rekapitulasi audit SPI atas Key Performance Indicator (KPI) seluruh unit kerja dan fakultas Institut Teknologi PLN.
-            </p>
+            </motion.p>
 
-            <div className="reveal-hero-sub" style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <motion.div
+              initial={reduced ? false : { opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={reduced ? { duration: 0 } : { duration: 0.64, delay: 0.36, ease: ARCH_EASE }}
+              style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', alignItems: 'center' }}
+            >
               <Link
-                ref={magBtnRef}
                 to="/login"
                 className="home-hero-cta"
                 style={{
@@ -580,8 +284,9 @@ export default function Home() {
                 <span>Masuk Ruang Kerja</span>
               </Link>
 
-              <Link
-                to="/framework"
+              <a
+                href="#arsitektur"
+                onClick={handleScrollToArsitektur}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -610,11 +315,11 @@ export default function Home() {
                 }}
               >
                 <Compass size={16} aria-hidden="true" />
-                <span>Kerangka Strategis</span>
-              </Link>
-            </div>
+                <span>Arsitektur Peran</span>
+              </a>
+            </motion.div>
           </div>
-        </div>
+        </motion.div>
       </section>
 
       <section
@@ -625,18 +330,17 @@ export default function Home() {
           position: 'relative',
         }}
       >
-        <div className="ledger-top-rule" style={{ height: '2px', background: '#094E68', width: '100%' }} />
+        <ScrollRule style={{ height: '2px', background: '#094E68', width: '100%' }} />
         <div className="home-ledger-grid">
-          {CORPORATE_PILLARS.map((pillar) => (
-            <div key={pillar.idx} className="corp-pillar-cell">
+          {corporatePillars.map((pillar, idx) => (
+            <ScrollReveal key={pillar.idx} delay={idx * 0.07} y={24} scale={0.985} className="corp-pillar-cell">
               <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 600, color: '#0E7480', letterSpacing: '0.1em', marginBottom: '0.9rem' }}>
                 {pillar.idx} · PARAMETER
               </div>
-              <div
-                className="pillar-odometer"
-                data-target={pillar.target}
-                data-suffix={pillar.suffix}
-                data-pad={String(pillar.pad)}
+              <ScrollOdometer
+                target={pillar.target}
+                suffix={pillar.suffix}
+                pad={pillar.pad}
                 style={{
                   fontFamily: 'Outfit, sans-serif',
                   fontSize: 'clamp(2.75rem, 4.5vw, 4.1rem)',
@@ -645,11 +349,8 @@ export default function Home() {
                   letterSpacing: '-0.05em',
                   lineHeight: 0.95,
                   marginBottom: '0.85rem',
-                  fontVariantNumeric: 'tabular-nums',
                 }}
-              >
-                {pillar.pad ? String(pillar.target).padStart(2, '0') : pillar.target}{pillar.suffix}
-              </div>
+              />
               <div>
                 <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#072534', letterSpacing: '-0.015em' }}>
                   {pillar.label}
@@ -658,7 +359,7 @@ export default function Home() {
                   {pillar.sub}
                 </div>
               </div>
-            </div>
+            </ScrollReveal>
           ))}
         </div>
       </section>
@@ -666,13 +367,14 @@ export default function Home() {
       <section
         id="kpi"
         className="kpi-section home-content-section"
-        style={{ background: '#F7FAFB', scrollMarginTop: '110px', borderBottom: '1px solid #D8E4EA' }}
+        style={{ background: '#F7FAFB', scrollMarginTop: '92px', borderBottom: '1px solid #D8E4EA' }}
       >
         <div
           className="home-flex-row home-flex-reverse"
           style={{ maxWidth: '1400px', margin: '0 auto', display: 'flex', flexWrap: 'wrap', alignItems: 'center' }}
         >
-          <div
+          <ScrollCurtainCard
+            parallaxMedia
             className="arch-photo-frame home-img-block"
             style={{
               borderRadius: '8px',
@@ -682,35 +384,40 @@ export default function Home() {
               border: '1px solid #BFD2DC',
             }}
           >
-            <div
-              className="card-img-2"
-              style={{
-                position: 'absolute',
-                inset: '-15%',
-                backgroundImage: 'url(/pln_view_2.jpg)',
-                backgroundSize: 'cover',
-                backgroundPosition: 'center',
-              }}
-            />
-          </div>
+            {({ mediaY, mediaScale }) => (
+              <motion.div
+                className="card-img-2"
+                style={{
+                  position: 'absolute',
+                  inset: '-15%',
+                  backgroundImage: 'url(/pln_view_2.jpg)',
+                  backgroundSize: 'cover',
+                  backgroundPosition: 'center',
+                  y: mediaY,
+                  scale: mediaScale,
+                  willChange: 'transform',
+                }}
+              />
+            )}
+          </ScrollCurtainCard>
 
-          <div className="clean-float home-text-block">
-            <div
-              style={{
-                fontFamily: 'var(--ent-mono)',
-                fontSize: '0.68rem',
-                fontWeight: 600,
-                letterSpacing: '0.14em',
-                color: '#094E68',
-                textTransform: 'uppercase',
-                paddingBottom: '0.75rem',
-                marginBottom: '1.5rem',
-                borderBottom: '2px solid #0E7480',
-                display: 'inline-block',
-              }}
-            >
-              DIMENSI OPERASIONAL MIKRO
-            </div>
+          <div className="home-text-block">
+            <ScrollReveal delay={0.04} y={20} style={{ marginBottom: '1.5rem', display: 'inline-block' }}>
+              <div
+                style={{
+                  fontFamily: 'var(--ent-mono)',
+                  fontSize: '0.68rem',
+                  fontWeight: 600,
+                  letterSpacing: '0.14em',
+                  color: '#094E68',
+                  textTransform: 'uppercase',
+                  paddingBottom: '0.75rem',
+                }}
+              >
+                DIMENSI OPERASIONAL MIKRO
+              </div>
+              <ScrollRule delay={0.08} style={{ height: '2px', background: '#0E7480', width: '100%' }} />
+            </ScrollReveal>
 
             <h3
               className="home-section-title"
@@ -722,19 +429,22 @@ export default function Home() {
                 lineHeight: 1.04,
               }}
             >
-              Key Performance
-              <br />
-              Indicator.
+              <ScrollMaskLine delay={0.06}>Key Performance</ScrollMaskLine>
+              <ScrollMaskLine delay={0.14}>Indicator.</ScrollMaskLine>
             </h3>
 
-            <p className="home-section-desc" style={{ color: '#334155', fontWeight: 400, lineHeight: 1.78, margin: '0 0 2rem' }}>
-              Instrumen evaluasi unit kerja dan fakultas ITPLN dengan kalkulasi formula otomatis ala spreadsheet untuk menilai Perspektif Keberlanjutan (A), Mahasiswa (B), Bisnis Internal (C), serta Kepatuhan (D).
-            </p>
+            <ScrollReveal delay={0.14} y={22}>
+              <p className="home-section-desc" style={{ color: '#334155', fontWeight: 400, lineHeight: 1.78, margin: '0 0 2rem' }}>
+                Instrumen evaluasi unit kerja dan fakultas ITPLN dengan kalkulasi formula otomatis ala spreadsheet untuk menilai Perspektif Keberlanjutan (A), Mahasiswa (B), Bisnis Internal (C), serta Kepatuhan (D).
+              </p>
+            </ScrollReveal>
 
-            <Link to="/guide" className="arch-inline-cta">
-              <BookOpen size={15} aria-hidden="true" />
-              <span>Baca Prosedur Evaluasi KPI</span>
-            </Link>
+            <ScrollReveal delay={0.2} y={18}>
+              <Link to="/login" className="arch-inline-cta">
+                <LogIn size={15} aria-hidden="true" />
+                <span>Masuk Ruang Kerja KPI</span>
+              </Link>
+            </ScrollReveal>
           </div>
         </div>
       </section>
@@ -742,126 +452,15 @@ export default function Home() {
       <EnterpriseArchitecture />
 
       <section
-        className="gov-res-section"
-        style={{
-          background: '#ffffff',
-          borderTop: '1px solid #D8E4EA',
-          borderBottom: '1px solid #D8E4EA',
-          padding: 'clamp(4.5rem, 7vw, 7rem) clamp(1.25rem, 4vw, 4rem)',
-        }}
-      >
-        <div style={{ maxWidth: '1400px', margin: '0 auto' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '1.5rem', marginBottom: '2.75rem' }}>
-            <div>
-              <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 600, letterSpacing: '0.14em', color: '#0E7480', marginBottom: '0.65rem' }}>
-                DIREKTORI DOKUMENTASI &amp; REGULASI
-              </div>
-              <h2 style={{ fontFamily: 'Outfit, sans-serif', fontSize: 'clamp(2rem, 3.8vw, 3.1rem)', fontWeight: 800, color: '#072534', letterSpacing: '-0.04em', lineHeight: 1.04, margin: 0 }}>
-                Indeks Tata Kelola Institusi.
-              </h2>
-            </div>
-            <p style={{ margin: 0, maxWidth: '440px', color: '#334155', fontSize: '0.9rem', lineHeight: 1.65 }}>
-              Referensi resmi metodologi PDCA, prosedur pengisian koordinat Excel, dan tata kelola pengesahan KPI Institut Teknologi PLN.
-            </p>
-          </div>
-
-          <div>
-            <div className="ed-row-line" style={{ height: '1.5px', background: '#094E68', width: '100%' }} />
-            {EDITORIAL_INDEX.map((item) => (
-              <div key={item.code}>
-                <Link to={item.to} className="ed-ledger-row">
-                  <span className="ed-code" style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.82rem', fontWeight: 700 }}>
-                    {item.code}
-                  </span>
-                  <span className="ed-muted ed-tag-cell" style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.65rem', letterSpacing: '0.1em' }}>
-                    {item.tag}
-                  </span>
-                  <span className="ed-title-cell" style={{ fontFamily: 'Outfit, sans-serif', fontSize: 'clamp(1.15rem, 2vw, 1.5rem)', fontWeight: 700, letterSpacing: '-0.025em' }}>
-                    {item.title}
-                  </span>
-                  <span className="ed-muted ed-desc-cell" style={{ fontSize: '0.83rem', lineHeight: 1.55 }}>
-                    {item.desc}
-                  </span>
-                  <span className="ed-arrow-cell" style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    <ArrowUpRight size={20} className="ed-arrow" />
-                  </span>
-                </Link>
-                <div className="ed-row-line" style={{ height: '1px', background: '#D8E4EA', width: '100%' }} />
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section
         className="marquee-section"
         style={{
-          background: '#ffffff',
-          padding: 'clamp(4.5rem, 7vw, 7.5rem) clamp(1.25rem, 4vw, 3.5rem) clamp(5rem, 8vw, 8.5rem)',
-          overflow: 'hidden',
+          background: '#F7FAFB',
+          borderTop: '1px solid #D8E4EA',
+          padding: 'clamp(4rem, 6.5vw, 6.5rem) clamp(1.25rem, 4vw, 3.5rem) clamp(4.5rem, 7.5vw, 7.5rem)',
           position: 'relative',
         }}
       >
-        <div
-          style={{
-            position: 'absolute',
-            top: '50%',
-            left: 0,
-            transform: 'translateY(-50%)',
-            width: '100%',
-            pointerEvents: 'none',
-            zIndex: 0,
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '1rem',
-          }}
-        >
-          <div className="marquee-track-left" style={{ whiteSpace: 'nowrap', display: 'flex', width: 'max-content' }}>
-            {[...Array(3)].map((_, i) => (
-              <div
-                key={`l-${i}`}
-                style={{
-                  fontFamily: "'Outfit', sans-serif",
-                  fontSize: 'clamp(4rem, 11vw, 11.5rem)',
-                  fontWeight: 800,
-                  color: 'transparent',
-                  WebkitTextStroke: '1px rgba(9, 78, 104, 0.08)',
-                  letterSpacing: '-0.04em',
-                  paddingRight: '2.5rem',
-                  lineHeight: 0.9,
-                  textTransform: 'uppercase',
-                  userSelect: 'none',
-                }}
-              >
-                MODERN • MANDIRI • UNGGUL •
-              </div>
-            ))}
-          </div>
-          <div className="marquee-track-right" style={{ whiteSpace: 'nowrap', display: 'flex', width: 'max-content' }}>
-            {[...Array(3)].map((_, i) => (
-              <div
-                key={`r-${i}`}
-                style={{
-                  fontFamily: "'Outfit', sans-serif",
-                  fontSize: 'clamp(4rem, 11vw, 11.5rem)',
-                  fontWeight: 800,
-                  color: 'transparent',
-                  WebkitTextStroke: '1px rgba(14, 116, 128, 0.07)',
-                  letterSpacing: '-0.04em',
-                  paddingRight: '2.5rem',
-                  lineHeight: 0.9,
-                  textTransform: 'uppercase',
-                  userSelect: 'none',
-                }}
-              >
-                INSTITUT • TEKNOLOGI • PLN •
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div
+        <ScrollCurtainCard
           className="closing-portal-card"
           style={{
             position: 'relative',
@@ -871,19 +470,20 @@ export default function Home() {
             borderRadius: '8px',
             border: '1px solid #094E68',
             overflow: 'hidden',
-            minHeight: '380px',
+            minHeight: '340px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             flexWrap: 'wrap',
             gap: '2.5rem',
-            padding: 'clamp(2.5rem, 5vw, 4.5rem)',
+            padding: 'clamp(2.25rem, 4.5vw, 4rem)',
             background: '#062C3D',
-            willChange: 'transform, clip-path',
           }}
         >
           <div style={{ position: 'relative', zIndex: 5, maxWidth: '620px' }}>
-            <div
+            <ScrollReveal
+              delay={0.04}
+              y={18}
               style={{
                 fontFamily: 'var(--ent-mono)',
                 fontSize: '0.68rem',
@@ -895,7 +495,7 @@ export default function Home() {
               }}
             >
               GERBANG AUTENTIKASI ITPLN
-            </div>
+            </ScrollReveal>
 
             <h2
               style={{
@@ -908,25 +508,28 @@ export default function Home() {
                 margin: '0 0 1.15rem',
               }}
             >
-              Masuk ke ruang kerja
-              <br />
-              kinerja unit Anda.
+              <ScrollMaskLine delay={0.08}>Masuk ke ruang kerja</ScrollMaskLine>
+              <ScrollMaskLine delay={0.16}>kinerja unit Anda.</ScrollMaskLine>
             </h2>
 
-            <p
-              style={{
-                fontSize: 'clamp(0.92rem, 1.1vw, 1rem)',
-                color: '#E2F1F7',
-                lineHeight: 1.7,
-                margin: 0,
-                maxWidth: '540px',
-              }}
-            >
-              Admin terpusat, Unit PRP, Biro, Fakultas, Lembaga Pelaksana, dan Satuan Pengawasan Intern (SPI) bekerja dalam satu portal KPI dengan isolasi sesi mandiri di setiap tab peramban.
-            </p>
+            <ScrollReveal delay={0.16} y={18}>
+              <p
+                style={{
+                  fontSize: 'clamp(0.92rem, 1.1vw, 1rem)',
+                  color: '#E2F1F7',
+                  lineHeight: 1.7,
+                  margin: 0,
+                  maxWidth: '540px',
+                }}
+              >
+                Admin terpusat, Unit PRP, Biro, Fakultas, Lembaga Pelaksana, dan Satuan Pengawasan Intern (SPI) bekerja dalam satu portal KPI dengan isolasi sesi mandiri di setiap tab peramban.
+              </p>
+            </ScrollReveal>
           </div>
 
-          <div
+          <ScrollReveal
+            delay={0.22}
+            y={20}
             style={{
               position: 'relative',
               zIndex: 5,
@@ -978,10 +581,10 @@ export default function Home() {
                 color: '#C5DEE8',
               }}
             >
-              18 AKUN KPI · RANTAI AUDIT SHA-256
+              {accountCount} AKUN KPI TERDAFTAR · RANTAI AUDIT SHA-256
             </div>
-          </div>
-        </div>
+          </ScrollReveal>
+        </ScrollCurtainCard>
       </section>
     </div>
   );

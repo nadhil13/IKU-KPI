@@ -1,16 +1,18 @@
 .navbar-desktop-nav {
-  display: flex !important;
+  display: inline-flex !important;
   position: relative;
   z-index: 2;
   align-items: center;
-  padding: 3px;
-  background: rgba(9, 78, 104, 0.05);
+  gap: 2px;
+  padding: 4px;
+  background: rgba(9, 78, 104, 0.055);
   border-radius: 8px;
   border: 1px solid rgba(9, 78, 104, 0.12);
 }
 
 .navbar-desktop-cta {
-  display: block !important;
+  display: flex !important;
+  align-items: center;
   position: relative;
   z-index: 2;
   flex-shrink: 0;
@@ -22,24 +24,65 @@
   z-index: 2;
 }
 
+.navbar-mobile-backdrop {
+  pointer-events: auto;
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 44, 61, 0.3);
+  z-index: 1001;
+}
+
 .navbar-mobile-drawer {
   pointer-events: auto;
   position: absolute;
   top: calc(74px + env(safe-area-inset-top, 0px));
-  left: max(1rem, env(safe-area-inset-left, 0px));
-  right: max(1rem, env(safe-area-inset-right, 0px));
+  left: max(0.85rem, env(safe-area-inset-left, 0px));
+  right: max(0.85rem, env(safe-area-inset-right, 0px));
   max-height: calc(100dvh - 88px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
   background: #ffffff;
-  border: 1px solid #BFD2DC;
-  border-radius: 8px;
-  padding: 1rem;
+  border: 1px solid #64748B;
+  border-radius: 10px;
+  padding: 0.9rem;
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  box-shadow: 0 20px 44px -12px rgba(7, 37, 52, 0.18);
-  animation: drawerSlideDown 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-  z-index: 1001;
+  box-shadow: 0 22px 48px -12px rgba(7, 37, 52, 0.2);
+  z-index: 1002;
+}
+
+.navbar-island-inner {
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-width: 0;
+}
+
+@media (min-width: 1025px) and (max-width: 1180px) {
+  .navbar-brand-tag {
+    display: none !important;
+  }
+
+  .navbar-desktop-nav .nav-btn-item {
+    padding: 0.42rem 0.78rem !important;
+    font-size: 0.8rem !important;
+  }
+
+  .navbar-desktop-cta a {
+    padding: 0.5rem 0.95rem !important;
+    font-size: 0.8rem !important;
+  }
+}
+
+@media (pointer: coarse) {
+  .navbar-desktop-nav .nav-btn-item,
+  .navbar-desktop-cta a,
+  .navbar-mobile-toggle button {
+    min-height: 44px !important;
+  }
 }
 
 @media (max-width: 1024px) {

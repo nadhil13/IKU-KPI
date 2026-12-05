@@ -3,7 +3,7 @@
  * Dipakai bersama oleh lembar kerja operasional unit/PIC dan Desainer Tabel KPI (Superadmin PRP).
  */
 
-import { evaluateKpiFormula, validateKpiFormula } from './formulaEngine.js';
+import { compileFormula, evaluateKpiFormula, validateKpiFormula } from './formulaEngine.js';
 
 export const KPI_CONFIG_KEY = 'prp_kpi_config';
 export const KPI_DRAFT_KEY = 'prp_kpi_draft';
@@ -593,9 +593,10 @@ export function computeKpiExcelRowMap(sections = []) {
       const startRow = currentRow;
       const count = Math.max(1, subs.length);
       const subRowNums = Array.from({ length: count }, (_, idx) => startRow + idx);
+      const endRow = subRowNums[subRowNums.length - 1] ?? startRow;
       if (item.id) {
         itemStartRows.set(item.id, startRow);
-        itemRowInfo.set(item.id, { startRow, subRows: subRowNums });
+        itemRowInfo.set(item.id, { startRow, endRow, subRows: subRowNums });
         itemSubRowsById.set(item.id, subRowNums);
       }
       subs.forEach((sub, subIdx) => {
@@ -745,19 +746,26 @@ export function buildKpiCellDirectory(sections = [], values = {}, { skipDerivedO
     });
   });
 
-  // Hitung nilai kolom J (Capaian %) dan K (Skor) untuk baris-baris non-rekursif agar referensi J3/K3 akurat
+  // Hitung nilai kolom J (Capaian %) dan K (Skor) termasuk pass ke-2 untuk referensi maju (forward reference) antar rumus custom
   if (!skipDerivedOutputs) {
-    const presetFirst = [
-      ...itemEntries.filter((e) => e.item.calcType !== 'custom'),
-      ...itemEntries.filter((e) => e.item.calcType === 'custom'),
-    ];
-    presetFirst.forEach(({ section, item, subRowNums }) => {
+    const presetEntries = itemEntries.filter((e) => e.item.calcType !== 'custom');
+    const customEntries = itemEntries.filter((e) => e.item.calcType === 'custom');
+    const evaluateEntry = ({ section, item, subRowNums }) => {
+      subRowNums.forEach((rNum) => {
+        cells[`J${rNum}`] = null;
+        cells[`K${rNum}`] = null;
+      });
       const res = computeKpiItem(item, values, Boolean(section.isPenaltySection), null, cells);
       subRowNums.forEach((rNum) => {
         cells[`J${rNum}`] = res.ratioPercent;
         cells[`K${rNum}`] = res.weightedScore;
       });
-    });
+    };
+    presetEntries.forEach(evaluateEntry);
+    customEntries.forEach(evaluateEntry);
+    if (customEntries.length > 1) {
+      customEntries.forEach(evaluateEntry);
+    }
   }
 
   return { cells, labels, allowedRefs, excelCoordsByItem, legacyToExcel };
@@ -771,18 +779,28 @@ export function buildKpiCellDirectory(sections = [], values = {}, { skipDerivedO
 export function computeKpiItem(item, values, isPenaltySection, allSections = null, prebuiltCells = null) {
   const bobot = Number(item.bobot) || 0;
   const targetNum = Number(item.targetNum) || 0;
+  const isDateCalcType = item.calcType === 'compliance_date_single' || item.calcType === 'compliance_date_dual';
 
   const parsedSubs = (item.subrows || []).map((sub) => {
     const raw = values?.[sub.key] ?? '';
     const trimmed = String(raw).trim();
     const num = parseIndonesianNumber(raw);
-    const dateObj = sub.isTextInput ? parseFlexibleDate(raw) : null;
-    const isFilled = sub.isTextInput ? trimmed !== '' && (dateObj !== null || num !== null) : num !== null;
-    const isInvalid = sub.isTextInput ? trimmed !== '' && dateObj === null && num === null : trimmed !== '' && num === null;
+    const dateObj = (sub.isTextInput || isDateCalcType) ? parseFlexibleDate(raw) : null;
+    const isFilled = isDateCalcType
+      ? trimmed !== '' && dateObj !== null
+      : (sub.isTextInput ? trimmed !== '' && (dateObj !== null || num !== null) : num !== null);
+    const isInvalid = isDateCalcType
+      ? trimmed !== '' && dateObj === null
+      : (sub.isTextInput ? trimmed !== '' && dateObj === null && num === null : trimmed !== '' && num === null);
     return { ...sub, raw, num, dateObj, isFilled, isInvalid };
   });
 
   const n = (index) => parsedSubs[index]?.num ?? null;
+  const computePresetScore = (pct) => (
+    isPenaltySection && bobot < 0
+      ? ((100 - Math.min(100, Math.max(0, pct))) / 100) * bobot
+      : (pct / 100) * bobot
+  );
   let ratioPercent = null;
   let weightedScore = null;
   let extraNote = null;
@@ -811,7 +829,7 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
     case 'ratio_two': {
       if (n(0) !== null && n(1) !== null && n(1) !== 0) {
         ratioPercent = (n(0) / n(1)) * 100;
-        weightedScore = (ratioPercent / 100) * bobot;
+        weightedScore = computePresetScore(ratioPercent);
       }
       break;
     }
@@ -819,7 +837,7 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
       if (n(0) !== null && n(1) !== null && n(1) !== 0 && targetNum > 0) {
         const actualPct = (n(0) / n(1)) * 100;
         ratioPercent = (actualPct / targetNum) * 100;
-        weightedScore = (ratioPercent / 100) * bobot;
+        weightedScore = computePresetScore(ratioPercent);
         extraNote = `Rasio aktual: ${formatIndonesianNumber(actualPct, 2)}% (Target: ${item.targetDisplay}%)`;
       }
       break;
@@ -830,7 +848,7 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
         ratioPercent = actualPct <= targetNum
           ? 100
           : (actualPct > 0 ? (targetNum / actualPct) * 100 : 100);
-        weightedScore = (ratioPercent / 100) * bobot;
+        weightedScore = computePresetScore(ratioPercent);
         extraNote = `Rasio efisiensi: ${formatIndonesianNumber(actualPct, 2)}% (Batas maks: ${item.targetDisplay}%)`;
       }
       break;
@@ -839,7 +857,7 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
       if ((n(0) !== null || n(1) !== null) && targetNum > 0) {
         const total = (n(0) || 0) + (n(1) || 0);
         ratioPercent = (total / targetNum) * 100;
-        weightedScore = (ratioPercent / 100) * bobot;
+        weightedScore = computePresetScore(ratioPercent);
         extraNote = `Total: ${formatIndonesianNumber(total, 0)} dari ${item.targetDisplay}`;
       }
       break;
@@ -851,7 +869,7 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
         const sum = components.reduce((acc, value) => acc + (value || 0), 0);
         const tracerPct = (sum / respondents) * 100;
         ratioPercent = (tracerPct / targetNum) * 100;
-        weightedScore = (ratioPercent / 100) * bobot;
+        weightedScore = computePresetScore(ratioPercent);
         extraNote = `Serapan tracer: ${formatIndonesianNumber(tracerPct, 2)}% (${formatIndonesianNumber(sum, 0)} / ${formatIndonesianNumber(respondents, 0)} responden)`;
       }
       break;
@@ -859,7 +877,7 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
     case 'primary_with_meta': {
       if (n(0) !== null && targetNum > 0) {
         ratioPercent = (n(0) / targetNum) * 100;
-        weightedScore = (ratioPercent / 100) * bobot;
+        weightedScore = computePresetScore(ratioPercent);
         if (n(1) !== null) extraNote = `${formatIndonesianNumber(n(1), 0)} ${parsedSubs[1]?.label || 'keterangan'}`;
       }
       break;
@@ -867,27 +885,30 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
     case 'compliance_date_single': {
       const sub = parsedSubs[0];
       const deadline = toDeadline(item.deadlineISO);
-      if (sub?.dateObj && deadline) {
+      if (sub?.isInvalid) {
+        ratioPercent = null;
+        weightedScore = null;
+      } else if (sub?.dateObj && deadline) {
         const onTime = sub.dateObj.getTime() <= deadline.getTime();
         ratioPercent = onTime ? 100 : 0;
         weightedScore = onTime ? 0 : bobot;
         extraNote = onTime ? 'Tepat waktu (penalti 0)' : `Melewati batas waktu (${formatIndonesianNumber(bobot, 2)})`;
-      } else if (sub?.num !== null && sub?.num !== undefined) {
-        const pct = Math.min(100, Math.max(0, sub.num));
-        ratioPercent = pct;
-        weightedScore = ((100 - pct) / 100) * bobot;
       }
       break;
     }
     case 'compliance_date_dual': {
       const [s1, s2] = parsedSubs;
+      if (s1?.isInvalid || s2?.isInvalid) {
+        ratioPercent = null;
+        weightedScore = null;
+        break;
+      }
       const [d1, d2] = (item.deadlinesISO || []).map(toDeadline);
-      const has1 = Boolean(s1 && (s1.dateObj || s1.num !== null));
-      const has2 = Boolean(s2 && (s2.dateObj || s2.num !== null));
+      const has1 = Boolean(s1?.dateObj);
+      const has2 = Boolean(s2?.dateObj);
       if (has1 || has2) {
-        const check = (sub, deadline) => (sub.dateObj && deadline ? sub.dateObj.getTime() <= deadline.getTime() : sub.num !== null ? sub.num >= 100 : true);
-        const ok1 = has1 ? check(s1, d1) : true;
-        const ok2 = has2 ? check(s2, d2) : true;
+        const ok1 = has1 ? (d1 ? s1.dateObj.getTime() <= d1.getTime() : true) : true;
+        const ok2 = has2 ? (d2 ? s2.dateObj.getTime() <= d2.getTime() : true) : true;
         const filled = (has1 ? 1 : 0) + (has2 ? 1 : 0);
         const onTime = (has1 && ok1 ? 1 : 0) + (has2 && ok2 ? 1 : 0);
         const late = (has1 && !ok1 ? 1 : 0) + (has2 && !ok2 ? 1 : 0);
@@ -917,7 +938,7 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
     default: {
       if (n(0) !== null && targetNum > 0) {
         ratioPercent = (n(0) / targetNum) * 100;
-        weightedScore = (ratioPercent / 100) * bobot;
+        weightedScore = computePresetScore(ratioPercent);
       }
     }
   }
@@ -1117,10 +1138,12 @@ export function validateKpiSections(sections, rulesOverride = null) {
   const keys = new Map();
   const codes = new Set();
   const sectionSummaries = [];
-  const { allowedRefs } = buildKpiCellDirectory(sections);
+  const { allowedRefs } = buildKpiCellDirectory(sections, {}, { skipDerivedOutputs: true });
   const fmt = (value) => formatIndonesianNumber(value, 4);
+  let currentExcelRow = 2;
 
   sections.forEach((section) => {
+    currentExcelRow += 1;
     if (codes.has(section.code)) {
       issues.push({ level: 'error', sectionCode: section.code, message: `Kode bagian "${section.code}" dipakai lebih dari satu kali.` });
     }
@@ -1153,14 +1176,35 @@ export function validateKpiSections(sections, rulesOverride = null) {
     section.items.forEach((item) => {
       const meta = CALC_TYPES[item.calcType] || CALC_TYPES.single_target;
       const rowSubrows = item.subrows || item.inputs || [];
+      const startRow = currentExcelRow;
+      const subCount = Math.max(1, rowSubrows.length);
+      const itemSubRows = Array.from({ length: subCount }, (_, idx) => startRow + idx);
+      currentExcelRow += subCount;
+
       if (rowSubrows.length < meta.minInputs) {
         issues.push({ level: 'error', itemId: item.id, message: `${section.code}.${item.no} ${item.indikator || item.label || ''}: rumus "${meta.label}" butuh minimal ${meta.minInputs} isian.` });
       }
       if (item.calcType === 'custom') {
-        const formulaError = validateKpiFormula(item.formulaExpr, rowSubrows.length, allowedRefs);
+        const rawExpr = String(item.formulaExpr || '');
+        const cleanExpr = rawExpr.trim().replace(/^=\s*/, '');
+        const formulaError = validateKpiFormula(rawExpr, rowSubrows.length, allowedRefs);
         if (formulaError) issues.push({ level: 'error', itemId: item.id, message: `${section.code}.${item.no}: ${formulaError}` });
-        if (/\bT\b/i.test(item.formulaExpr || '') && !(Number(item.targetNum) > 0)) {
-          issues.push({ level: 'error', itemId: item.id, message: `${section.code}.${item.no}: rumus memakai T, target numerik harus > 0.` });
+        const compiled = cleanExpr ? compileFormula(cleanExpr) : { vars: new Set() };
+        const usesTargetCell = /\bT\b/i.test(rawExpr)
+          || compiled.vars.has('T')
+          || itemSubRows.some((r) => compiled.vars.has(`G${r}`) || new RegExp(`\\bG${r}\\b`, 'i').test(rawExpr));
+        if (usesTargetCell && !(Number(item.targetNum) > 0)) {
+          issues.push({ level: 'error', itemId: item.id, message: `${section.code}.${item.no}: rumus memakai Target (G${startRow}/T), target numerik harus > 0.` });
+        }
+        const selfRefRow = itemSubRows.find(
+          (r) => compiled.vars.has(`J${r}`) || compiled.vars.has(`K${r}`) || new RegExp(`\\b[JK]${r}\\b`, 'i').test(rawExpr),
+        );
+        if (selfRefRow) {
+          issues.push({
+            level: 'error',
+            itemId: item.id,
+            message: `${section.code}.${item.no}: rumus tidak boleh mereferensikan sel hasil baris sendiri (J${selfRefRow}/K${selfRefRow}).`,
+          });
         }
       }
       if (meta.needsTarget && item.calcType && !(Number(item.targetNum) > 0)) {
@@ -1228,13 +1272,17 @@ export function validateKpiSections(sections, rulesOverride = null) {
 export const readPublishedKpiConfig = () => readJSON(KPI_CONFIG_KEY, null);
 export const readKpiHistory = () => readJSON(KPI_HISTORY_KEY, []);
 
-export function publishKpiSections(sections, { actor = 'Superadmin PRP', note = '', snapshot = false } = {}) {
+export function publishKpiSections(sections, { actor = 'Superadmin PRP', note = '', snapshot = false, period = null } = {}) {
   const normalized = normalizeKpiSections(sections);
   const previous = readPublishedKpiConfig();
+  const cleanPeriod = period !== null && period !== undefined && String(period).trim() !== ''
+    ? String(period).trim()
+    : undefined;
   const config = {
     version: (previous?.version && previous.version < 1e9 ? previous.version : 0) + 1,
     publishedAt: new Date().toISOString(),
     publishedBy: actor,
+    ...(cleanPeriod ? { period: cleanPeriod } : {}),
     sections: normalized,
   };
   localStorage.setItem(KPI_CONFIG_KEY, JSON.stringify(config));

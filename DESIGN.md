@@ -3,14 +3,14 @@
 ## 1. Identitas, Mandat Merek & Three Dials (`R-21`, `R-37`)
 
 - **Institusi**: Institut Teknologi Perusahaan Listrik Negara (ITPLN) - Direktorat Perencanaan & Pengembangan (PRP) / SPMI.
-- **Produk**: **PERFORMA ITPLN**, platform tata kelola Indikator Kinerja Utama (IKU) Perguruan Tinggi dan Key Performance Indicator (KPI) Operasional Unit & Fakultas.
+- **Produk**: **PERFORMA ITPLN**, platform tata kelola Key Performance Indicator (KPI) Operasional Unit Kerja, Biro, Fakultas, dan Audit SPI.
 - **Arah Visual**: *Swiss Architectural Editorial* berpadu palet resmi lambang kampus ITPLN (sayap kiri *Prussian Petrol Navy* dan sayap kanan *Electric Turquoise Teal* di atas kanvas putih bersih).
-- **Mandat Skema Warna (`R-21`)**: Aplikasi mengunci kanvas utama terang (*Light-Only Institutional Editorial Canvas*) sesuai identitas resmi dokumen akademik dan tata kelola mutu ITPLN, dengan blok jangkar gelap (*ITPLN Midnight Petrol* `#062C3D`) khusus pada penutup portal dan `Footer`.
+- **Mandat Skema Warna (`R-21`)**: Aplikasi mengunci kanvas utama terang (*Light-Only Institutional Editorial Canvas*) sesuai identitas resmi dokumen akademik dan tata kelola mutu ITPLN, dengan blok jangkar gelap (*ITPLN Midnight Petrol* `#062C3D`) khusus pada hero pembuka, penutup portal, dan `Footer`.
 - **Three Dials (`R-37`)**:
-  - `Dial: ENERGY 1 / RHYTHM 2 / MOTION 1`
-  - **ENERGY: `1` (Calm / Tenang & Otoritatif)**: Berfokus pada keterbacaan tabel evaluasi kinerja dan metrik eksekutif tanpa pendaran lampu neon, *glow*, atau efek kaca berlapis.
-  - **RHYTHM: `2` (Balanced / Terstruktur dengan Variasi Fungsional)**: Memadukan ruang baca editorial yang lega pada halaman panduan publik, ringkasan agregat eksekutif, dan grid buku besar *ledger* 1px yang padat namun rapi pada lembar kerja KPI/IKU.
-  - **MOTION: `1` (Calm / Transisi Fungsional Ringkas)**: Hanya menggunakan indikator fokus/hover dan transisi antarmuka singkat tanpa pembajakan roda gulir, tanpa tirai penutup layar penuh, tanpa kemiringan 3D, serta patuh penuh pada `prefers-reduced-motion`.
+  - `Dial: ENERGY 2 / RHYTHM 2 / MOTION 3`
+  - **ENERGY: `2` (Balanced / Tegas & Arsitektural)**: Kontras tipografi struktural *Swiss Editorial* berpadu blok jangkar *ITPLN Midnight Petrol* (`#062C3D`) dan kanvas evaluasi putih bersih (`#FFFFFF`) tanpa pendaran lampu neon, *glow*, atau efek kaca berlapis.
+  - **RHYTHM: `2` (Balanced / Terstruktur dengan Variasi Fungsional)**: Memadukan ruang baca editorial yang lega pada beranda eksekutif publik, ringkasan agregat pimpinan, dan grid buku besar *ledger* 1px yang padat namun rapi pada lembar kerja KPI.
+  - **MOTION: `3` (Bold / Koreografi Arsitektural Framer Motion + Lenis + GSAP ScrollTrigger Adaptif Perangkat)**: Menggunakan Lenis *smooth scroll* pada perangkat pointer presisi (`pointer: fine`) dan momentum sentuh asli pada ponsel/tablet (`syncTouch: false`), berpadu Framer Motion (`<MotionConfig reducedMotion="user">`, Dynamic Navbar `spring` + `layoutId` indikator aktif geser, koreografi buka-tutup bolak-balik berbasis `whileInView({ once: false })`, tirai foto & kartu penutup tersinkron `useScroll` + `useSpring`) serta GSAP untuk tarikan kurva Bezier SVG, sinyal satu-siklus pada perpindahan peran, dan dashboard internal tanpa *infinite loop*, tanpa tumpukan *Bounce/Float*, tanpa `clearProps: 'all'`, dan patuh penuh pada `prefers-reduced-motion`.
 
 ---
 
@@ -69,9 +69,10 @@ Seluruh pasangan warna telah diverifikasi menggunakan `.agents/skills/antislop-h
   - Bebas *horizontal scroll* dari lebar `320px` hingga desktop.
   - Gunakan `min-height: 100dvh` (bukan `height: 100dvh; overflow: hidden`) agar konten hero tidak terpotong pada layar pendek atau zoom 200%.
   - Ukuran target sentuh interaktif minimal `44px x 44px` pada layar mobile dan perangkat sentuh (`pointer: coarse`). Tombol menu mobile wajib menyertakan label teks `"Menu"` / `"Tutup"`.
-- **Disiplin Motion (`R-19`)**:
-  - Tidak ada animasi berulang tanpa henti (`repeat: -1`), tidak ada pembajakan roda gulir (*wheel-hijacking*), dan tidak ada tirai gelap penutup layar saat berpindah halaman.
-  - Seluruh animasi wajib menghormati `@media (prefers-reduced-motion: reduce)`.
+- **Disiplin Motion, Lenis, & GSAP ScrollTrigger Adaptif (`R-19`, `R-31`)**:
+  - **Alasan UX Lenis + GSAP Ticker**: Menjaga kesinambungan baca vertikal pada beranda publik dan lembar evaluasi 29 baris KPI di layar desktop/trackpad (`pointer: fine`) sambil mempertahankan gulir sentuh asli pada ponsel/tablet (`syncTouch: false`) serta melewatkan gulir horizontal tabel (`Shift+Wheel`), elemen `[data-lenis-prevent]`, dan dialog modal.
+  - **Alasan UX Framer Motion + GSAP + ScrollTrigger**: Tajuk Hero di atas lipatan terbuka langsung saat muat (`immediate`) agar aksi utama selalu terlihat sejak detik pertama, sementara seksi di bawah lipatan pada beranda publik menerapkan koreografi buka-tutup bolak-balik (*reversible* via `whileInView({ once: false })` serta `useScroll` + `useSpring`) sehingga konten membuka mulus saat digulir turun dan menutup rapi saat digulir naik kembali. Bilah navigasi publik menggunakan pegas numerik (`maxWidth: 780px` saat mengambang sambil meringkas subjudul dan tag sekunder) dan `layoutId` indikator aktif geser agar transisi antar-seksi terasa dinamis tanpa ruang kosong berlebih maupun tumpang tindih.
+  - **Larangan Slop Motion**: Dilarang menggunakan animasi berulang tanpa henti (`repeat: -1`), tumpukan *Fade + Float + Scale + Bounce*, tirai gelap penutup layar penuh, `clearProps: 'all'`, atau `pin: true` yang memotong konten pada layar pendek; wajib mematuhi `@media (prefers-reduced-motion: reduce)`.
 - **Disiplin Copy & Kejujuran Klaim (`R-02`, `R-16`, `R-17`, `R-28`, `R-36`, `R-38`)**:
   - **Nol Em Dash (`R-02`)**: Dilarang menggunakan karakter `\u2014` di seluruh teks UI, kode, komentar, maupun dokumen.
   - **Kejujuran Arsitektur & Metrik**: Jangan mengklaim integrasi SSO eksternal apabila autentikasi menggunakan sesi kredensial institusi lokal/SQLite, jangan mengklaim `"100% Integritas Audit"` tanpa rujukan terukur, dan bedakan secara jujur antara status `"Tercatat di Outbox Audit"` dengan `"Terkirim via Gateway Email"`. Sebutkan secara akurat struktur akses per **Unit Kerja** dengan pemisahan **PIC Utama** (penanggung jawab input tunggal) dan **Co-PIC** (kolaborasi informasi), serta peran **Verifikasi SPI** yang bersifat *strict Read-Only* dan ekspor/unduh bukti dukung.

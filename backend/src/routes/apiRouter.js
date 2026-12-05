@@ -45,6 +45,9 @@ import {
   acknowledgeBroadcast,
   deleteBroadcast,
   getRealtimeDigest,
+  getDatabaseTelemetry,
+  runDatabaseCheckpoint,
+  getPublicPortalMetadata,
 } from '../services/database.js';
 import {
   registerSseClient,
@@ -54,6 +57,7 @@ import {
   notifyRevokedSessions,
   getRealtimeStats,
 } from '../services/realtimeHub.js';
+import { getAppVersionInfo } from '../services/appVersion.js';
 import {
   validateAndMergeKpiWorkflowForUnit,
   syncActiveFormWithPublishedSections,
@@ -96,6 +100,71 @@ const ALLOWED_SYNC_KEYS = new Set([
   'prp_spi_audit_v1',
 ]);
 
+function filterAuditLogsForCaller(auditList, caller) {
+  if (!Array.isArray(auditList) || !caller) return [];
+  if (['superadmin_prp', 'spi'].includes(caller.role)) return auditList;
+  const email = String(caller.email || '').toLowerCase();
+  return auditList.filter((entry) => String(entry?.actor || '').toLowerCase() === email);
+}
+
+function getRecordTimestamp(entry) {
+  if (!entry || typeof entry !== 'object') return 0;
+  return (
+    Date.parse(entry.reviewedAt || '')
+    || Date.parse(entry.updatedAt || '')
+    || Date.parse(entry.submittedAt || '')
+    || Date.parse(entry.createdAt || '')
+    || 0
+  );
+}
+
+function mergeUnitRecordMapsByRecency(existingMap = {}, incomingMap = {}) {
+  const out = { ...(existingMap || {}) };
+  for (const [key, incVal] of Object.entries(incomingMap || {})) {
+    const existVal = existingMap?.[key];
+    if (!existVal) {
+      out[key] = incVal;
+      continue;
+    }
+    if (incVal === null || incVal === undefined) {
+      delete out[key];
+      continue;
+    }
+    const existTs = getRecordTimestamp(existVal);
+    const incTs = getRecordTimestamp(incVal);
+    out[key] = existTs > incTs ? existVal : incVal;
+  }
+  return out;
+}
+
+function mergeEvidenceMapsByRecency(existingMap = {}, incomingMap = {}) {
+  const out = { ...(existingMap || {}) };
+  const maxEvTs = (arr) => {
+    if (!Array.isArray(arr) || arr.length === 0) return 0;
+    return arr.reduce((mx, item) => {
+      const ts = Date.parse(item?.verifiedAt || item?.updatedAt || item?.uploadedAt || item?.createdAt || '') || 0;
+      return ts > mx ? ts : mx;
+    }, 0);
+  };
+  for (const [key, incArr] of Object.entries(incomingMap || {})) {
+    const existArr = existingMap?.[key];
+    if (!existArr) {
+      out[key] = incArr;
+      continue;
+    }
+    const existTs = maxEvTs(existArr);
+    const incTs = maxEvTs(incArr);
+    out[key] = existTs > incTs ? existArr : incArr;
+  }
+  return out;
+}
+
+function shortenSubrowLabel(label = '', maxLen = 22) {
+  const clean = String(label || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length <= maxLen ? clean : `${clean.slice(0, maxLen - 2).trimEnd()}..`;
+}
+
 function buildServerKpiReportPayload(caller, params = {}) {
   const rawWorkflow = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {}, evidence: {}, drafts: {} }).value || {};
   const filteredWorkflow = filterKpiWorkflowForCaller(rawWorkflow, caller);
@@ -115,6 +184,10 @@ function buildServerKpiReportPayload(caller, params = {}) {
 
   const requestedUnitEmail = params.unitEmail ? String(params.unitEmail).trim().toLowerCase() : '';
   const isOwnSpiScope = caller.role === 'spi' && String(params.scope || '').toLowerCase() === 'own';
+  const confirmedOnly = Boolean(params.confirmedOnly);
+  const targetUnitAccount = caller.role === 'superadmin_prp' && requestedUnitEmail
+    ? findUserByEmail(requestedUnitEmail)
+    : null;
 
   // Gabungkan nilai, catatan, dan bukti sesuai hak akses pemanggil
   const mergedValues = { ...(targetForm?.sharedValues || {}) };
@@ -128,31 +201,87 @@ function buildServerKpiReportPayload(caller, params = {}) {
       const ownKey = `${prefix}${caller.email.toLowerCase()}`;
       const sub = filteredWorkflow.submissions?.[ownKey];
       const draft = filteredWorkflow.drafts?.[ownKey];
-      const srcVals = sub?.values || draft?.values || {};
-      const srcNotes = sub?.notes || draft?.notes || {};
-      Object.assign(mergedValues, srcVals);
-      Object.assign(mergedNotes, srcNotes);
-      approvalStatus = sub?.status === 'APPROVED' || sub?.status === 'LOCKED'
+      const isApproved = Boolean(sub && ['APPROVED', 'LOCKED'].includes(sub.status));
+      const isEditableRevisionOrDraft = !sub || ['DRAFT', 'NEEDS_REVISION', 'REJECTED'].includes(sub.status);
+      const hasDraftValues = Boolean(draft?.values && Object.keys(draft.values).length > 0);
+      const hasDraftNotes = Boolean(draft?.notes && Object.keys(draft.notes).length > 0);
+
+      if (!confirmedOnly || isApproved) {
+        const srcVals = (!confirmedOnly && isEditableRevisionOrDraft && hasDraftValues)
+          ? { ...(sub?.values || {}), ...(draft?.values || {}) }
+          : (sub?.values || draft?.values || {});
+        const srcNotes = (!confirmedOnly && isEditableRevisionOrDraft && hasDraftNotes)
+          ? { ...(sub?.notes || {}), ...(draft?.notes || {}) }
+          : (sub?.notes || draft?.notes || {});
+        Object.assign(mergedValues, srcVals);
+        Object.assign(mergedNotes, srcNotes);
+        (filteredWorkflow.evidence?.[ownKey] || []).forEach((ev) => {
+          const iId = ev.indicatorId || ev.itemId;
+          if (!iId) return;
+          if (!evidenceByItem[iId]) evidenceByItem[iId] = [];
+          evidenceByItem[iId].push(ev);
+        });
+      }
+      approvalStatus = isApproved
+        ? 'Disahkan Admin'
+        : confirmedOnly
+          ? 'Hanya Data Disahkan Admin'
+          : sub?.status === 'SUBMITTED'
+            ? 'Menunggu Pengesahan Admin'
+            : sub?.status === 'NEEDS_REVISION' || sub?.status === 'REJECTED'
+              ? 'Perlu Revisi'
+              : 'Draft Unit';
+    } else if (caller.role === 'superadmin_prp' && requestedUnitEmail) {
+      // Ekspor satu unit oleh Admin (menyertakan nilai disahkan lintas-unit untuk rumus Co-PIC, lalu draf/submission unit terkait)
+      for (const [entryKey, subVal] of Object.entries(filteredWorkflow.submissions || {})) {
+        if (!entryKey.startsWith(prefix) || !subVal) continue;
+        if (['APPROVED', 'LOCKED'].includes(subVal.status)) {
+          Object.assign(mergedValues, subVal.values || {});
+        }
+      }
+      const unitKey = `${prefix}${requestedUnitEmail}`;
+      const sub = filteredWorkflow.submissions?.[unitKey];
+      const draft = filteredWorkflow.drafts?.[unitKey];
+      const isApproved = Boolean(sub && ['APPROVED', 'LOCKED'].includes(sub.status));
+      const isEditableRevisionOrDraft = !sub || ['DRAFT', 'NEEDS_REVISION', 'REJECTED'].includes(sub.status);
+      const hasDraftValues = Boolean(draft?.values && Object.keys(draft.values).length > 0);
+      const hasDraftNotes = Boolean(draft?.notes && Object.keys(draft.notes).length > 0);
+
+      if (!confirmedOnly || isApproved) {
+        const unitVals = sub
+          ? ((!confirmedOnly && isEditableRevisionOrDraft && hasDraftValues)
+              ? { ...(sub.values || {}), ...(draft?.values || {}) }
+              : (sub.values || {}))
+          : (draft?.values || {});
+        const unitNotes = sub
+          ? ((!confirmedOnly && isEditableRevisionOrDraft && hasDraftNotes)
+              ? { ...(sub.notes || {}), ...(draft?.notes || {}) }
+              : (sub.notes || {}))
+          : (draft?.notes || {});
+        Object.assign(mergedValues, unitVals);
+        Object.assign(mergedNotes, unitNotes);
+        (filteredWorkflow.evidence?.[unitKey] || []).forEach((ev) => {
+          const iId = ev.indicatorId || ev.itemId;
+          if (!iId) return;
+          if (!evidenceByItem[iId]) evidenceByItem[iId] = [];
+          evidenceByItem[iId].push(ev);
+        });
+      }
+      approvalStatus = isApproved
         ? 'Disahkan Admin'
         : sub?.status === 'SUBMITTED'
           ? 'Menunggu Pengesahan Admin'
-          : sub?.status === 'NEEDS_REVISION'
+          : sub?.status === 'NEEDS_REVISION' || sub?.status === 'REJECTED'
             ? 'Perlu Revisi'
-            : 'Draft Unit';
-      (filteredWorkflow.evidence?.[ownKey] || []).forEach((ev) => {
-        const iId = ev.indicatorId || ev.itemId;
-        if (!iId) return;
-        if (!evidenceByItem[iId]) evidenceByItem[iId] = [];
-        evidenceByItem[iId].push(ev);
-      });
+            : draft
+              ? 'Draft Unit'
+              : `Unit ${requestedUnitEmail}`;
     } else {
-      // Admin atau Rekapitulasi SPI (SPI sudah difilter ketat hanya APPROVED/LOCKED pada filterKpiWorkflowForCaller)
+      // Rekapitulasi penuh Admin atau Rekapitulasi SPI (termasuk baris KPI SPI yang telah APPROVED/LOCKED)
+      const requireApprovedOnly = caller.role === 'spi' || confirmedOnly;
       for (const [entryKey, subVal] of Object.entries(filteredWorkflow.submissions || {})) {
         if (!entryKey.startsWith(prefix) || !subVal) continue;
-        const unitEmail = entryKey.slice(prefix.length).toLowerCase();
-        if (caller.role === 'spi' && unitEmail === caller.email.toLowerCase()) continue;
-        if (requestedUnitEmail && unitEmail !== requestedUnitEmail) continue;
-        if (caller.role === 'spi' && !['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
+        if (requireApprovedOnly && !['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
         Object.assign(mergedValues, subVal.values || {});
         Object.assign(mergedNotes, subVal.notes || {});
       }
@@ -161,11 +290,8 @@ function buildServerKpiReportPayload(caller, params = {}) {
       }
       for (const [entryKey, evArr] of Object.entries(filteredWorkflow.evidence || {})) {
         if (!entryKey.startsWith(prefix) || !Array.isArray(evArr)) continue;
-        const unitEmail = entryKey.slice(prefix.length).toLowerCase();
-        if (caller.role === 'spi' && unitEmail === caller.email.toLowerCase()) continue;
-        if (requestedUnitEmail && unitEmail !== requestedUnitEmail) continue;
         const subVal = filteredWorkflow.submissions?.[entryKey];
-        if (caller.role === 'spi' && (!subVal || !['APPROVED', 'LOCKED'].includes(subVal.status))) continue;
+        if (requireApprovedOnly && (!subVal || !['APPROVED', 'LOCKED'].includes(subVal.status))) continue;
         evArr.forEach((ev) => {
           const iId = ev.indicatorId || ev.itemId;
           if (!iId) return;
@@ -173,25 +299,27 @@ function buildServerKpiReportPayload(caller, params = {}) {
           evidenceByItem[iId].push(ev);
         });
       }
-      approvalStatus = caller.role === 'spi'
+      approvalStatus = caller.role === 'spi' || confirmedOnly
         ? 'Hanya Data Unit Disahkan Admin'
-        : requestedUnitEmail
-          ? `Unit ${requestedUnitEmail}`
-          : 'Konsolidasi Admin';
+        : 'Konsolidasi Admin';
     }
   }
 
   let positiveScore = 0;
   let penaltyScore = 0;
   const reportRows = [];
+  const filterPicsSet = (caller.role === 'kpi_only' || caller.role === 'dual' || isOwnSpiScope)
+    ? new Set((caller.picCodes || []).map((c) => String(c).toUpperCase()))
+    : (targetUnitAccount?.picCodes?.length
+        ? new Set(targetUnitAccount.picCodes.map((c) => String(c).toUpperCase()))
+        : null);
 
   sections.forEach((sec) => {
     (sec.items || []).forEach((item) => {
-      if (caller.role === 'kpi_only' || caller.role === 'dual' || isOwnSpiScope) {
+      if (filterPicsSet && filterPicsSet.size > 0) {
         const { primaryPic, coPics } = resolveItemPicRoles(item);
-        const callerPics = new Set((caller.picCodes || []).map((c) => String(c).toUpperCase()));
-        const isAssigned = callerPics.has(String(primaryPic || '').toUpperCase())
-          || coPics.some((cp) => callerPics.has(String(cp || '').toUpperCase()));
+        const isAssigned = filterPicsSet.has(String(primaryPic || '').toUpperCase())
+          || coPics.some((cp) => filterPicsSet.has(String(cp || '').toUpperCase()));
         if (!isAssigned) return;
       }
       const computed = computeKpiItem(item, mergedValues, Boolean(sec.isPenaltySection), sections);
@@ -200,11 +328,13 @@ function buildServerKpiReportPayload(caller, params = {}) {
       const startRow = rowInfo?.startRow || 3;
       const parsedSubs = computed.parsedSubs || [];
       const hasFilled = parsedSubs.some((sr) => sr.isFilled) && computed.ratioPercent !== null && Number.isFinite(computed.ratioPercent);
+      const labelCap = parsedSubs.length > 1 ? 16 : 24;
       const realisasiSummary = parsedSubs
         .map((sr, idx) => {
           const rCoord = `E${(rowInfo?.subRows?.[idx] ?? (startRow + idx))}`;
           const vTxt = !sr.isFilled ? '-' : (sr.isTextInput ? String(sr.raw) : fmtOrRaw(sr));
-          return `[${rCoord}] ${sr.label || sr.key}: ${vTxt}`;
+          const shortLbl = shortenSubrowLabel(sr.label || sr.key, labelCap);
+          return shortLbl ? `[${rCoord}] ${vTxt} (${shortLbl})` : `[${rCoord}] ${vTxt}`;
         })
         .join(' | ');
       const unitSuffix = item.satuan && item.satuan !== '-' ? ` ${item.satuan}` : '';
@@ -233,18 +363,24 @@ function buildServerKpiReportPayload(caller, params = {}) {
   });
 
   const totalScore = Math.min(100, Math.max(-25, Number((positiveScore + penaltyScore).toFixed(2))));
+  const defaultScopeLabel = isOwnSpiScope
+    ? 'KPI Mandiri Unit SPI'
+    : caller.role === 'spi'
+      ? 'Seluruh Unit Disahkan Admin'
+      : caller.role === 'superadmin_prp'
+        ? (targetUnitAccount?.unit || targetUnitAccount?.name || requestedUnitEmail || 'Seluruh Unit Kerja ITPLN')
+        : (caller.unit || caller.name || caller.email);
+
   return {
-    title: caller.role === 'spi' && !isOwnSpiScope
-      ? 'REKAPITULASI VERIFIKASI SPI - CAPAIAN KPI & EVIDEN DISAHKAN'
-      : 'LAPORAN CAPAIAN KEY PERFORMANCE INDICATOR (KPI)',
+    title: (caller.role === 'superadmin_prp' && params.title)
+      ? String(params.title).slice(0, 160)
+      : (caller.role === 'spi' && !isOwnSpiScope
+          ? 'REKAPITULASI VERIFIKASI SPI - CAPAIAN KPI & EVIDEN DISAHKAN'
+          : 'LAPORAN CAPAIAN KEY PERFORMANCE INDICATOR (KPI)'),
     period: targetForm?.period || requestedPeriod,
-    scopeLabel: isOwnSpiScope
-      ? 'KPI Mandiri Unit SPI'
-      : caller.role === 'spi'
-        ? 'Seluruh Unit Disahkan Admin'
-        : caller.role === 'superadmin_prp'
-          ? (requestedUnitEmail || 'Seluruh Unit Kerja ITPLN')
-          : (caller.unit || caller.name || caller.email),
+    scopeLabel: (caller.role === 'superadmin_prp' && params.scopeLabel)
+      ? String(params.scopeLabel).slice(0, 120)
+      : defaultScopeLabel,
     generatedBy: `${caller.name || caller.email} (${caller.role === 'superadmin_prp' ? 'Admin' : caller.role.toUpperCase()})`,
     generatedAt: new Date().toLocaleString('id-ID'),
     approvalStatus,
@@ -375,16 +511,99 @@ export async function handleApiRequest(req, res) {
   try {
     if (pathname === '/api/v1/health' && req.method === 'GET') {
       const chain = verifyAuditChain();
-      sendJson(res, 200, {
-        ok: true,
-        service: 'performa-itpln-backend',
-        version: '1.0.0',
-        database: 'sqlite-wal-acid',
-        auditChain: chain,
-        realtime: getRealtimeStats(),
-        rateLimiter: getRateLimiterTelemetry(),
-        serverTime: new Date().toISOString(),
-      });
+      const dbTelemetry = getDatabaseTelemetry();
+      sendJson(
+        res,
+        200,
+        {
+          ok: Boolean(dbTelemetry.integrityOk),
+          service: 'performa-itpln-backend',
+          version: '1.0.0',
+          appVersion: getAppVersionInfo(),
+          database: dbTelemetry,
+          auditChain: chain,
+          realtime: getRealtimeStats(),
+          rateLimiter: getRateLimiterTelemetry(),
+          uptimeSec: Math.floor(process.uptime()),
+          serverTime: new Date().toISOString(),
+        },
+        { 'Cache-Control': 'no-store, max-age=0' },
+      );
+      return true;
+    }
+
+    if (pathname === '/api/v1/public/meta' && req.method === 'GET') {
+      const meta = getPublicPortalMetadata();
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          ...meta,
+          appVersion: getAppVersionInfo(),
+          serverTime: new Date().toISOString(),
+        },
+        { 'Cache-Control': 'no-store, max-age=0' },
+      );
+      return true;
+    }
+
+    if (pathname === '/api/v1/system/status' && req.method === 'GET') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk memeriksa status sistem.' });
+        return true;
+      }
+      if (caller.role !== 'superadmin_prp') {
+        sendJson(res, 403, { ok: false, error: 'Hanya Admin yang dapat melihat diagnostik penuh basis data.' });
+        return true;
+      }
+      const dbTelemetry = getDatabaseTelemetry();
+      const chain = verifyAuditChain();
+      sendJson(
+        res,
+        200,
+        {
+          ok: Boolean(dbTelemetry.integrityOk),
+          service: 'performa-itpln-backend',
+          nodeVersion: process.version,
+          uptimeSec: Math.floor(process.uptime()),
+          appVersion: getAppVersionInfo(),
+          database: dbTelemetry,
+          auditChain: chain,
+          realtime: getRealtimeStats(),
+          rateLimiter: getRateLimiterTelemetry(),
+          serverTime: new Date().toISOString(),
+        },
+        { 'Cache-Control': 'no-store, max-age=0' },
+      );
+      return true;
+    }
+
+    if (pathname === '/api/v1/system/checkpoint' && req.method === 'POST') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk menjalankan checkpoint basis data.' });
+        return true;
+      }
+      if (caller.role !== 'superadmin_prp') {
+        sendJson(res, 403, { ok: false, error: 'Hanya Admin yang dapat menjalankan verifikasi & checkpoint basis data.' });
+        return true;
+      }
+      const result = runDatabaseCheckpoint(caller.email, ip);
+      const chain = verifyAuditChain();
+      sendJson(
+        res,
+        result.ok ? 200 : 500,
+        {
+          ...result,
+          auditChain: chain,
+          realtime: getRealtimeStats(),
+          appVersion: getAppVersionInfo(),
+          serverTime: new Date().toISOString(),
+        },
+        { 'Cache-Control': 'no-store, max-age=0' },
+      );
       return true;
     }
 
@@ -402,6 +621,10 @@ export async function handleApiRequest(req, res) {
 
       if (!email || !password) {
         sendJson(res, 400, { ok: false, error: 'Email dan kata sandi wajib diisi.' });
+        return true;
+      }
+      if (password.length > 256) {
+        sendJson(res, 400, { ok: false, error: 'Kata sandi melebihi batas panjang maksimum (256 karakter).' });
         return true;
       }
 
@@ -590,6 +813,10 @@ export async function handleApiRequest(req, res) {
       const body = await readJsonBody(req);
       const newPassword = String(body?.newPassword || '');
       const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
+      if (newPassword.length > 256 || currentPassword.length > 256) {
+        sendJson(res, 400, { ok: false, error: 'Kata sandi melebihi batas panjang maksimum (256 karakter).' });
+        return true;
+      }
       const sysConfig = readKvStore('prp_system_config', {}).value || {};
       const minLen = Number(sysConfig.minimumPasswordLength ?? sysConfig.passwordMinLength) || 8;
       if (newPassword.length < minLen) {
@@ -608,6 +835,7 @@ export async function handleApiRequest(req, res) {
         }
       }
       const updatedUser = changeUserPasswordByEmail(caller.email, newPassword, caller.jti);
+      notifyRevokedSessions(caller.email, caller.jti, 'Kata sandi akun telah diperbarui pada sesi lain.');
       const syncedUsers = listAllUsers();
       writeKvStore('prp_users', syncedUsers, caller.email);
       sendJson(res, 200, { ok: true, user: updatedUser });
@@ -666,6 +894,7 @@ export async function handleApiRequest(req, res) {
         {
           ok: true,
           authenticatedAs: { email: caller.email, role: caller.role, picCodes: caller.picCodes },
+          appVersion: getAppVersionInfo(),
           ...digest,
         },
         { 'Cache-Control': 'no-store, max-age=0' },
@@ -687,7 +916,28 @@ export async function handleApiRequest(req, res) {
       const rawRecipients = Array.isArray(body.toEmails)
         ? body.toEmails
         : (Array.isArray(body.recipients) ? body.recipients : []);
-      const recipients = rawRecipients.filter(Boolean).slice(0, 30);
+      const recipients = rawRecipients.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean).slice(0, 30);
+      if (caller.role !== 'superadmin_prp' && recipients.length > 0) {
+        const registeredEmails = new Set(
+          listAllUsers()
+            .filter((u) => u.status !== 'Nonaktif')
+            .map((u) => String(u.email || '').trim().toLowerCase()),
+        );
+        const hasUnregisteredRecipient = recipients.some((addr) => !registeredEmails.has(addr));
+        if (hasUnregisteredRecipient) {
+          appendAuditLog(
+            'SECURITY_VIOLATION',
+            `Percobaan pengiriman email ke alamat luar direktori resmi oleh ${caller.email}`,
+            caller.email,
+            ip,
+          );
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Akses ditolak: Akun unit hanya dapat mengirim notifikasi ke alamat email akun resmi terdaftar ITPLN.',
+          });
+          return true;
+        }
+      }
       const subject = String(body.subject || '[PERFORMA ITPLN] Pemberitahuan Sistem Kinerja').slice(0, 200);
       const textBody = String(body.body || '').slice(0, 4000);
       const mailId = String(body.id || `mail_${Date.now()}`);
@@ -809,18 +1059,23 @@ export async function handleApiRequest(req, res) {
         return true;
       }
       const body = req.method === 'POST' ? await readJsonBody(req) : {};
+      const rawConfirmed = body?.confirmedOnly ?? urlObj.searchParams.get('confirmedOnly');
+      const confirmedOnly = rawConfirmed === true || rawConfirmed === 'true' || rawConfirmed === '1';
       const params = {
         period: body?.period || urlObj.searchParams.get('period') || '2026',
         unitEmail: body?.unitEmail || urlObj.searchParams.get('unitEmail') || '',
         scope: body?.scope || urlObj.searchParams.get('scope') || '',
+        confirmedOnly,
+        title: body?.title || '',
+        scopeLabel: body?.scopeLabel || body?.unitLabel || '',
       };
       const serverBuilt = buildServerKpiReportPayload(caller, params);
-      const finalPayload = Array.isArray(body?.rows) && body.rows.length > 0 && caller.role !== 'spi'
+      const finalPayload = Array.isArray(body?.rows) && body.rows.length > 0 && caller.role === 'superadmin_prp'
         ? {
             ...serverBuilt,
             title: body.title || serverBuilt.title,
             period: body.period || serverBuilt.period,
-            scopeLabel: body.scopeLabel || serverBuilt.scopeLabel,
+            scopeLabel: body.scopeLabel || body.unitLabel || serverBuilt.scopeLabel,
             approvalStatus: body.approvalStatus || serverBuilt.approvalStatus,
             totalScore: body.totalScore ?? serverBuilt.totalScore,
             rows: body.rows,
@@ -829,10 +1084,18 @@ export async function handleApiRequest(req, res) {
 
       const pdfBuffer = generateKpiPdfBuffer(finalPayload);
       const safeSlug = String(finalPayload.period || '2026').replace(/[^a-zA-Z0-9_-]+/g, '-');
+      const safeScope = String(finalPayload.scopeLabel || '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 42);
+      const pdfFileName = safeScope
+        ? `Laporan-KPI-ITPLN-${safeScope}-${safeSlug}.pdf`
+        : `Laporan-KPI-ITPLN-${safeSlug}.pdf`;
       appendAuditLog('LAPORAN_PDF_DIUNDUH', `Ekspor PDF KPI periode ${finalPayload.period} (${finalPayload.scopeLabel})`, caller.email, ip);
       res.writeHead(200, {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="Laporan-KPI-ITPLN-${safeSlug}.pdf"`,
+        'Content-Disposition': `attachment; filename="${pdfFileName}"`,
         'Content-Length': String(pdfBuffer.length),
         'Cache-Control': 'no-store',
       });
@@ -847,18 +1110,23 @@ export async function handleApiRequest(req, res) {
         return true;
       }
       const body = req.method === 'POST' ? await readJsonBody(req) : {};
+      const rawConfirmed = body?.confirmedOnly ?? urlObj.searchParams.get('confirmedOnly');
+      const confirmedOnly = rawConfirmed === true || rawConfirmed === 'true' || rawConfirmed === '1';
       const params = {
         period: body?.period || urlObj.searchParams.get('period') || '2026',
         unitEmail: body?.unitEmail || urlObj.searchParams.get('unitEmail') || '',
         scope: body?.scope || urlObj.searchParams.get('scope') || '',
+        confirmedOnly,
+        title: body?.title || '',
+        scopeLabel: body?.scopeLabel || body?.unitLabel || '',
       };
       const serverBuilt = buildServerKpiReportPayload(caller, params);
-      const finalPayload = Array.isArray(body?.rows) && body.rows.length > 0 && caller.role !== 'spi'
+      const finalPayload = Array.isArray(body?.rows) && body.rows.length > 0 && caller.role === 'superadmin_prp'
         ? {
             ...serverBuilt,
             title: body.title || serverBuilt.title,
             period: body.period || serverBuilt.period,
-            scopeLabel: body.scopeLabel || serverBuilt.scopeLabel,
+            scopeLabel: body.scopeLabel || body.unitLabel || serverBuilt.scopeLabel,
             approvalStatus: body.approvalStatus || serverBuilt.approvalStatus,
             totalScore: body.totalScore ?? serverBuilt.totalScore,
             rows: body.rows,
@@ -867,10 +1135,18 @@ export async function handleApiRequest(req, res) {
 
       const excelBuffer = generateKpiExcelBuffer(finalPayload);
       const safeSlug = String(finalPayload.period || '2026').replace(/[^a-zA-Z0-9_-]+/g, '-');
+      const safeScope = String(finalPayload.scopeLabel || '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 42);
+      const xlsFileName = safeScope
+        ? `Rekap-KPI-ITPLN-${safeScope}-${safeSlug}.xls`
+        : `Rekap-KPI-ITPLN-${safeSlug}.xls`;
       appendAuditLog('LAPORAN_EXCEL_DIUNDUH', `Ekspor Excel KPI periode ${finalPayload.period} (${finalPayload.scopeLabel})`, caller.email, ip);
       res.writeHead(200, {
         'Content-Type': 'application/vnd.ms-excel; charset=utf-8',
-        'Content-Disposition': `attachment; filename="Rekap-KPI-ITPLN-${safeSlug}.xls"`,
+        'Content-Disposition': `attachment; filename="${xlsFileName}"`,
         'Content-Length': String(excelBuffer.length),
         'Cache-Control': 'no-store',
       });
@@ -1007,21 +1283,106 @@ export async function handleApiRequest(req, res) {
               (Array.isArray(existingList) ? existingList : []).forEach((item) => {
                 if (item?.id) mergedMap.set(item.id, item);
               });
+              const callerEmailLower = caller.email.toLowerCase();
+              if (caller.role !== 'superadmin_prp') {
+                const newIncoming = incomingVal.filter((item) => item?.id && !mergedMap.has(item.id));
+                if (storeKey === 'prp_notifications_v1' && newIncoming.length > 0) {
+                  const hasIllegalUnitNotif = newIncoming.some((n) => {
+                    const rawActor = String(n.actorEmail || '').trim().toLowerCase();
+                    const actorOk = !rawActor || rawActor === callerEmailLower;
+                    const tType = String(n.targetType || '').toUpperCase();
+                    const tVal = String(n.targetValue || '').trim().toLowerCase();
+                    const targetOk =
+                      (tType === 'ROLE' && tVal === 'superadmin_prp')
+                      || (tType === 'USER' && tVal === 'admin@itpln.ac.id')
+                      || (Boolean(n.includeSuperadmin) && tType !== 'ALL' && tType !== 'PIC');
+                    const kindOk = n.kind !== 'BROADCAST' && n.kind !== 'REVISION';
+                    return !actorOk || !targetOk || !kindOk;
+                  });
+                  if (hasIllegalUnitNotif) {
+                    db.exec('ROLLBACK TO SAVEPOINT sp_sync_push');
+                    db.exec('RELEASE SAVEPOINT sp_sync_push');
+                    appendAuditLog(
+                      'SECURITY_VIOLATION',
+                      `Percobaan penerbitan notifikasi lintas unit tidak sah oleh ${caller.email}`,
+                      caller.email,
+                      ip,
+                    );
+                    sendJson(res, 403, {
+                      ok: false,
+                      error: 'Akses ditolak: Akun unit hanya diizinkan mengirim notifikasi pengajuan kepada Admin.',
+                    });
+                    return true;
+                  }
+                }
+                if (storeKey === 'prp_email_outbox_v1' && newIncoming.length > 0) {
+                  const registeredEmails = new Set(
+                    listAllUsers()
+                      .filter((u) => u.status !== 'Nonaktif')
+                      .map((u) => String(u.email || '').trim().toLowerCase()),
+                  );
+                  const hasIllegalOutbox = newIncoming.some((m) => {
+                    const actorOk = !m.actorEmail || String(m.actorEmail).trim().toLowerCase() === callerEmailLower;
+                    const toList = Array.isArray(m.toEmails) ? m.toEmails : [];
+                    const recipientsOk = toList.every((addr) => registeredEmails.has(String(addr || '').trim().toLowerCase()));
+                    return !actorOk || !recipientsOk;
+                  });
+                  if (hasIllegalOutbox) {
+                    db.exec('ROLLBACK TO SAVEPOINT sp_sync_push');
+                    db.exec('RELEASE SAVEPOINT sp_sync_push');
+                    appendAuditLog(
+                      'SECURITY_VIOLATION',
+                      `Percobaan pencatatan outbox email tidak sah oleh ${caller.email}`,
+                      caller.email,
+                      ip,
+                    );
+                    sendJson(res, 403, {
+                      ok: false,
+                      error: 'Akses ditolak: Entri outbox email tidak valid untuk otoritas unit.',
+                    });
+                    return true;
+                  }
+                }
+              }
+
               const newNotificationItems = [];
               incomingVal.forEach((item) => {
                 if (!item?.id) return;
                 const prev = mergedMap.get(item.id);
                 if (!prev) {
-                  mergedMap.set(item.id, item);
+                  const normalizedNew = caller.role === 'superadmin_prp'
+                    ? item
+                    : { ...item, actorEmail: caller.email };
+                  mergedMap.set(item.id, normalizedNew);
                   if (storeKey === 'prp_notifications_v1') {
-                    newNotificationItems.push(item);
+                    newNotificationItems.push(normalizedNew);
                   }
-                } else {
+                } else if (storeKey === 'prp_email_outbox_v1') {
+                  const preserveGatewayStatus = ['TERKIRIM_GATEWAY', 'GAGAL_GATEWAY', 'TERCATAT_OUTBOX_AUDIT'].includes(prev.status)
+                    && (!item.status || item.status === 'TERCATAT_AUDIT_EMAIL' || item.status === 'TERCATAT_OUTBOX_AUDIT');
+                  if (caller.role === 'superadmin_prp') {
+                    mergedMap.set(item.id, {
+                      ...prev,
+                      ...item,
+                      status: preserveGatewayStatus ? prev.status : (item.status || prev.status),
+                      deliveryStatus: preserveGatewayStatus ? (prev.deliveryStatus || item.deliveryStatus) : (item.deliveryStatus || prev.deliveryStatus),
+                    });
+                  } else {
+                    mergedMap.set(item.id, prev);
+                  }
+                } else if (caller.role === 'superadmin_prp') {
                   const readBy = Array.from(new Set([
                     ...(Array.isArray(prev.readBy) ? prev.readBy : []),
                     ...(Array.isArray(item.readBy) ? item.readBy : []),
                   ]));
                   mergedMap.set(item.id, { ...prev, ...item, readBy });
+                } else {
+                  const prevReadBy = Array.isArray(prev.readBy) ? prev.readBy : [];
+                  const wantsSelfRead = Array.isArray(item.readBy)
+                    && item.readBy.some((r) => String(r || '').trim().toLowerCase() === callerEmailLower);
+                  const alreadyRead = prevReadBy.some((r) => String(r || '').trim().toLowerCase() === callerEmailLower);
+                  const readBy = wantsSelfRead && !alreadyRead ? [...prevReadBy, callerEmailLower] : prevReadBy;
+                  mergedMap.set(item.id, { ...prev, readBy });
                 }
               });
               const mergedList = Array.from(mergedMap.values())
@@ -1056,7 +1417,29 @@ export async function handleApiRequest(req, res) {
             }
             let valueToPersist = incomingVal;
             if (storeKey === 'prp_users' && Array.isArray(incomingVal)) {
+              const priorUsersByEmail = new Map(
+                listAllUsers().map((u) => [String(u.email || '').toLowerCase(), u]),
+              );
               valueToPersist = syncUsersListFromAdmin(incomingVal, caller.email);
+              incomingVal.forEach((u) => {
+                const email = String(u?.email || '').trim().toLowerCase();
+                if (!email || email === caller.email.toLowerCase()) return;
+                const prior = priorUsersByEmail.get(email);
+                const rawPw = typeof u.password === 'string' ? u.password : '';
+                const pwResetByAdmin = Boolean(
+                  prior
+                  && rawPw
+                  && rawPw !== '********'
+                  && (u.passwordUpdatedByAdmin === true || rawPw !== 'password' || (u.mustChangePassword === true && !prior.mustChangePassword)),
+                );
+                if (u._deleted === true || u.deleted === true) {
+                  notifyRevokedSessions(email, null, 'Akun pengguna telah dihapus oleh Administrator.');
+                } else if (u.status === 'Nonaktif') {
+                  notifyRevokedSessions(email, null, 'Akun ini telah dinonaktifkan oleh Administrator.');
+                } else if (pwResetByAdmin) {
+                  notifyRevokedSessions(email, null, 'Kata sandi akun telah direset oleh Administrator. Silakan masuk kembali.');
+                }
+              });
             }
             const result = writeKvStore(storeKey, valueToPersist, caller.email);
             if (result.changed) {
@@ -1094,9 +1477,9 @@ export async function handleApiRequest(req, res) {
                 valueToWrite = {
                   ...existingRecord.value,
                   ...incomingVal,
-                  submissions: { ...(existingRecord.value.submissions || {}), ...(incomingVal.submissions || {}) },
-                  evidence: { ...(existingRecord.value.evidence || {}), ...(incomingVal.evidence || {}) },
-                  drafts: { ...(existingRecord.value.drafts || {}), ...(incomingVal.drafts || {}) },
+                  submissions: mergeUnitRecordMapsByRecency(existingRecord.value.submissions, incomingVal.submissions),
+                  evidence: mergeEvidenceMapsByRecency(existingRecord.value.evidence, incomingVal.evidence),
+                  drafts: mergeUnitRecordMapsByRecency(existingRecord.value.drafts, incomingVal.drafts),
                 };
               }
               const result = writeKvStore(storeKey, valueToWrite, caller.email);
@@ -1232,7 +1615,7 @@ export async function handleApiRequest(req, res) {
         updatedKeys,
         stores: responseStores,
         meta,
-        audit: listAuditLogs(80),
+        audit: filterAuditLogsForCaller(listAuditLogs(80), caller),
         serverTime: new Date().toISOString(),
       });
       return true;
@@ -1357,6 +1740,7 @@ export async function handleApiRequest(req, res) {
       }
       const removed = deleteUserByEmail(targetEmail, caller.email);
       if (removed) {
+        notifyRevokedSessions(targetEmail, null, 'Akun pengguna telah dihapus oleh Administrator.');
         const syncedUsers = listAllUsers();
         writeKvStore('prp_users', syncedUsers, caller.email);
         publishRealtimeEvent('state:updated', {

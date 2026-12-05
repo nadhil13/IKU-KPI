@@ -21,7 +21,7 @@ import {
   createId, normalizeKpiSections, publishKpiSections, readKpiHistory, readPublishedKpiConfig,
   validateKpiSections, computeKpiItem, formatIndonesianNumber, buildKpiCellDirectory, itemRefPrefix,
   readMasterPicCatalog, normalizePicCode, normalizePicCodes, readKpiValidationRules, saveKpiValidationRules,
-  computeKpiExcelRowMap, resolveItemPicRoles, getKpiAchievementMeta,
+  computeKpiExcelRowMap, resolveItemPicRoles, getKpiAchievementMeta, clampInstitutionTotalScore,
   formatPresetExcelFormula, toExcelFormulaExpr, remapFormulasOnStructureChange,
 } from '../kpiSchema';
 import { compileFormula, describeKpiFormula, validateKpiFormula } from '../formulaEngine';
@@ -32,6 +32,7 @@ import {
   listKpiPeriodsWithStatus,
   syncPeriodMasterTable,
   getFormForPeriod,
+  doesFormMatchPeriod,
 } from '../kpiWorkflowStore';
 import './KPITableDesigner.css';
 
@@ -129,11 +130,17 @@ function initialSections() {
   }
 }
 
-function Cell({ value, onChange, multiline = false, className = '', ...props }) {
+const toFieldName = (text, fallback = 'kpi_cell') => (
+  String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || fallback
+);
+
+function Cell({ value, onChange, multiline = false, className = '', name, ...props }) {
   const Tag = multiline ? 'textarea' : 'input';
+  const resolvedName = name || toFieldName(props['aria-label'], 'kpi_cell');
   return (
     <Tag
       {...props}
+      name={resolvedName}
       rows={multiline ? 1 : undefined}
       className={`cell-input ${className}`}
       value={value ?? ''}
@@ -201,15 +208,20 @@ export default function KPITableDesigner() {
   const selectedPeriodMeta = useMemo(() => {
     const clean = String(periodString || '').trim();
     if (!clean) return null;
+    const lower = clean.toLowerCase();
     return (
       periodsList.find(
         (p) =>
-          String(p.id) === clean ||
-          String(p.year || '') === clean ||
-          String(p.label || '') === clean ||
-          String(p.label || p.name || '').includes(clean) ||
-          String(p.id || '').includes(clean)
-      ) || null
+          String(p.id || '').toLowerCase() === lower ||
+          String(p.year || '').toLowerCase() === lower ||
+          String(p.label || '').toLowerCase() === lower
+      ) ||
+      periodsList.find(
+        (p) =>
+          String(p.label || p.name || '').toLowerCase().includes(lower) ||
+          String(p.id || '').toLowerCase().includes(lower)
+      ) ||
+      null
     );
   }, [periodsList, periodString]);
 
@@ -270,7 +282,9 @@ export default function KPITableDesigner() {
     return map;
   }, [normalized, simValues]);
 
-  const totalScore = [...results.values()].reduce((sum, result) => sum + (result.weightedScore || 0), 0);
+  const totalScore = clampInstitutionTotalScore(
+    [...results.values()].reduce((sum, result) => sum + (result.weightedScore || 0), 0),
+  );
   const totalRows = normalized.reduce((sum, section) => sum + section.items.length, 0);
   const activeUnitCount = useMemo(() => (picCatalog.length >= 0 ? getKpiUnits().length : 0), [picCatalog]);
 
@@ -318,7 +332,7 @@ export default function KPITableDesigner() {
         const targetPeriod = String(periodString || '').trim();
         const isCurrentActivePeriod = !selectedPeriodMeta || selectedPeriodMeta.isOpenForInput;
         if (isCurrentActivePeriod) {
-          publishKpiSections(normalized, { actor, note: 'Live sync', snapshot: false });
+          publishKpiSections(normalized, { actor, period: targetPeriod || undefined, note: 'Live sync', snapshot: false });
         }
         syncActiveKpiFormSections(normalized, { actor, period: targetPeriod || undefined });
       } catch {
@@ -365,7 +379,7 @@ export default function KPITableDesigner() {
 
   useGSAP(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    gsap.fromTo('.sheet-shell', { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.45, ease: 'expo.out', clearProps: 'all' });
+    gsap.fromTo('.sheet-shell', { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.45, ease: 'expo.out', clearProps: 'transform,opacity' });
   }, { scope: rootRef, dependencies: [showPreview] });
 
   const focusSection = (si) => {
@@ -385,7 +399,7 @@ export default function KPITableDesigner() {
     const actor = currentUser?.email || 'Superadmin PRP';
     const targetPeriod = String(periodString || '').trim();
     try {
-      publishKpiSections(clean, { actor, note: feedbackMessage || 'Sinkronisasi baris realtime', snapshot: false });
+      publishKpiSections(clean, { actor, period: targetPeriod || undefined, note: feedbackMessage || 'Sinkronisasi baris realtime', snapshot: false });
       syncActiveKpiFormSections(clean, { actor, period: targetPeriod || undefined });
       if (feedbackMessage) notify(feedbackMessage);
     } catch {
@@ -463,16 +477,7 @@ export default function KPITableDesigner() {
       return;
     }
     if (currentRoles.primaryPic.toLowerCase() === code.toLowerCase()) {
-      const promoted = currentRoles.coPics[0] || '';
-      const remainingCo = currentRoles.coPics.slice(1);
-      const nextPics = promoted ? [promoted, ...remainingCo] : [];
-      patchItemById(item.id, {
-        primaryPic: promoted,
-        coPics: remainingCo,
-        pics: nextPics,
-        picDisplay: nextPics.join(', '),
-        picClearedByAdmin: nextPics.length === 0,
-      });
+      notify('PIC Utama dilindungi pada daftar Co-PIC. Gunakan pilihan "1. PIC Utama" untuk mengganti unit penanggung jawab utama.');
       return;
     }
     const exists = currentRoles.coPics.some((c) => c.toLowerCase() === code.toLowerCase());
@@ -585,18 +590,59 @@ export default function KPITableDesigner() {
     );
   };
 
+  const unmergeNoGroupFromAnchor = (si, anchorIdx) => {
+    editItems(
+      si,
+      (items) => {
+        const next = [...items];
+        for (let j = anchorIdx + 1; j < next.length; j += 1) {
+          if (!next[j].hideExcelNo) break;
+          next[j] = { ...next[j], hideExcelNo: false };
+        }
+        return next;
+      },
+      `Merge Sel Nomor mulai baris ${normalized[si]?.code}.${normalized[si]?.items?.[anchorIdx]?.no || anchorIdx + 1} dibatalkan (Unmerge).`,
+    );
+  };
+
+  const unmergeIndikatorGroupFromAnchor = (si, anchorIdx) => {
+    editItems(
+      si,
+      (items) => {
+        const next = [...items];
+        for (let j = anchorIdx + 1; j < next.length; j += 1) {
+          if (!next[j].hideIndikatorCell) break;
+          next[j] = { ...next[j], hideIndikatorCell: false };
+        }
+        return next;
+      },
+      `Merge Sel Indikator mulai baris ${normalized[si]?.code}.${normalized[si]?.items?.[anchorIdx]?.no || anchorIdx + 1} dibatalkan (Unmerge).`,
+    );
+  };
+
   const handleLoadPeriodStructure = (targetPeriod) => {
     const clean = String(targetPeriod || periodString || '').trim();
     if (!clean) return;
     hasUserEditedRef.current = false;
     setPeriodString(clean);
-    const periodForm = getFormForPeriod(clean);
+    const periodForm = getFormForPeriod(clean, undefined, { fallbackToLatest: false });
     if (periodForm?.sections?.length) {
       const migrated = migrate(clone(periodForm.sections));
       setSections(migrated);
-      notify(`Struktur master tabel historis periode ${clean} (${migrated.reduce((acc, s) => acc + s.items.length, 0)} baris) dimuat ke editor.`);
+      notify(`Struktur master tabel periode ${clean} (${migrated.reduce((acc, s) => acc + s.items.length, 0)} baris) dimuat ke editor.`);
     } else {
       notify(`Periode ${clean} dipilih. Gunakan "Sinkronkan Master Tabel ke Periode" untuk menyimpan struktur tahun ${clean}.`);
+    }
+  };
+
+  const handlePeriodInputChange = (rawPeriodValue) => {
+    hasUserEditedRef.current = false;
+    setPeriodString(rawPeriodValue);
+    const clean = String(rawPeriodValue || '').trim();
+    if (!clean) return;
+    const matchedForm = getFormForPeriod(clean, undefined, { fallbackToLatest: false });
+    if (matchedForm && doesFormMatchPeriod(matchedForm, clean) && matchedForm.sections?.length) {
+      setSections(migrate(clone(matchedForm.sections)));
     }
   };
 
@@ -795,7 +841,7 @@ export default function KPITableDesigner() {
   };
 
   const syncAllSectionWeightsToRows = () => {
-    setSections((current) => current.map((sec, idx) => {
+    applySectionsMutation((current) => current.map((sec, idx) => {
       const sum = validation.sectionSummaries[idx]?.itemSum ?? Math.abs(Number(sec.totalWeight) || 0);
       return { ...sec, totalWeight: sec.isPenaltySection ? -sum : sum };
     }));
@@ -811,7 +857,7 @@ export default function KPITableDesigner() {
     try {
       const actor = currentUser?.email || 'Superadmin PRP';
       const targetPeriod = String(periodString || '').trim();
-      const pub = publishKpiSections(normalized, { actor, snapshot: true, note: `Sinkronisasi struktur realtime (${totalRows} indikator)` });
+      const pub = publishKpiSections(normalized, { actor, snapshot: true, period: targetPeriod || undefined, note: `Sinkronisasi struktur realtime (${totalRows} indikator)` });
       const synced = syncActiveKpiFormSections(normalized, { actor, period: targetPeriod || undefined });
       setHistory(readKpiHistory());
       notify(
@@ -870,24 +916,29 @@ export default function KPITableDesigner() {
           <label className="designer-period" title="Pilih periode evaluasi berjalan (2025/2026)">
             <span>Periode</span>
             <select
+              name="designer_period_select"
               aria-label="Pilih periode tersedia"
-              value={selectedPeriodMeta ? selectedPeriodMeta.id : ''}
+              value={selectedPeriodMeta ? (selectedPeriodMeta.year || selectedPeriodMeta.id) : ''}
               onChange={(event) => {
                 if (event.target.value) handleLoadPeriodStructure(event.target.value);
               }}
               style={{ border: 'none', background: 'transparent', fontWeight: 700, color: '#072534', cursor: 'pointer' }}
             >
               <option value="">Kustom...</option>
-              {periodsList.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label && p.label !== p.id ? `${p.id} - ${p.label}` : p.id} ({p.isOpenForInput ? 'AKTIF - Terbuka' : 'TERKUNCI - Nonaktif'})
-                </option>
-              ))}
+              {periodsList.map((p) => {
+                const pVal = p.year || p.id;
+                return (
+                  <option key={p.id || pVal} value={pVal}>
+                    {p.label && p.label !== pVal ? `${pVal} - ${p.label}` : pVal} ({p.isOpenForInput ? 'AKTIF - Terbuka' : 'TERKUNCI - Nonaktif'})
+                  </option>
+                );
+              })}
             </select>
             <input
+              name="designer_period_input"
               aria-label="Ketik tahun periode"
               value={periodString}
-              onChange={(event) => setPeriodString(event.target.value)}
+              onChange={(event) => handlePeriodInputChange(event.target.value)}
               style={{ width: '68px' }}
             />
           </label>
@@ -960,6 +1011,7 @@ export default function KPITableDesigner() {
           <label className="designer-check" title="Saat aktif, penambahan atau perubahan baris otomatis muncul di form unit secara realtime">
             <input
               type="checkbox"
+              name="designer_live_sync"
               checked={liveSync}
               onChange={(event) => {
                 setLiveSync(event.target.checked);
@@ -970,6 +1022,7 @@ export default function KPITableDesigner() {
           <label className="designer-check" title="Buka periode target untuk pengisian unit saat sinkronisasi periode">
             <input
               type="checkbox"
+              name="designer_sync_open_period"
               checked={syncOpenPeriod}
               onChange={(event) => setSyncOpenPeriod(event.target.checked)}
             /> Buka periode saat sync
@@ -977,6 +1030,7 @@ export default function KPITableDesigner() {
           <label className="designer-check" title="Kunci periode tahun sebelumnya agar data historis tetap utuh dan tidak berubah">
             <input
               type="checkbox"
+              name="designer_sync_lock_previous"
               checked={syncLockPrevious}
               onChange={(event) => setSyncLockPrevious(event.target.checked)}
             /> Kunci periode lama (Arsip utuh)
@@ -990,6 +1044,7 @@ export default function KPITableDesigner() {
           <button type="button" onClick={() => setSimValues({})}><RotateCcw size={14} /> Kosongkan simulasi</button>
           <button
             type="button"
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => sheetScrollRef.current?.scrollBy({ left: -340, behavior: 'smooth' })}
             title="Geser tampilan tabel ke kiri"
           >
@@ -997,6 +1052,7 @@ export default function KPITableDesigner() {
           </button>
           <button
             type="button"
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => sheetScrollRef.current?.scrollBy({ left: 340, behavior: 'smooth' })}
             title="Geser tampilan tabel ke kanan (kolom Rumus, Capaian, Skor)"
           >
@@ -1029,6 +1085,7 @@ export default function KPITableDesigner() {
                   {activeCellCoord || (selected ? `I${selectedExcelMeta?.startRow || '-'}` : 'A1')}
                 </span>
                 <select
+                  name="designer_calc_type"
                   aria-label="Tipe perhitungan"
                   disabled={!selected}
                   value={selected?.calcType || ''}
@@ -1040,6 +1097,7 @@ export default function KPITableDesigner() {
                 <span className="fx"><Sigma size={14} /> fx</span>
                 <input
                   ref={formulaRef}
+                  name="designer_formula_expr"
                   className={`formula-input ${formulaError ? 'invalid' : ''}`}
                   aria-label="Rumus baris terpilih"
                   aria-invalid={Boolean(formulaError)}
@@ -1168,7 +1226,7 @@ export default function KPITableDesigner() {
                     <span className="hint">{CALC_TYPES[selected.calcType]?.expression}</span>
                   )}
                   <span className="hint pick-hint">
-                    <MousePointerClick size={13} /> {pickMode && formulaEditable ? 'Mode pilih sel aktif: klik sel di kolom E (Isian), F (Bobot), atau G (Target) pada baris mana pun.' : 'Klik kolom fx lalu klik sel di tabel seperti di Excel.'}
+                    <MousePointerClick size={13} /> {pickMode && formulaEditable ? 'Mode pilih sel aktif: klik sel di kolom E (Isian), F (Bobot), G (Target), J (Capaian), atau K (Skor) pada baris lain.' : 'Klik kolom fx lalu klik sel di tabel seperti di Excel.'}
                   </span>
                 </div>
               )}
@@ -1176,14 +1234,14 @@ export default function KPITableDesigner() {
                 <div className="formula-detail">
                   <label>
                     <span>Keterangan rumus (tampil ke unit kerja)</span>
-                    <input value={selected.formula ?? ''} onChange={(event) => patchItemById(selected.id, { formula: event.target.value })} />
+                    <input name="designer_formula_desc" value={selected.formula ?? ''} onChange={(event) => patchItemById(selected.id, { formula: event.target.value })} />
                   </label>
                   <label>
                     <span>PIC Utama (1 Unit Penanggung Jawab Input)</span>
                     <select
+                      name="designer_primary_pic"
                       value={selectedPicRoles.primaryPic}
                       onChange={(event) => setItemPrimaryPic(selected, event.target.value)}
-                      style={{ minHeight: '36px', padding: '.4rem .55rem', border: '1px solid var(--line-strong)', borderRadius: '5px', background: '#FFFFFF', color: '#072534', fontSize: '.76rem' }}
                     >
                       <option value="">- Pilih PIC Utama -</option>
                       {picCatalog.map((entry) => (
@@ -1194,6 +1252,7 @@ export default function KPITableDesigner() {
                   <label>
                     <span>Co-PIC Kolaborasi (hanya info, pisahkan koma)</span>
                     <input
+                      name="designer_co_pics"
                       value={selectedPicRoles.coPics.join(', ')}
                       placeholder="Contoh: BAG, PJM (tanpa input ganda)"
                       onChange={(event) => {
@@ -1214,6 +1273,7 @@ export default function KPITableDesigner() {
                   <label>
                     <span>Judul Grup Spanduk di Atas Baris (opsional, ala C.2)</span>
                     <input
+                      name="designer_group_banner"
                       value={selected.groupBannerTitle ?? ''}
                       placeholder="Contoh: Klasterisasi Perguruan Tinggi Menuju Mandiri"
                       onChange={(event) => patchItemById(selected.id, { groupBannerTitle: event.target.value })}
@@ -1222,13 +1282,14 @@ export default function KPITableDesigner() {
                   {selected.calcType === 'compliance_date_single' && (
                     <label>
                       <span>Batas waktu</span>
-                      <input type="date" value={selected.deadlineISO ?? ''} onChange={(event) => patchItemById(selected.id, { deadlineISO: event.target.value })} />
+                      <input name="designer_deadline_single" type="date" value={selected.deadlineISO ?? ''} onChange={(event) => patchItemById(selected.id, { deadlineISO: event.target.value })} />
                     </label>
                   )}
                   {selected.calcType === 'compliance_date_dual' && [0, 1].map((index) => (
                     <label key={index}>
                       <span>Batas semester {index + 1}</span>
                       <input
+                        name={`designer_deadline_sem_${index + 1}`}
                         type="date"
                         value={selected.deadlinesISO?.[index] ?? ''}
                         onChange={(event) => {
@@ -1371,11 +1432,11 @@ export default function KPITableDesigner() {
                         <td className="gutter" title={`Baris Excel ${secExcelRow} (Header Bagian ${section.code})`}>{secExcelRow}</td>
                         <td colSpan={COLUMNS.length + 1}>
                           <div className="section-bar">
-                            <input aria-label="Kode bagian" className="code" value={section.code} onChange={(event) => updateSection(si, { code: event.target.value.toUpperCase() })} />
-                            <input aria-label="Judul bagian" className="title" value={section.title} onChange={(event) => updateSection(si, { title: event.target.value })} />
+                            <input name={`section_code_${si}`} aria-label="Kode bagian" className="code" value={section.code} onChange={(event) => updateSection(si, { code: event.target.value.toUpperCase() })} />
+                            <input name={`section_title_${si}`} aria-label="Judul bagian" className="title" value={section.title} onChange={(event) => updateSection(si, { title: event.target.value })} />
                             <label className="mini">
                               Bobot bagian
-                              <input type="number" step="any" value={Math.abs(Number(section.totalWeight) || 0)} onChange={(event) => updateSection(si, { totalWeight: event.target.value })} />
+                              <input name={`section_weight_${si}`} type="number" step="any" value={Math.abs(Number(section.totalWeight) || 0)} onChange={(event) => updateSection(si, { totalWeight: event.target.value })} />
                             </label>
                             <span className={`sum ${weightMismatch ? 'warn' : ''}`} title="Jumlah bobot seluruh baris di bagian ini">
                               Total baris {formatIndonesianNumber(itemSum, 4)}
@@ -1392,7 +1453,7 @@ export default function KPITableDesigner() {
                               </button>
                             )}
                             <label className="designer-check">
-                              <input type="checkbox" checked={section.isPenaltySection} onChange={(event) => updateSection(si, { isPenaltySection: event.target.checked })} /> Penalti
+                              <input name={`section_penalty_${si}`} type="checkbox" checked={section.isPenaltySection} onChange={(event) => updateSection(si, { isPenaltySection: event.target.checked })} /> Penalti
                             </label>
                             <button
                               type="button"
@@ -1413,7 +1474,7 @@ export default function KPITableDesigner() {
                                   message: `Hapus bagian ${section.code} beserta seluruh indikatornya?`,
                                   confirmLabel: 'Ya, Hapus Bagian',
                                   danger: true,
-                                  onConfirm: () => setSections((current) => current.filter((_, index) => index !== si)),
+                                  onConfirm: () => applySectionsMutation((current) => current.filter((_, index) => index !== si)),
                                 })
                               }
                             >
@@ -1444,76 +1505,75 @@ export default function KPITableDesigner() {
                           const excelERef = `E${subExcelRow}`;
                           const excelFRef = `F${itemStartRow}`;
                           const excelGRef = `G${itemStartRow}`;
+                          const excelJRef = `J${itemStartRow}`;
+                          const excelKRef = `K${itemStartRow}`;
+                          const effNoSpan = item.excelNoRowSpan || span;
+                          const effIndSpan = item.indikatorRowSpan || span;
                           return (
                             <tr key={sub.key} className={`${rowClass} ${subi === 0 ? 'item-start' : ''}`} onFocusCapture={select} onClick={select}>
                               <td className="gutter" title={hasError ? rowIssues.map((issue) => issue.message).join('\n') : `Baris Excel ${subExcelRow}`}>{subExcelRow}</td>
                               {subi === 0 && (
                                 <>
-                                  <td rowSpan={span} style={{ background: item.hideExcelNo ? '#F8FAFC' : undefined }}>
-                                    <Cell
-                                      aria-label={`Nomor ${section.code}.${item.no}`}
-                                      className="center"
-                                      value={item.no}
-                                      onChange={(value) => updateItem(si, ii, { no: value, excelNo: value, hideExcelNo: false })}
-                                    />
-                                    {item.hideExcelNo && (
-                                      <button
-                                        type="button"
-                                        className="ghost"
-                                        onClick={() => toggleMergeNo(si, ii, item)}
-                                        title="Sel Nomor ini digabung (Merge) ke baris di atasnya. Klik untuk membatalkan merge (Unmerge)."
-                                        style={{
-                                          fontSize: '0.6rem',
-                                          padding: '1px 4px',
-                                          minHeight: '20px',
-                                          width: '100%',
-                                          color: '#094E68',
-                                          fontWeight: 700,
-                                        }}
-                                      >
-                                        <Split size={11} /> Merged (Unmerge)
-                                      </button>
-                                    )}
-                                  </td>
-                                  <td rowSpan={span} style={{ background: item.hideIndikatorCell ? '#F8FAFC' : undefined }}>
-                                    {item.groupBannerTitle && (
-                                      <div
-                                        style={{
-                                          fontSize: '0.64rem',
-                                          fontWeight: 800,
-                                          color: '#094E68',
-                                          padding: '2px 6px',
-                                          background: '#EDF3F6',
-                                          borderBottom: '1px solid #D8E4EA',
-                                        }}
-                                      >
-                                        Grup: {item.groupBannerTitle}
-                                      </div>
-                                    )}
-                                    <Cell
-                                      multiline
-                                      aria-label={`Indikator ${section.code}.${item.no}`}
-                                      value={item.indikator}
-                                      onChange={(value) => updateItem(si, ii, { indikator: value })}
-                                    />
-                                    {item.hideIndikatorCell && (
-                                      <button
-                                        type="button"
-                                        className="ghost"
-                                        onClick={() => toggleMergeIndikator(si, ii, item)}
-                                        title="Sel Indikator ini digabung (Merge) ke baris di atasnya. Klik untuk membatalkan merge (Unmerge)."
-                                        style={{
-                                          fontSize: '0.62rem',
-                                          padding: '2px 6px',
-                                          minHeight: '22px',
-                                          color: '#094E68',
-                                          fontWeight: 700,
-                                        }}
-                                      >
-                                        <Split size={11} /> Merged dg Baris Atas (Unmerge)
-                                      </button>
-                                    )}
-                                  </td>
+                                  {!item.hideExcelNo && (
+                                    <td rowSpan={effNoSpan} style={{ background: effNoSpan > span ? '#F8FAFC' : undefined }}>
+                                      <Cell
+                                        aria-label={`Nomor ${section.code}.${item.no}`}
+                                        className="center"
+                                        value={effNoSpan > span ? (item.excelNo || item.no) : item.no}
+                                        onChange={(value) => updateItem(si, ii, { no: value, excelNo: value, hideExcelNo: false })}
+                                      />
+                                      {effNoSpan > span && (
+                                        <button
+                                          type="button"
+                                          className="ghost merge-unmerge-btn"
+                                          onClick={(ev) => {
+                                            ev.stopPropagation();
+                                            unmergeNoGroupFromAnchor(si, ii);
+                                          }}
+                                          title="Sel Nomor ini digabung (Merge) dengan baris di bawahnya. Klik untuk membatalkan merge (Unmerge)."
+                                        >
+                                          <Split size={11} /> Merged (Unmerge)
+                                        </button>
+                                      )}
+                                    </td>
+                                  )}
+                                  {!item.hideIndikatorCell && (
+                                    <td rowSpan={effIndSpan} style={{ background: effIndSpan > span ? '#F8FAFC' : undefined }}>
+                                      {item.groupBannerTitle && (
+                                        <div
+                                          style={{
+                                            fontSize: '0.64rem',
+                                            fontWeight: 800,
+                                            color: '#094E68',
+                                            padding: '2px 6px',
+                                            background: '#EDF3F6',
+                                            borderBottom: '1px solid #D8E4EA',
+                                          }}
+                                        >
+                                          Grup: {item.groupBannerTitle}
+                                        </div>
+                                      )}
+                                      <Cell
+                                        multiline
+                                        aria-label={`Indikator ${section.code}.${item.no}`}
+                                        value={item.indikator}
+                                        onChange={(value) => updateItem(si, ii, { indikator: value })}
+                                      />
+                                      {effIndSpan > span && (
+                                        <button
+                                          type="button"
+                                          className="ghost merge-unmerge-btn"
+                                          onClick={(ev) => {
+                                            ev.stopPropagation();
+                                            unmergeIndikatorGroupFromAnchor(si, ii);
+                                          }}
+                                          title="Sel Indikator ini digabung (Merge) dengan baris di bawahnya. Klik untuk membatalkan merge (Unmerge)."
+                                        >
+                                          <Split size={11} /> Merged (Unmerge)
+                                        </button>
+                                      )}
+                                    </td>
+                                  )}
                                   <td rowSpan={span} className="pic-cell">
                                     <button
                                       type="button"
@@ -1570,6 +1630,7 @@ export default function KPITableDesigner() {
                                         <label style={{ display: 'grid', gap: '0.2rem', fontSize: '0.68rem', fontWeight: 700, color: '#072534' }}>
                                           1. PIC Utama (Penanggung Jawab Pengisian)
                                           <select
+                                            name={`pic_primary_${item.id}`}
                                             className="pic-popover-display"
                                             aria-label="Pilih PIC Utama"
                                             value={picRoles.primaryPic}
@@ -1585,6 +1646,7 @@ export default function KPITableDesigner() {
                                           2. Co-PIC (Kolaborasi / Informasi Tanpa Akun Ganda)
                                         </div>
                                         <input
+                                          name={`pic_search_${item.id}`}
                                           className="pic-popover-search"
                                           placeholder="Cari unit Co-PIC (mis. BAG, PJM)..."
                                           aria-label="Cari kode Co-PIC"
@@ -1599,13 +1661,14 @@ export default function KPITableDesigner() {
                                               <button
                                                 key={entry.code}
                                                 type="button"
+                                                disabled={isPrimary}
                                                 aria-pressed={isPrimary || isCo}
-                                                title={isPrimary ? `${entry.name} (PIC Utama saat ini)` : entry.name}
+                                                title={isPrimary ? `${entry.name} (PIC Utama saat ini - ubah melalui dropdown 1. PIC Utama di atas)` : entry.name}
                                                 className={`pic-option ${isPrimary || isCo ? 'active' : ''}`}
-                                                style={isPrimary ? { background: '#166534', borderColor: '#166534', color: '#FFFFFF' } : undefined}
+                                                style={isPrimary ? { background: '#166534', borderColor: '#166534', color: '#FFFFFF', opacity: 1, cursor: 'default' } : undefined}
                                                 onClick={() => toggleItemCoPic(item, entry.code)}
                                               >
-                                                {isPrimary ? <Check size={11} /> : <Plus size={11} />}
+                                                {isPrimary ? <Lock size={11} /> : isCo ? <Check size={11} /> : <Plus size={11} />}
                                                 {entry.code}{isPrimary ? ' (Utama)' : ''}
                                               </button>
                                             );
@@ -1634,7 +1697,7 @@ export default function KPITableDesigner() {
                                     <button
                                       type="button"
                                       title="Sisipkan isian di bawah"
-                                      onClick={() => editSubs(si, ii, (subs) => [...subs.slice(0, subi + 1), newSub(subi + 2), ...subs.slice(subi + 1)])}
+                                      onClick={() => editSubs(si, ii, (subs) => [...subs.slice(0, subi + 1), newSub(subs.length + 1), ...subs.slice(subi + 1)])}
                                     >
                                       <Plus size={12} />
                                     </button>
@@ -1723,13 +1786,24 @@ export default function KPITableDesigner() {
                                       </span>
                                     </button>
                                   </td>
-                                  <td rowSpan={span} className="result" style={{ color: capMeta.color }}>
+                                  <td
+                                    rowSpan={span}
+                                    className={`result ref-cell ${pickMode && formulaEditable && !isSelected ? 'pickable' : ''} ${referencedCells.has(excelJRef) ? 'is-ref' : ''}`}
+                                    style={{ color: capMeta.color }}
+                                    title={`Sel ${excelJRef} (Capaian %)`}
+                                    {...(!isSelected ? pickHandlers(excelJRef) : {})}
+                                  >
                                     {result?.ratioPercent == null ? '-' : `${formatIndonesianNumber(result.ratioPercent)}%`}
                                     {result?.ratioPercent != null && (
                                       <small style={{ color: capMeta.color, fontWeight: 700, textAlign: 'right' }}>{capMeta.label}</small>
                                     )}
                                   </td>
-                                  <td rowSpan={span} className="result">
+                                  <td
+                                    rowSpan={span}
+                                    className={`result ref-cell ${pickMode && formulaEditable && !isSelected ? 'pickable' : ''} ${referencedCells.has(excelKRef) ? 'is-ref' : ''}`}
+                                    title={`Sel ${excelKRef} (Skor Terbobot)`}
+                                    {...(!isSelected ? pickHandlers(excelKRef) : {})}
+                                  >
                                     {formatIndonesianNumber(result?.weightedScore)}
                                     {result?.extraNote && <small title={result.extraNote}>{result.extraNote}</small>}
                                   </td>
@@ -1859,6 +1933,7 @@ export default function KPITableDesigner() {
                   <label className="rule-field">
                     <span>Target Total Bobot Capaian Positif</span>
                     <input
+                      name="rule_target_positive_weight"
                       type="number"
                       step="any"
                       min="1"
@@ -1869,6 +1944,7 @@ export default function KPITableDesigner() {
                   <label className="rule-field">
                     <span>Kebijakan Selisih Total Bobot</span>
                     <select
+                      name="rule_total_weight_policy"
                       value={validationRules.totalWeightPolicy}
                       onChange={(e) => setValidationRules((prev) => ({ ...prev, totalWeightPolicy: e.target.value }))}
                     >
@@ -1880,6 +1956,7 @@ export default function KPITableDesigner() {
                   <label className="rule-field">
                     <span>Kebijakan Bobot Bagian vs Total Baris</span>
                     <select
+                      name="rule_section_weight_policy"
                       value={validationRules.sectionWeightPolicy}
                       onChange={(e) => setValidationRules((prev) => ({ ...prev, sectionWeightPolicy: e.target.value }))}
                     >
@@ -1895,6 +1972,7 @@ export default function KPITableDesigner() {
                     <label className="rule-field">
                       <span>Maks. Bobot Penalti</span>
                       <input
+                        name="rule_max_penalty_weight"
                         type="number"
                         step="any"
                         min="0"
@@ -1905,6 +1983,7 @@ export default function KPITableDesigner() {
                     <label className="rule-field">
                       <span>Kebijakan Penalti</span>
                       <select
+                        name="rule_penalty_weight_policy"
                         value={validationRules.penaltyWeightPolicy}
                         onChange={(e) => setValidationRules((prev) => ({ ...prev, penaltyWeightPolicy: e.target.value }))}
                       >
@@ -1917,6 +1996,7 @@ export default function KPITableDesigner() {
                   <label className="rule-field">
                     <span>Kebijakan Kelengkapan PIC per Baris</span>
                     <select
+                      name="rule_require_pic_policy"
                       value={validationRules.requirePicPolicy}
                       onChange={(e) => setValidationRules((prev) => ({ ...prev, requirePicPolicy: e.target.value }))}
                     >
@@ -1927,6 +2007,7 @@ export default function KPITableDesigner() {
                   </label>
                   <label className="designer-check" style={{ marginTop: '0.15rem' }}>
                     <input
+                      name="rule_require_evidence"
                       type="checkbox"
                       checked={Boolean(validationRules.requireEvidenceOnSubmit)}
                       onChange={(e) => setValidationRules((prev) => ({ ...prev, requireEvidenceOnSubmit: e.target.checked }))}
@@ -1935,6 +2016,7 @@ export default function KPITableDesigner() {
                   </label>
                   <label className="designer-check">
                     <input
+                      name="rule_require_formula_text"
                       type="checkbox"
                       checked={Boolean(validationRules.requireFormulaText)}
                       onChange={(e) => setValidationRules((prev) => ({ ...prev, requireFormulaText: e.target.checked }))}
@@ -1963,13 +2045,22 @@ export default function KPITableDesigner() {
                       title={`Pulihkan v${snapshot.version} ke draft`}
                       disabled={!snapshot.sections}
                       onClick={() => {
-                        const restored = migrate(clone(snapshot.sections));
-                        setSections(restored);
-                        setSimValues({});
-                        pushRealtimeStructureNow(restored, `v${snapshot.version} dipulihkan dan disinkronkan ke seluruh unit.`);
+                        setConfirmState({
+                          title: `Pulihkan Snapshot Konfigurasi v${snapshot.version}`,
+                          message: `Pulihkan struktur tabel ke snapshot v${snapshot.version} (${new Date(snapshot.publishedAt).toLocaleString('id-ID')})? Perubahan draft saat ini akan digantikan oleh snapshot tersebut.`,
+                          confirmLabel: 'Ya, Pulihkan Snapshot',
+                          danger: false,
+                          onConfirm: () => {
+                            const restored = migrate(clone(snapshot.sections));
+                            hasUserEditedRef.current = true;
+                            setSections(restored);
+                            setSimValues({});
+                            pushRealtimeStructureNow(restored, `Snapshot v${snapshot.version} dipulihkan dan disinkronkan ke seluruh unit.`);
+                          },
+                        });
                       }}
                     >
-                      <RotateCcw size={14} />
+                      <RotateCcw size={14} /> Pulihkan
                     </button>
                   </div>
                 )) : <p>Belum ada snapshot terpublikasi.</p>}
@@ -1985,6 +2076,7 @@ export default function KPITableDesigner() {
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="kpi-designer-confirm-title"
+            data-top-modal="true"
             onClick={(event) => {
               if (event.target === event.currentTarget) setConfirmState(null);
             }}

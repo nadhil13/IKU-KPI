@@ -64,9 +64,9 @@ export default function Footer() {
               NAVIGASI PORTAL KPI
             </h3>
             <ul style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', columnGap: '1.25rem', rowGap: '0.15rem' }}>
-              <li><Link to="/framework" style={footerLinkStyle}>Kerangka Strategis PDCA</Link></li>
-              <li><Link to="/guide" style={footerLinkStyle}>Panduan Pengisian KPI</Link></li>
-              <li><Link to="/documents" style={footerLinkStyle}>Spesifikasi &amp; Dokumen KPI</Link></li>
+              <li><Link to="/#beranda" style={footerLinkStyle}>Beranda</Link></li>
+              <li><Link to="/#kpi" style={footerLinkStyle}>Indikator KPI</Link></li>
+              <li><Link to="/#arsitektur" style={footerLinkStyle}>Arsitektur Peran</Link></li>
               <li><Link to="/glossary" style={footerLinkStyle}>Glosarium Kinerja</Link></li>
               <li><Link to="/faq" style={footerLinkStyle}>Pusat Bantuan &amp; FAQ</Link></li>
               <li><Link to="/login" style={{ ...footerLinkStyle, color: '#ffffff', fontWeight: 700 }}>Portal Masuk KPI</Link></li>

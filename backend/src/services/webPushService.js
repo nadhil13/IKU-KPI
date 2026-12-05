@@ -169,6 +169,58 @@ export function listPushSubscriptions() {
   return Array.isArray(existing) ? existing : [];
 }
 
+function validatePushEndpointUrl(endpoint) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(endpoint);
+  } catch {
+    throw Object.assign(new Error('Endpoint Web Push harus berupa URL yang valid.'), { status: 400 });
+  }
+
+  if (parsedUrl.username || parsedUrl.password) {
+    throw Object.assign(new Error('Endpoint Web Push tidak boleh menyertakan kredensial pada URL.'), { status: 400 });
+  }
+
+  const host = parsedUrl.hostname.toLowerCase();
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  const isLocalDevHost = !isProd && (host === 'localhost' || host === '127.0.0.1');
+
+  if (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && isLocalDevHost)) {
+    throw Object.assign(new Error('Endpoint Web Push wajib menggunakan protokol HTTPS.'), { status: 400 });
+  }
+
+  if (isLocalDevHost) {
+    return parsedUrl;
+  }
+
+  // Blokir seluruh literal IPv6, IPv4 (termasuk 169.254.*, 10.*, 172.16-31.*, 192.168.*, 127.*, 0.*),
+  // serta nama host jaringan internal agar tidak dapat disalahgunakan sebagai vektor SSRF.
+  const isIpv6Literal = host.startsWith('[') || host.includes(':');
+  const isIpv4Literal = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || /^0x[0-9a-f]+$/i.test(host) || /^\d+$/.test(host);
+  const isInternalDomain =
+    host === 'localhost'
+    || host === 'metadata.google.internal'
+    || !host.includes('.')
+    || host.endsWith('.local')
+    || host.endsWith('.internal')
+    || host.endsWith('.localhost')
+    || host.endsWith('.lan')
+    || host.endsWith('.home.arpa');
+
+  if (isIpv6Literal || isIpv4Literal || isInternalDomain) {
+    throw Object.assign(
+      new Error('Endpoint Web Push harus mengarah ke domain layanan push publik resmi melalui HTTPS.'),
+      { status: 400 },
+    );
+  }
+
+  if (parsedUrl.port && parsedUrl.port !== '443') {
+    throw Object.assign(new Error('Endpoint Web Push hanya mengizinkan port standar HTTPS (443).'), { status: 400 });
+  }
+
+  return parsedUrl;
+}
+
 export function savePushSubscription(subscription, caller = null) {
   const endpoint = String(subscription?.endpoint || '').trim();
   const p256dh = String(subscription?.keys?.p256dh || '').trim();
@@ -181,17 +233,7 @@ export function savePushSubscription(subscription, caller = null) {
     );
   }
 
-  let parsedUrl;
-  try {
-    parsedUrl = new URL(endpoint);
-  } catch {
-    throw Object.assign(new Error('Endpoint Web Push harus berupa URL yang valid.'), { status: 400 });
-  }
-  const isLocalhost = (parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1')
-    && process.env.NODE_ENV !== 'production';
-  if (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && isLocalhost)) {
-    throw Object.assign(new Error('Endpoint Web Push wajib menggunakan protokol HTTPS.'), { status: 400 });
-  }
+  validatePushEndpointUrl(endpoint);
 
   const list = listPushSubscriptions();
   const now = new Date().toISOString();
@@ -234,11 +276,13 @@ export async function sendWebPushNotification(subscription, payloadObj) {
   }
 
   try {
+    validatePushEndpointUrl(endpoint);
     const { body } = encryptWebPushPayload(payloadObj, subscription.keys);
     const { authorization } = createVapidAuthHeader(endpoint);
 
     const response = await fetch(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         Authorization: authorization,
         'Content-Encoding': 'aes128gcm',

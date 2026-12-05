@@ -2,21 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
+  Eye,
+  EyeOff,
   KeyRound,
   LockKeyhole,
   Mail,
   ShieldCheck,
   UserRound,
 } from 'lucide-react';
-import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
 import { useAuth } from '../../auth/hooks/useAuth';
+import { runArchitecturalMotion } from '../../../lib/smoothScroll';
 import { minimumPasswordLength } from '../adminStore';
 import { getRealtimeStatus, subscribeRealtimeStatus } from '../../../lib/realtimeSync';
 import './Profile.css';
-
-gsap.registerPlugin(ScrollTrigger);
 
 const accessRows = [
   { label: 'Modul KPI Unit Kerja & Bukti Eviden', key: 'kpi' },
@@ -32,6 +30,7 @@ export default function Profile() {
   const [currentPasswordInput, setCurrentPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showPasswords, setShowPasswords] = useState({ current: false, next: false, confirm: false });
   const [passwordStatus, setPasswordStatus] = useState(null);
 
   const displayName = nameDraft ?? (currentUser?.name || '');
@@ -43,40 +42,13 @@ export default function Profile() {
 
   useEffect(() => subscribeRealtimeStatus((next) => setRtStatus({ ...next })), []);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const scroller = document.querySelector('.internal-main-scroll');
-    const revealItems = gsap.utils.toArray('.profile-reveal', pageRef.current);
-
-    gsap.fromTo(
-      '.profile-hero-item',
-      { y: 18, opacity: 0 },
-      { y: 0, opacity: 1, duration: 0.65, stagger: 0.06, ease: 'expo.out', clearProps: 'transform' }
-    );
-
-    revealItems.forEach((item, index) => {
-      gsap.fromTo(
-        item,
-        { y: 26, opacity: 0 },
-        {
-          y: 0,
-          opacity: 1,
-          duration: 0.72,
-          delay: index * 0.04,
-          ease: 'expo.out',
-          clearProps: 'transform',
-          scrollTrigger: scroller
-            ? {
-                trigger: item,
-                scroller,
-                start: 'top 90%',
-                once: true,
-              }
-            : undefined,
-        }
-      );
+  useEffect(() => {
+    if (!pageRef.current) return undefined;
+    return runArchitecturalMotion(pageRef.current, {
+      heroSelector: '.profile-hero-item',
+      revealGroups: [{ selector: '.profile-reveal', stagger: 0.055 }],
     });
-  }, { scope: pageRef, dependencies: [currentUser?.id] });
+  }, [currentUser?.id]);
 
   const handleSubmit = (event) => {
     event.preventDefault();
@@ -169,18 +141,24 @@ export default function Profile() {
             </div>
           </div>
           <form className="profile-form" onSubmit={handleSubmit}>
-            <label>
+            <label htmlFor="profile-display-name">
               Nama Tampilan Resmi
-              <input value={displayName} onChange={(event) => setNameDraft(event.target.value)} required />
+              <input
+                id="profile-display-name"
+                name="displayName"
+                value={displayName}
+                onChange={(event) => setNameDraft(event.target.value)}
+                required
+              />
             </label>
-            <label>
-              Alamat Email Autentikasi
+            <div>
+              <span className="profile-field-caption">Alamat Email Autentikasi</span>
               <div className="profile-input-locked">
                 <Mail size={15} />
                 {currentUser?.email}
                 <span>TERKUNCI</span>
               </div>
-            </label>
+            </div>
             <button className="profile-submit" type="submit">
               <Check size={15} /> Simpan Perubahan Identitas
             </button>
@@ -201,17 +179,20 @@ export default function Profile() {
             </div>
           </div>
           <div className="profile-access-list">
-            {accessRows.map((row) => (
-              <div className="profile-access-row" key={row.key}>
-                <div>
-                  <span className="profile-access-dot" />
-                  {row.label}
+            {accessRows.map((row) => {
+              const permitted = canAccess(row.key);
+              return (
+                <div className="profile-access-row" key={row.key}>
+                  <div>
+                    {permitted && <span className="profile-access-dot" />}
+                    {row.label}
+                  </div>
+                  <span className={permitted ? 'profile-access-status is-active' : 'profile-access-status'}>
+                    {permitted ? 'DIIZINKAN' : 'DIBATASI'}
+                  </span>
                 </div>
-                <span className={canAccess(row.key) ? 'profile-access-status is-active' : 'profile-access-status'}>
-                  {canAccess(row.key) ? 'DIIZINKAN' : 'DIBATASI'}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
           <div className="profile-note">
             <KeyRound size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
@@ -265,36 +246,72 @@ export default function Profile() {
             </div>
           </div>
           <form className="profile-form" onSubmit={handlePasswordChange}>
-            <label>
+            <label htmlFor="profile-current-password">
               Kata Sandi Saat Ini
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={currentPasswordInput}
-                onChange={(e) => setCurrentPasswordInput(e.target.value)}
-                required
-              />
+              <div className="profile-password-field">
+                <input
+                  id="profile-current-password"
+                  name="currentPassword"
+                  type={showPasswords.current ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={currentPasswordInput}
+                  onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="profile-pw-toggle"
+                  aria-label={showPasswords.current ? 'Sembunyikan kata sandi saat ini' : 'Tampilkan kata sandi saat ini'}
+                  onClick={() => setShowPasswords((prev) => ({ ...prev, current: !prev.current }))}
+                >
+                  {showPasswords.current ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
             </label>
-            <label>
+            <label htmlFor="profile-new-password">
               Kata Sandi Baru (min. {minimumPasswordLength()} karakter)
-              <input
-                type="password"
-                autoComplete="new-password"
-                minLength={minimumPasswordLength()}
-                value={newPasswordInput}
-                onChange={(e) => setNewPasswordInput(e.target.value)}
-                required
-              />
+              <div className="profile-password-field">
+                <input
+                  id="profile-new-password"
+                  name="newPassword"
+                  type={showPasswords.next ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  minLength={minimumPasswordLength()}
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="profile-pw-toggle"
+                  aria-label={showPasswords.next ? 'Sembunyikan kata sandi baru' : 'Tampilkan kata sandi baru'}
+                  onClick={() => setShowPasswords((prev) => ({ ...prev, next: !prev.next }))}
+                >
+                  {showPasswords.next ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
             </label>
-            <label>
+            <label htmlFor="profile-confirm-password">
               Konfirmasi Kata Sandi Baru
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={confirmPasswordInput}
-                onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                required
-              />
+              <div className="profile-password-field">
+                <input
+                  id="profile-confirm-password"
+                  name="confirmPassword"
+                  type={showPasswords.confirm ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={confirmPasswordInput}
+                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="profile-pw-toggle"
+                  aria-label={showPasswords.confirm ? 'Sembunyikan konfirmasi kata sandi' : 'Tampilkan konfirmasi kata sandi'}
+                  onClick={() => setShowPasswords((prev) => ({ ...prev, confirm: !prev.confirm }))}
+                >
+                  {showPasswords.confirm ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
             </label>
             <button className="profile-submit" type="submit">
               <LockKeyhole size={15} /> Perbarui Kata Sandi

@@ -1,21 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Plus, Search, SlidersHorizontal, ShieldCheck, Pencil, Trash2, X, Check, KeyRound, Copy, Power, RotateCcw
+  Plus, Search, SlidersHorizontal, ShieldCheck, Pencil, Trash2, X, Check, KeyRound, Copy, Power, RotateCcw, Eye, EyeOff
 } from 'lucide-react';
 import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
 import { MOCK_ACCOUNTS, readMergedUsers } from '../../auth/authAccounts';
 import { useAuth } from '../../auth/hooks/useAuth';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
+import { prefersReducedMotion, runArchitecturalMotion } from '../../../lib/smoothScroll';
 import { normalizePicCodes, readMasterPicCatalog } from '../../kpi/kpiSchema';
 import { syncActiveKpiFormUnits } from '../../kpi/kpiWorkflowStore';
 import { deleteUserViaBackend } from '../../../lib/realtimeSync';
 import { minimumPasswordLength, notifyAdminUpdated, readAudit, readOrganization, resetUserPassword, saveOrganization, writeAudit } from '../adminStore';
 import './Users.css';
-
-gsap.registerPlugin(ScrollTrigger);
 
 const usersList = MOCK_ACCOUNTS;
 
@@ -61,11 +58,14 @@ export default function Users() {
   const { currentUser } = useAuth();
   const pageRef = useRef(null);
   const modalRef = useRef(null);
+  const confirmCancelRef = useRef(null);
+  const resetDoneRef = useRef(null);
   const [users, setUsers] = useState(readUsers);
   const [picCatalog, setPicCatalog] = useState(readMasterPicCatalog);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterRole, setFilterRole] = useState('all');
   const [editing, setEditing] = useState(null);
+  const [showPassword, setShowPassword] = useState(false);
   const [modalError, setModalError] = useState('');
   const [pageNotice, setPageNotice] = useState(null);
   const [confirmAction, setConfirmAction] = useState(null);
@@ -95,6 +95,7 @@ export default function Users() {
         else if (resetResult) setResetResult(null);
         else if (editing) {
           setEditing(null);
+          setShowPassword(false);
           setModalError('');
         }
         return;
@@ -119,11 +120,46 @@ export default function Users() {
 
   const editingId = editing?.id || null;
   useEffect(() => {
-    if (editingId && modalRef.current) {
-      const firstInput = modalRef.current.querySelector('input:not([disabled]), select:not([disabled])');
-      firstInput?.focus();
+    if (!editingId || !modalRef.current) return undefined;
+    const modalEl = modalRef.current;
+    const firstInput = modalEl.querySelector('input:not([disabled]), select:not([disabled])');
+    firstInput?.focus();
+    if (prefersReducedMotion()) {
+      gsap.set(modalEl, { opacity: 1, clearProps: 'transform' });
+      return undefined;
     }
+    const tween = gsap.fromTo(
+      modalEl,
+      { opacity: 0, y: 10 },
+      {
+        opacity: 1,
+        y: 0,
+        duration: 0.24,
+        ease: 'expo.out',
+        clearProps: 'transform',
+        overwrite: 'auto',
+      },
+    );
+    return () => {
+      tween.kill();
+    };
   }, [editingId]);
+
+  useEffect(() => {
+    if (!confirmAction) return undefined;
+    const raf = requestAnimationFrame(() => {
+      confirmCancelRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [confirmAction]);
+
+  useEffect(() => {
+    if (!resetResult) return undefined;
+    const raf = requestAnimationFrame(() => {
+      resetDoneRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [resetResult]);
 
   const persist = (next) => {
     setUsers(next);
@@ -135,6 +171,7 @@ export default function Users() {
   const openCreate = () => {
     setPicCatalog(readMasterPicCatalog());
     setModalError('');
+    setShowPassword(false);
     const nextId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? `user-${crypto.randomUUID()}`
       : `user-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
@@ -246,6 +283,7 @@ export default function Users() {
       currentUser?.email,
     );
     setModalError('');
+    setShowPassword(false);
     setEditing(null);
     setPageNotice({
       type: 'ok',
@@ -271,15 +309,13 @@ export default function Users() {
       setPageNotice({ type: 'error', text: 'Akun sesi aktif tidak dapat dinonaktifkan sendiri.' });
       return;
     }
-    const status = user.status === 'Aktif' ? 'Nonaktif' : 'Aktif';
+    const nextStatus = user.status === 'Aktif' ? 'Nonaktif' : 'Aktif';
     const latest = readUsers();
-    if (user.role === 'superadmin_prp' && status === 'Nonaktif' && !latest.some((item) => item.id !== user.id && item.role === 'superadmin_prp' && item.status === 'Aktif')) {
+    if (user.role === 'superadmin_prp' && nextStatus === 'Nonaktif' && !latest.some((item) => item.id !== user.id && item.role === 'superadmin_prp' && item.status === 'Aktif')) {
       setPageNotice({ type: 'error', text: 'Superadmin aktif terakhir tidak dapat dinonaktifkan.' });
       return;
     }
-    persist(latest.map((item) => (item.id === user.id ? { ...item, status } : item)));
-    writeAudit(status === 'Aktif' ? 'AKTIFKAN_AKUN' : 'NONAKTIFKAN_AKUN', `Akun ${user.email} diubah menjadi ${status}`, currentUser?.email);
-    setPageNotice({ type: 'ok', text: `Status akun ${user.email} diubah menjadi ${status}.` });
+    setConfirmAction({ type: 'toggle', user, nextStatus });
   };
 
   const executeConfirmAction = async () => {
@@ -291,6 +327,17 @@ export default function Users() {
       persist(latest.filter((item) => item.id !== target.id && item.email?.toLowerCase() !== target.email?.toLowerCase()));
       writeAudit('HAPUS_AKUN', `Akun ${target.email} dihapus`, currentUser?.email);
       setPageNotice({ type: 'ok', text: `Akun ${target.email} berhasil dihapus dari daftar akses.` });
+    } else if (confirmAction.type === 'toggle') {
+      const nextStatus = confirmAction.nextStatus || (target.status === 'Aktif' ? 'Nonaktif' : 'Aktif');
+      const latest = readUsers();
+      if (target.role === 'superadmin_prp' && nextStatus === 'Nonaktif' && !latest.some((item) => item.id !== target.id && item.role === 'superadmin_prp' && item.status === 'Aktif')) {
+        setPageNotice({ type: 'error', text: 'Superadmin aktif terakhir tidak dapat dinonaktifkan.' });
+        setConfirmAction(null);
+        return;
+      }
+      persist(latest.map((item) => (item.id === target.id ? { ...item, status: nextStatus } : item)));
+      writeAudit(nextStatus === 'Aktif' ? 'AKTIFKAN_AKUN' : 'NONAKTIFKAN_AKUN', `Akun ${target.email} diubah menjadi ${nextStatus}`, currentUser?.email);
+      setPageNotice({ type: 'ok', text: `Status akun ${target.email} diubah menjadi ${nextStatus}.` });
     } else if (confirmAction.type === 'reset') {
       localStorage.setItem('prp_users', JSON.stringify(readUsers()));
       const temporaryPassword = resetUserPassword(target, currentUser?.email);
@@ -312,41 +359,29 @@ export default function Users() {
     return matchesSearch && (filterRole === 'all' || user.role === filterRole);
   }), [users, searchQuery, filterRole]);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const scroller = document.querySelector('.internal-main-scroll');
-    gsap.fromTo(
-      '.users-head-anim',
-      { y: 18, opacity: 0 },
-      { y: 0, opacity: 1, duration: 0.68, stagger: 0.06, ease: 'expo.out', clearProps: 'transform' }
-    );
-    gsap.fromTo(
-      '.users-row',
-      { y: 14, opacity: 0 },
-      {
-        y: 0,
-        opacity: 1,
-        duration: 0.56,
-        stagger: 0.04,
-        ease: 'expo.out',
-        clearProps: 'transform',
-        scrollTrigger: scroller ? { trigger: '.users-table-card', scroller, start: 'top 90%', once: true } : undefined,
-      }
-    );
-  }, { scope: pageRef });
+  useEffect(() => {
+    if (!pageRef.current) return undefined;
+    return runArchitecturalMotion(pageRef.current, {
+      heroSelector: '.users-head-anim',
+      revealGroups: [
+        { selector: '.users-stat', stagger: 0.05 },
+        { selector: '.users-table-card', stagger: 0.06 },
+      ],
+    });
+  }, []);
 
   const kpiActiveCount = users.filter((item) => item.role === 'kpi_only' && item.status === 'Aktif').length;
   const spiCount = users.filter((item) => item.role === 'spi' && item.status === 'Aktif').length;
 
   return (
     <section ref={pageRef} className="users-page">
-      <div className="users-header">
+      <div className="users-heading">
         <div className="users-header-copy users-head-anim">
           <div className="ent-eyebrow">
             <ShieldCheck size={12} /> KELOMPOK MENU AKUN · MANAJEMEN PENGGUNA KPI
           </div>
           <h1 className="users-title">Manajemen Pengguna</h1>
-          <p className="users-subtitle">
+          <p className="users-description">
             Kelola akun khusus Portal KPI ITPLN, pemisahan tegas akun Admin dan Unit PRP, penugasan Kode PIC unit kerja, akses SPI, serta pantau timestamp login terakhir.
           </p>
         </div>
@@ -422,16 +457,20 @@ export default function Users() {
           <div className="users-search">
             <Search size={15} />
             <input
+              id="users-search-input"
+              name="users_search"
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder="Cari nama unit, email, atau kode PIC (mis. BAKT, LPPM)..."
               aria-label="Cari pengguna"
             />
           </div>
-          <label className="users-filter">
+          <label className="users-filter" htmlFor="users-role-filter">
             <SlidersHorizontal size={14} />
             <span className="sr-only">Filter peran</span>
             <select
+              id="users-role-filter"
+              name="users_role_filter"
               value={filterRole}
               onChange={(event) => setFilterRole(event.target.value)}
               aria-label="Filter peran"
@@ -505,6 +544,7 @@ export default function Users() {
                           onClick={() => {
                             setPicCatalog(readMasterPicCatalog());
                             setModalError('');
+                            setShowPassword(false);
                             setEditing({ ...user, picCodes: user.picCodes || [], password: '' });
                           }}
                         >
@@ -587,6 +627,7 @@ export default function Users() {
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               setEditing(null);
+              setShowPassword(false);
               setModalError('');
             }
           }}
@@ -626,6 +667,7 @@ export default function Users() {
                 aria-label="Tutup modal pengguna"
                 onClick={() => {
                   setEditing(null);
+                  setShowPassword(false);
                   setModalError('');
                 }}
                 className="ent-btn"
@@ -655,10 +697,13 @@ export default function Users() {
 
             <div style={{ display: 'grid', gap: '0.9rem' }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))', gap: '0.75rem' }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
+                <label htmlFor="user-modal-name" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
                   Nama Lengkap / Operator
                   <input
+                    id="user-modal-name"
+                    name="user_name"
                     className="ent-input"
+                    style={{ minHeight: '44px' }}
                     aria-label="Nama pengguna"
                     placeholder="Contoh: Biro Akuntansi ITPLN"
                     value={editing.name}
@@ -666,10 +711,13 @@ export default function Users() {
                   />
                 </label>
 
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
+                <label htmlFor="user-modal-unit" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
                   Nama Unit Kerja
                   <input
+                    id="user-modal-unit"
+                    name="user_unit"
                     className="ent-input"
+                    style={{ minHeight: '44px' }}
                     aria-label="Unit kerja pengguna"
                     placeholder="Contoh: Biro Keuangan & Akuntansi"
                     value={editing.unit || ''}
@@ -679,10 +727,13 @@ export default function Users() {
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))', gap: '0.75rem' }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
+                <label htmlFor="user-modal-email" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
                   Alamat Email Institusi
                   <input
+                    id="user-modal-email"
+                    name="user_email"
                     className="ent-input"
+                    style={{ minHeight: '44px' }}
                     aria-label="Email login"
                     disabled={(users.some((user) => user.id === editing.id) && editing.email.trim().toLowerCase() === currentUser?.email?.toLowerCase()) || usersList.some((base) => base.id === editing.id)}
                     type="email"
@@ -692,27 +743,58 @@ export default function Users() {
                   />
                 </label>
 
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
+                <label htmlFor="user-modal-password" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
                   Kata Sandi
-                  <input
-                    className="ent-input"
-                    aria-label="Password"
-                    type="password"
-                    autoComplete="new-password"
-                    minLength={minimumPasswordLength()}
-                    required={!users.some((user) => user.id === editing.id)}
-                    placeholder={`Min. ${minimumPasswordLength()} karakter`}
-                    value={editing.password || ''}
-                    onChange={(e) => setEditing({ ...editing, password: e.target.value })}
-                  />
+                  <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                    <input
+                      id="user-modal-password"
+                      name="user_password"
+                      className="ent-input"
+                      style={{ minHeight: '44px', paddingRight: '3rem' }}
+                      aria-label="Password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      minLength={minimumPasswordLength()}
+                      required={!users.some((user) => user.id === editing.id)}
+                      placeholder={`Min. ${minimumPasswordLength()} karakter`}
+                      value={editing.password || ''}
+                      onChange={(e) => setEditing({ ...editing, password: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                      title={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      style={{
+                        position: 'absolute',
+                        right: '0px',
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        width: '44px',
+                        height: '44px',
+                        background: 'transparent',
+                        border: 'none',
+                        color: '#475569',
+                        cursor: 'pointer',
+                        display: 'inline-grid',
+                        placeItems: 'center',
+                        borderRadius: '6px',
+                      }}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
                 </label>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: '0.75rem' }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
+                <label htmlFor="user-modal-role" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
                   Peran Otoritas
                   <select
+                    id="user-modal-role"
+                    name="user_role"
                     className="ent-select"
+                    style={{ minHeight: '44px' }}
                     aria-label="Peran"
                     disabled={editing.email === currentUser?.email}
                     value={editing.role}
@@ -724,10 +806,13 @@ export default function Users() {
                   </select>
                 </label>
 
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
+                <label htmlFor="user-modal-status" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
                   Status Akun
                   <select
+                    id="user-modal-status"
+                    name="user_status"
                     className="ent-select"
+                    style={{ minHeight: '44px' }}
                     aria-label="Status"
                     disabled={editing.email === currentUser?.email}
                     value={editing.status}
@@ -795,6 +880,8 @@ export default function Users() {
                   <div style={{ marginTop: '0.7rem', paddingTop: '0.65rem', borderTop: '1px solid #D8E4EA', display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
                     <input
                       type="text"
+                      name="new_pic_code"
+                      aria-label="Kode Bagian PIC Baru"
                       className="ent-input"
                       placeholder="Kode Bagian Baru (mis. BBTI)"
                       value={newPicCodeInput}
@@ -803,6 +890,8 @@ export default function Users() {
                     />
                     <input
                       type="text"
+                      name="new_pic_name"
+                      aria-label="Nama Unit Bagian PIC Baru"
                       className="ent-input"
                       placeholder="Nama Unit/Bagian Baru"
                       value={newPicNameInput}
@@ -843,13 +932,14 @@ export default function Users() {
                 style={{ minHeight: '44px' }}
                 onClick={() => {
                   setEditing(null);
+                  setShowPassword(false);
                   setModalError('');
                 }}
               >
                 <X size={15} />
                 <span>Batal</span>
               </button>
-              <button className="users-action" type="button" onClick={saveUser}>
+              <button className="users-action" type="button" style={{ minHeight: '44px' }} onClick={saveUser}>
                 <Check size={15} /> Simpan Pengguna
               </button>
             </div>
@@ -863,6 +953,9 @@ export default function Users() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="users-confirm-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setConfirmAction(null);
+          }}
           style={{
             position: 'fixed',
             inset: 0,
@@ -873,28 +966,47 @@ export default function Users() {
             padding: '1rem',
           }}
         >
-          <div style={{ width: 'min(430px, 100%)', background: '#FFFFFF', borderRadius: '8px', border: '1px solid #D8E4EA', padding: '1.35rem', boxShadow: '0 20px 48px rgba(7, 37, 52, 0.22)' }}>
+          <div style={{ width: 'min(440px, 100%)', background: '#FFFFFF', borderRadius: '8px', border: '1px solid #094E68', padding: '1.35rem', boxShadow: '0 20px 48px rgba(7, 37, 52, 0.22)' }}>
             <h2 id="users-confirm-title" style={{ margin: '0 0 0.5rem', fontSize: '1.05rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}>
-              {confirmAction.type === 'delete' ? 'Hapus Akun Pengguna?' : 'Reset Kata Sandi Akun?'}
+              {confirmAction.type === 'delete'
+                ? 'Hapus Akun Pengguna?'
+                : confirmAction.type === 'toggle'
+                  ? (confirmAction.nextStatus === 'Nonaktif' ? 'Nonaktifkan Akun Pengguna?' : 'Aktifkan Kembali Akun Pengguna?')
+                  : 'Reset Kata Sandi Akun?'}
             </h2>
             <p style={{ margin: '0 0 1.15rem', fontSize: '0.82rem', color: '#334155', lineHeight: 1.55 }}>
               {confirmAction.type === 'delete'
                 ? `Akun ${confirmAction.user.email} akan dihapus permanen dari daftar akses PERFORMA ITPLN.`
-                : `Sistem akan membuat kata sandi sementara untuk ${confirmAction.user.email} dan mewajibkan penggantian pada login berikutnya.`}
+                : confirmAction.type === 'toggle'
+                  ? (confirmAction.nextStatus === 'Nonaktif'
+                    ? `Akun ${confirmAction.user.email} akan dinonaktifkan sementara sehingga tidak dapat masuk ke portal hingga diaktifkan kembali.`
+                    : `Akun ${confirmAction.user.email} akan diaktifkan kembali sehingga dapat mengakses portal KPI sesuai hak PIC.`)
+                  : `Sistem akan membuat kata sandi sementara untuk ${confirmAction.user.email} dan mewajibkan penggantian pada login berikutnya.`}
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <button type="button" className="ent-btn" style={{ minHeight: '44px' }} onClick={() => setConfirmAction(null)}>
+              <button ref={confirmCancelRef} type="button" className="ent-btn" style={{ minHeight: '44px' }} onClick={() => setConfirmAction(null)}>
                 <X size={15} />
                 <span>Batal</span>
               </button>
               <button
                 type="button"
                 className="ent-btn ent-btn-primary"
-                style={{ minHeight: '44px', ...(confirmAction.type === 'delete' ? { background: '#B91C1C', borderColor: '#B91C1C' } : {}) }}
+                style={{
+                  minHeight: '44px',
+                  ...(confirmAction.type === 'delete' || (confirmAction.type === 'toggle' && confirmAction.nextStatus === 'Nonaktif')
+                    ? { background: '#B91C1C', borderColor: '#B91C1C' }
+                    : {}),
+                }}
                 onClick={executeConfirmAction}
               >
-                {confirmAction.type === 'delete' ? <Trash2 size={15} /> : <KeyRound size={15} />}
-                <span>{confirmAction.type === 'delete' ? 'Ya, Hapus Akun' : 'Buat Kata Sandi Baru'}</span>
+                {confirmAction.type === 'delete' ? <Trash2 size={15} /> : confirmAction.type === 'toggle' ? <Power size={15} /> : <KeyRound size={15} />}
+                <span>
+                  {confirmAction.type === 'delete'
+                    ? 'Ya, Hapus Akun'
+                    : confirmAction.type === 'toggle'
+                      ? (confirmAction.nextStatus === 'Nonaktif' ? 'Ya, Nonaktifkan' : 'Ya, Aktifkan')
+                      : 'Buat Kata Sandi Baru'}
+                </span>
               </button>
             </div>
           </div>
@@ -907,6 +1019,9 @@ export default function Users() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="users-reset-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setResetResult(null);
+          }}
           style={{
             position: 'fixed',
             inset: 0,
@@ -917,14 +1032,14 @@ export default function Users() {
             padding: '1rem',
           }}
         >
-          <div style={{ width: 'min(450px, 100%)', background: '#FFFFFF', borderRadius: '8px', border: '1px solid #D8E4EA', padding: '1.35rem', boxShadow: '0 20px 48px rgba(7, 37, 52, 0.22)' }}>
+          <div style={{ width: 'min(450px, 100%)', background: '#FFFFFF', borderRadius: '8px', border: '1px solid #094E68', padding: '1.35rem', boxShadow: '0 20px 48px rgba(7, 37, 52, 0.22)' }}>
             <h2 id="users-reset-title" style={{ margin: '0 0 0.5rem', fontSize: '1.05rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}>
               Kata Sandi Sementara Dibuat
             </h2>
             <p style={{ margin: '0 0 0.75rem', fontSize: '0.82rem', color: '#334155', lineHeight: 1.55 }}>
               Salin kredensial sementara untuk <strong>{resetResult.email}</strong> dan serahkan secara privat kepada pemilik akun:
             </p>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', padding: '0.7rem 0.9rem', background: '#EDF3F6', border: '1px solid #B8CAD4', borderRadius: '6px', marginBottom: '1.1rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', padding: '0.7rem 0.9rem', background: '#EDF3F6', border: '1px solid #64748B', borderRadius: '6px', marginBottom: '1.1rem' }}>
               <code style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.92rem', fontWeight: 700, color: '#072534', wordBreak: 'break-all' }}>
                 {resetResult.temporaryPassword}
               </code>
@@ -945,7 +1060,7 @@ export default function Users() {
               </button>
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="button" className="ent-btn ent-btn-primary" style={{ minHeight: '44px' }} onClick={() => setResetResult(null)}>
+              <button ref={resetDoneRef} type="button" className="ent-btn ent-btn-primary" style={{ minHeight: '44px' }} onClick={() => setResetResult(null)}>
                 <Check size={15} />
                 <span>Selesai</span>
               </button>

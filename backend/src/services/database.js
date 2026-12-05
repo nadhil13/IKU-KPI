@@ -307,6 +307,38 @@ export const SEED_ACCOUNTS = Object.freeze([
 
 let dbInstance = null;
 let currentDbPath = null;
+let resolvedDbPath = null;
+
+const DEFAULT_PERIODS_SEED = [
+  {
+    id: '2026',
+    label: 'Tahun Akademik 2025/2026',
+    start: '2025-08-01',
+    end: '2026-12-31',
+    status: 'Active',
+    inputOpen: true,
+    submissionDeadline: '',
+  },
+  {
+    id: '2024/2025',
+    label: 'Tahun Akademik 2024/2025',
+    start: '2024-08-01',
+    end: '2025-07-31',
+    status: 'Archived',
+    inputOpen: false,
+    submissionDeadline: '',
+  },
+];
+
+const DEFAULT_SYSTEM_CONFIG_SEED = {
+  institutionName: 'Institut Teknologi PLN',
+  evidenceRequired: true,
+  maintenanceMode: false,
+  maintenanceMessage:
+    'Portal KPI ITPLN sedang menjalani pemeliharaan terjadwal oleh Admin. Silakan coba kembali beberapa saat lagi.',
+  minimumPasswordLength: 8,
+  submissionDeadline: '',
+};
 
 export function getDatabase(customPath = null) {
   if (dbInstance && !customPath) {
@@ -463,6 +495,7 @@ export function getDatabase(customPath = null) {
 
   dbInstance = db;
   currentDbPath = targetPath;
+  resolvedDbPath = resolvedPath;
   seedDefaultAccounts(db);
   return db;
 }
@@ -481,6 +514,7 @@ export function closeDatabase() {
   }
   dbInstance = null;
   currentDbPath = null;
+  resolvedDbPath = null;
 }
 
 const sharedDefaultPasswordHash = hashPassword('password', 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
@@ -529,11 +563,28 @@ function applyKpiRoleSeparationMigrations(db) {
   `).run();
 }
 
+function seedDefaultKvDefaults(db) {
+  const now = new Date().toISOString();
+  const defaults = [
+    ['prp_periods', DEFAULT_PERIODS_SEED],
+    ['prp_system_config', DEFAULT_SYSTEM_CONFIG_SEED],
+  ];
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO kv_store (store_key, payload_json, version, checksum, updated_by, updated_at)
+    VALUES (?, ?, 1, ?, 'system', ?)
+  `);
+  for (const [storeKey, value] of defaults) {
+    const serialized = JSON.stringify(value);
+    stmt.run(storeKey, serialized, computeSha256(serialized), now);
+  }
+}
+
 function seedDefaultAccounts(db) {
   const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM users').get();
   const seedMarker = db.prepare("SELECT 1 FROM kv_store WHERE store_key = 'prp_seed_initialized_v1'").get();
   if (seedMarker || (countRow && countRow.cnt > 0)) {
     applyKpiRoleSeparationMigrations(db);
+    seedDefaultKvDefaults(db);
     if (!seedMarker) {
       const now = new Date().toISOString();
       db.prepare(`
@@ -573,6 +624,7 @@ function seedDefaultAccounts(db) {
       );
     }
     applyKpiRoleSeparationMigrations(db);
+    seedDefaultKvDefaults(db);
     db.prepare(`
       INSERT OR IGNORE INTO kv_store (store_key, payload_json, version, checksum, updated_by, updated_at)
       VALUES ('prp_seed_initialized_v1', 'true', 1, 'seeded', 'system', ?)
@@ -613,6 +665,7 @@ function rowToUser(row) {
     avatar: row.avatar,
     status: row.status,
     mustChangePassword: Boolean(row.must_change_password),
+    hasServerPassword: true,
     lastLoginAt: row.last_login_at || null,
     updatedAt: row.updated_at,
   };
@@ -670,7 +723,7 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
       updated_at = excluded.updated_at
   `);
   const deleteUserStmt = db.prepare('DELETE FROM users WHERE email = ?');
-  const deleteSessionStmt = db.prepare('DELETE FROM sessions WHERE email = ?');
+  const revokeAllSessionsStmt = db.prepare('UPDATE sessions SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL');
 
   const incomingEmails = new Set();
 
@@ -683,15 +736,22 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
       if (u._deleted === true || u.deleted === true) {
         if (email !== cleanActor) {
           deleteUserStmt.run(email);
-          deleteSessionStmt.run(email);
+          revokeAllSessionsStmt.run(now, email);
         }
         return;
       }
       incomingEmails.add(email);
       const existing = existingStmt.get(email);
-      const pwHash = u.password && u.password !== '********'
-        ? hashPassword(u.password)
-        : existing?.password_hash || sharedDefaultPasswordHash;
+      const rawPw = typeof u.password === 'string' ? u.password : '';
+      const hasValidIncomingPw = Boolean(rawPw && rawPw !== '********');
+      const shouldUpdateExistingPw = hasValidIncomingPw && (
+        u.passwordUpdatedByAdmin === true
+        || rawPw !== 'password'
+        || (u.mustChangePassword === true && !existing?.must_change_password)
+      );
+      const pwHash = !existing
+        ? (hasValidIncomingPw ? hashPassword(rawPw) : sharedDefaultPasswordHash)
+        : (shouldUpdateExistingPw ? hashPassword(rawPw) : existing.password_hash);
       const mustChangePw = typeof u.mustChangePassword === 'boolean'
         ? (u.mustChangePassword ? 1 : 0)
         : (existing ? Number(existing.must_change_password) || 0 : 0);
@@ -700,6 +760,7 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
       const picCodes = role === 'superadmin_prp'
         ? []
         : (Array.isArray(u.picCodes) ? u.picCodes : []);
+      const nextStatus = u.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
       upsertStmt.run(
         email,
         u.id || `user-${idx + 1}`,
@@ -714,10 +775,13 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
         JSON.stringify(picCodes),
         String(u.unit || ''),
         String(u.avatar || 'USR').slice(0, 4),
-        u.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+        nextStatus,
         mustChangePw,
         now,
       );
+      if (existing && (nextStatus === 'Nonaktif' || shouldUpdateExistingPw)) {
+        revokeAllSessionsStmt.run(now, email);
+      }
     });
 
     db.exec('RELEASE SAVEPOINT sp_sync_users');
@@ -738,8 +802,9 @@ export function deleteUserByEmail(email, actorEmail = 'admin@itpln.ac.id') {
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanEmail || cleanEmail === String(actorEmail || '').trim().toLowerCase()) return false;
   const db = getDatabase();
+  const nowIso = new Date().toISOString();
   const info = db.prepare('DELETE FROM users WHERE email = ?').run(cleanEmail);
-  db.prepare('DELETE FROM sessions WHERE email = ?').run(cleanEmail);
+  db.prepare('UPDATE sessions SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL').run(nowIso, cleanEmail);
   if (info.changes > 0) {
     appendAuditLog('PENGGUNA_DIHAPUS', `Akun ${cleanEmail} dihapus oleh ${actorEmail}`, actorEmail);
     return true;
@@ -800,7 +865,7 @@ export function createSessionRecord({ jti, email, role, ip, userAgent, expiresAt
   const db = getDatabase();
   const nowSec = Math.floor(Date.now() / 1000);
   try {
-    db.prepare('DELETE FROM sessions WHERE expires_at < ? OR revoked_at IS NOT NULL').run(nowSec - 3600);
+    db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(nowSec - 3600);
   } catch {
     // Abaikan pembersihan sesi kedaluwarsa bila terkunci sesaat
   }
@@ -1263,5 +1328,160 @@ export function getRealtimeDigest(user = null) {
     latestBroadcastId: latestBc?.id || null,
     latestBroadcastAt: latestBc?.createdAt || null,
     serverTime: new Date().toISOString(),
+  };
+}
+
+export function getDatabaseTelemetry() {
+  const db = getDatabase();
+  const activePath = resolvedDbPath || currentDbPath || DEFAULT_DB_PATH;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const mode = activePath === ':memory:'
+    ? 'in-memory'
+    : (activePath.startsWith(os.tmpdir()) ? 'ephemeral-tmp' : 'persistent-file');
+
+  let fileSizeBytes = 0;
+  if (activePath && activePath !== ':memory:') {
+    try {
+      fileSizeBytes = fs.statSync(activePath).size;
+    } catch {
+      fileSizeBytes = 0;
+    }
+  }
+
+  let journalMode = 'wal';
+  try {
+    const jm = db.prepare('PRAGMA journal_mode').get();
+    journalMode = String(jm?.journal_mode || 'wal').toLowerCase();
+  } catch {
+    journalMode = 'wal';
+  }
+
+  let integrityOk = true;
+  try {
+    const qc = db.prepare('PRAGMA quick_check').get();
+    integrityOk = String(qc?.quick_check || '').toLowerCase() === 'ok';
+  } catch {
+    integrityOk = false;
+  }
+
+  const usersCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM users').get()?.cnt || 0);
+  const activeUsersCount = Number(db.prepare("SELECT COUNT(*) AS cnt FROM users WHERE status = 'Aktif'").get()?.cnt || 0);
+  const activeSessionsCount = Number(
+    db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE revoked_at IS NULL AND expires_at > ?').get(nowSec)?.cnt || 0,
+  );
+  const kvStoresCount = Number(
+    db.prepare("SELECT COUNT(*) AS cnt FROM kv_store WHERE store_key NOT IN ('prp_vapid_keys_v1', 'prp_web_push_subscriptions_v1', 'prp_seed_initialized_v1')").get()?.cnt || 0,
+  );
+  const broadcastsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM broadcasts WHERE active = 1').get()?.cnt || 0);
+  const spiAuditCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM spi_audit_records').get()?.cnt || 0);
+  const auditLogsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM audit_logs').get()?.cnt || 0);
+
+  return {
+    engine: 'sqlite-wal-acid',
+    mode,
+    persistent: mode === 'persistent-file',
+    dbFileName: activePath === ':memory:' ? ':memory:' : path.basename(activePath),
+    fileSizeBytes,
+    journalMode,
+    integrityOk,
+    tables: {
+      users: usersCount,
+      activeUsers: activeUsersCount,
+      activeSessions: activeSessionsCount,
+      kvStores: kvStoresCount,
+      broadcasts: broadcastsCount,
+      spiAuditRecords: spiAuditCount,
+      auditLogs: auditLogsCount,
+    },
+  };
+}
+
+export function runDatabaseCheckpoint(actorEmail = 'system', ip = '127.0.0.1') {
+  const db = getDatabase();
+  const checkpointedAt = new Date().toISOString();
+  let integrity = 'ok';
+  try {
+    db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+  } catch {
+    // Abaikan untuk database in-memory
+  }
+  try {
+    const qc = db.prepare('PRAGMA quick_check').get();
+    integrity = String(qc?.quick_check || 'ok').toLowerCase();
+  } catch {
+    integrity = 'error';
+  }
+  if (actorEmail && actorEmail !== 'system') {
+    appendAuditLog(
+      'DB_WAL_CHECKPOINT',
+      `Verifikasi integritas basis data (${integrity}) & WAL checkpoint dijalankan oleh ${actorEmail}`,
+      actorEmail,
+      ip,
+    );
+  }
+  return {
+    ok: integrity === 'ok',
+    integrity,
+    checkpointedAt,
+    database: getDatabaseTelemetry(),
+  };
+}
+
+export function getPublicPortalMetadata() {
+  const db = getDatabase();
+  const sysConfig = readKvStore('prp_system_config', DEFAULT_SYSTEM_CONFIG_SEED).value || DEFAULT_SYSTEM_CONFIG_SEED;
+  const periodsRaw = readKvStore('prp_periods', DEFAULT_PERIODS_SEED).value;
+  const periods = Array.isArray(periodsRaw) && periodsRaw.length > 0 ? periodsRaw : DEFAULT_PERIODS_SEED;
+  const activePeriod = periods.find((p) => p?.status === 'Active') || periods[0] || DEFAULT_PERIODS_SEED[0];
+
+  const rows = db
+    .prepare("SELECT id, code, email, name, short_name, role, role_title, badge, pic_codes_json, unit, avatar, status FROM users WHERE status = 'Aktif' ORDER BY code ASC, email ASC")
+    .all();
+
+  const units = rows.map((row) => {
+    let picCodes = [];
+    try {
+      picCodes = JSON.parse(row.pic_codes_json || '[]');
+    } catch {
+      picCodes = [];
+    }
+    return {
+      id: row.id,
+      code: row.code || '',
+      email: row.email,
+      name: row.name,
+      shortName: row.short_name || row.name,
+      role: row.role,
+      roleTitle: row.role_title || row.role,
+      badge: row.badge || '',
+      allowedPortals: ['kpi'],
+      picCodes,
+      unit: row.unit || '',
+      avatar: row.avatar || 'USR',
+      status: 'Aktif',
+      hasServerPassword: true,
+    };
+  });
+
+  const telemetry = getDatabaseTelemetry();
+
+  return {
+    institutionName: String(sysConfig.institutionName || 'Institut Teknologi PLN'),
+    maintenanceMode: Boolean(sysConfig.maintenanceMode),
+    maintenanceMessage: String(sysConfig.maintenanceMessage || DEFAULT_SYSTEM_CONFIG_SEED.maintenanceMessage),
+    activePeriod: {
+      id: String(activePeriod.id || '2026'),
+      label: String(activePeriod.label || 'Tahun Akademik 2025/2026'),
+      status: String(activePeriod.status || 'Active'),
+      inputOpen: Boolean(activePeriod.inputOpen),
+    },
+    accountCount: units.length,
+    units,
+    database: {
+      engine: telemetry.engine,
+      mode: telemetry.mode,
+      persistent: telemetry.persistent,
+      ready: telemetry.integrityOk,
+    },
   };
 }

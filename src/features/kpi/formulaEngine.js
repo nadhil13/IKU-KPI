@@ -321,7 +321,9 @@ export function evaluateKpiFormula(source, context = {}) {
   if (compiled.error) return { value: null, error: compiled.error };
   try {
     const value = evaluate(compiled.ast, buildScope(context));
-    return Number.isFinite(value) ? { value, error: null } : { value, error: null };
+    return Number.isFinite(value)
+      ? { value, error: null }
+      : { value: null, error: 'Hasil perhitungan tidak terdefinisi (NaN/Infinity).' };
   } catch (error) {
     if (error instanceof MissingInputError) return { value: null, error: null };
     return { value: null, error: error.message };

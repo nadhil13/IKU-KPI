@@ -1,4 +1,5 @@
 import React from 'react';
+import { Home, RotateCcw } from 'lucide-react';
 
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -52,7 +53,7 @@ export default class ErrorBoundary extends React.Component {
           padding: '2rem 1.25rem',
           background: '#F4F7F9',
           color: '#072534',
-          fontFamily: 'var(--ent-sans, Plus Jakarta Sans, system-ui, sans-serif)',
+          fontFamily: "var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif)",
         }}
       >
         <div
@@ -120,7 +121,7 @@ export default class ErrorBoundary extends React.Component {
               type="button"
               onClick={this.handleReload}
               style={{
-                minHeight: '42px',
+                minHeight: '44px',
                 padding: '0.55rem 1.1rem',
                 borderRadius: '6px',
                 border: '1px solid #094E68',
@@ -129,26 +130,36 @@ export default class ErrorBoundary extends React.Component {
                 fontWeight: 600,
                 fontSize: '0.85rem',
                 cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '0.45rem',
               }}
             >
-              Muat Ulang Halaman
+              <RotateCcw size={15} />
+              <span>Muat Ulang Halaman</span>
             </button>
             <button
               type="button"
               onClick={this.handleGoHome}
               style={{
-                minHeight: '42px',
+                minHeight: '44px',
                 padding: '0.55rem 1.1rem',
                 borderRadius: '6px',
-                border: '1px solid #C8D9E1',
+                border: '1px solid #64748B',
                 background: '#FFFFFF',
                 color: '#072534',
                 fontWeight: 600,
                 fontSize: '0.85rem',
                 cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '0.45rem',
               }}
             >
-              Kembali ke Beranda
+              <Home size={15} />
+              <span>Kembali ke Beranda</span>
             </button>
           </div>
         </div>

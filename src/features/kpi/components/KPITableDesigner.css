@@ -164,7 +164,20 @@
 .kpi-designer-page .formula-detail { display: flex; flex-wrap: wrap; gap: .5rem; }
 .kpi-designer-page .formula-detail label { display: grid; gap: .2rem; flex: 1 1 200px; font-size: .7rem; font-weight: 700; color: #334155; }
 .kpi-designer-page .formula-detail label:has(input[type='date']) { flex: 0 1 170px; }
-.kpi-designer-page .formula-detail input { min-height: 36px; padding: .4rem .55rem; border: 1px solid var(--line-strong); border-radius: 5px; background: #FFFFFF; font: inherit; font-size: .76rem; color: #072534; }
+.kpi-designer-page .formula-detail input,
+.kpi-designer-page .formula-detail select { min-height: 36px; padding: .4rem .55rem; border: 1px solid var(--line-strong); border-radius: 5px; background: #FFFFFF; font: inherit; font-size: .76rem; color: #072534; }
+
+.kpi-designer-page .merge-unmerge-btn {
+  min-height: 26px;
+  width: 100%;
+  padding: .2rem .4rem;
+  font-size: .62rem;
+  font-weight: 700;
+  color: #094E68;
+  background: #EDF3F6;
+  border-top: 1px dashed var(--line);
+  border-radius: 0;
+}
 
 .kpi-designer-page .sheet-scroll {
   width: 100%;
@@ -440,9 +453,12 @@
 @media (max-width: 768px), (pointer: coarse) {
   .kpi-designer-page button,
   .kpi-designer-page .designer-period input,
+  .kpi-designer-page .designer-period select,
   .kpi-designer-page .formula-row select,
   .kpi-designer-page .formula-input,
   .kpi-designer-page .formula-detail input,
+  .kpi-designer-page .formula-detail select,
+  .kpi-designer-page .merge-unmerge-btn,
   .kpi-designer-page .cell-input,
   .kpi-designer-page .rule-field input[type='number'],
   .kpi-designer-page .rule-field select {

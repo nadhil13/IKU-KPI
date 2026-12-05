@@ -1,3 +1,4 @@
+import './config/env.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -141,8 +142,17 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
       const ext = path.extname(candidate).toLowerCase();
       const baseName = path.basename(candidate).toLowerCase();
       const headers = { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' };
-      if (baseName === 'version.json' || baseName === 'sw.js' || baseName === 'index.html') {
-        headers['Cache-Control'] = 'no-store, max-age=0';
+      if (
+        baseName === 'version.json'
+        || baseName === 'sw.js'
+        || baseName === 'index.html'
+        || baseName === 'manifest.json'
+      ) {
+        headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0';
+        headers.Pragma = 'no-cache';
+      }
+      if (baseName === 'sw.js') {
+        headers['Service-Worker-Allowed'] = '/';
       }
       res.writeHead(200, headers);
       const stream = fs.createReadStream(candidate);

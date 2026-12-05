@@ -1,11 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, ArrowUpRight, Mail, MapPin, Phone } from 'lucide-react';
+import { Plus, ArrowUpRight, BookOpen, FileText, Mail, MapPin, Phone } from 'lucide-react';
 import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
-
-gsap.registerPlugin(ScrollTrigger);
+import { runArchitecturalMotion, prefersReducedMotion } from '../../../lib/smoothScroll';
 
 const FAQS = [
   {
@@ -36,54 +33,73 @@ const FAQS = [
 
 export default function FAQ() {
   const mainRef = useRef(null);
+  const panelRefs = useRef([]);
+  const iconRefs = useRef([]);
+  const isInitialFaqRef = useRef(true);
   const [activeIndex, setActiveIndex] = useState(0);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  // Koreografi pengungkapan tajuk bantuan, garis pembatas seksi, baris FAQ, dan kartu kontak resmi.
+  useEffect(() => {
+    if (!mainRef.current) return undefined;
+    return runArchitecturalMotion(mainRef.current, {
+      heroSelector: '.faq-hero-eyebrow, .faq-hero-title, .faq-hero-desc',
+      lineSelector: '.faq-rule',
+      revealGroups: [
+        { selector: '.faq-section-aside', stagger: 0.05 },
+        { selector: '.faq-row', stagger: 0.05 },
+        { selector: '.contact-card', stagger: 0.06 },
+      ],
+    });
+  }, []);
+
+  // Transisi buka panel jawaban FAQ dan rotasi ikon tambah saat topik dipilih.
+  useEffect(() => {
+    const reduced = prefersReducedMotion();
+
+    iconRefs.current.forEach((iconEl, idx) => {
+      if (!iconEl) return;
+      const targetRotation = activeIndex === idx ? 45 : 0;
+      if (reduced || isInitialFaqRef.current) {
+        gsap.set(iconEl, { rotation: targetRotation });
+      } else {
+        gsap.to(iconEl, {
+          rotation: targetRotation,
+          duration: 0.24,
+          ease: 'power2.out',
+          overwrite: 'auto',
+        });
+      }
+    });
+
+    if (isInitialFaqRef.current) {
+      isInitialFaqRef.current = false;
       return undefined;
     }
 
-    const tl = gsap.timeline({ delay: 0.06, defaults: { ease: 'expo.out' } });
-    tl.fromTo('.faq-hero-eyebrow', { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.65 })
-      .fromTo('.faq-hero-title', { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.85 }, '-=0.45')
-      .fromTo('.faq-hero-desc', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.7 }, '-=0.5');
-
-    gsap.utils.toArray('.faq-row').forEach((row) => {
-      gsap.fromTo(
-        row,
-        { opacity: 0, y: 18 },
-        {
-          opacity: 1,
-          y: 0,
-          duration: 0.6,
-          ease: 'power3.out',
-          scrollTrigger: {
-            trigger: row,
-            start: 'top 92%',
-            once: true,
-          },
+    if (activeIndex >= 0) {
+      const activePanel = panelRefs.current[activeIndex];
+      if (activePanel) {
+        if (reduced) {
+          gsap.set(activePanel, { opacity: 1, clearProps: 'transform' });
+        } else {
+          gsap.fromTo(
+            activePanel,
+            { opacity: 0, y: -4 },
+            {
+              opacity: 1,
+              y: 0,
+              duration: 0.24,
+              ease: 'power2.out',
+              clearProps: 'transform',
+              overwrite: 'auto',
+            },
+          );
         }
-      );
-    });
+      }
+    }
 
-    gsap.utils.toArray('.contact-card').forEach((card) => {
-      gsap.fromTo(
-        card,
-        { opacity: 0, y: 20 },
-        {
-          opacity: 1,
-          y: 0,
-          duration: 0.65,
-          ease: 'power3.out',
-          scrollTrigger: {
-            trigger: card,
-            start: 'top 92%',
-            once: true,
-          },
-        }
-      );
-    });
-  }, { scope: mainRef });
+    return undefined;
+  }, [activeIndex]);
 
   return (
     <div
@@ -124,25 +140,25 @@ export default function FAQ() {
           transition: background-color 0.2s ease, color 0.2s ease;
         }
         .faq-trigger-btn:focus-visible {
-          outline: 2px solid #0E7480;
-          outline-offset: -2px;
+          outline: 2px solid #072534;
+          outline-offset: 2px;
+          box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #0E7480;
           border-radius: 6px;
         }
         .faq-plus-icon {
           width: 36px;
           height: 36px;
           border-radius: 8px;
-          border: 1px solid #D8E4EA;
+          border: 1px solid #64748B;
           background: #F7FAFB;
           color: #094E68;
           display: inline-flex;
           align-items: center;
           justify-content: center;
           flex-shrink: 0;
-          transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+          transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
         }
         .faq-trigger-btn[aria-expanded="true"] .faq-plus-icon {
-          transform: rotate(45deg);
           background: #094E68;
           border-color: #094E68;
           color: #ffffff;
@@ -225,10 +241,12 @@ export default function FAQ() {
               </p>
               <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
                 <Link to="/guide" className="ent-btn" style={{ minHeight: 44 }}>
-                  Baca SOP Pelaporan
+                  <BookOpen size={15} aria-hidden="true" />
+                  <span>Baca SOP Pelaporan</span>
                 </Link>
                 <Link to="/documents" className="ent-btn ent-btn-primary" style={{ minHeight: 44 }}>
-                  Unduh Buku Panduan <ArrowUpRight size={15} />
+                  <FileText size={15} aria-hidden="true" />
+                  <span>Buka Dokumen &amp; Spesifikasi</span>
                 </Link>
               </div>
             </div>
@@ -238,10 +256,10 @@ export default function FAQ() {
 
       <section style={{ padding: '0 clamp(1.25rem, 4vw, 4rem) clamp(4rem, 7vw, 6rem)' }}>
         <div style={{ maxWidth: 1320, margin: '0 auto' }}>
-          <div style={{ height: 2, background: '#094E68', width: '100%', marginBottom: 'clamp(2rem, 4vw, 3rem)' }} />
+          <div className="faq-rule" style={{ height: 2, background: '#094E68', width: '100%', marginBottom: 'clamp(2rem, 4vw, 3rem)' }} />
 
           <div className="faq-layout-grid">
-            <div>
+            <div className="faq-section-aside">
               <div
                 style={{
                   fontFamily: 'var(--ent-mono)',
@@ -294,13 +312,22 @@ export default function FAQ() {
                         >
                           {faq.q}
                         </span>
-                        <span className="faq-plus-icon" aria-hidden="true">
+                        <span
+                          ref={(el) => {
+                            iconRefs.current[idx] = el;
+                          }}
+                          className="faq-plus-icon"
+                          aria-hidden="true"
+                        >
                           <Plus size={18} strokeWidth={2.2} />
                         </span>
                       </button>
                     </h2>
 
                     <div
+                      ref={(el) => {
+                        panelRefs.current[idx] = el;
+                      }}
                       id={panelId}
                       role="region"
                       aria-labelledby={buttonId}
@@ -331,10 +358,10 @@ export default function FAQ() {
 
       <section style={{ padding: '0 clamp(1.25rem, 4vw, 4rem) clamp(5rem, 9vw, 8rem)' }}>
         <div style={{ maxWidth: 1320, margin: '0 auto' }}>
-          <div style={{ height: 1, background: '#D8E4EA', width: '100%', marginBottom: 'clamp(2.5rem, 5vw, 3.5rem)' }} />
+          <div className="faq-rule" style={{ height: 1, background: '#D8E4EA', width: '100%', marginBottom: 'clamp(2.5rem, 5vw, 3.5rem)' }} />
 
           <div className="faq-layout-grid">
-            <div>
+            <div className="faq-section-aside">
               <div
                 style={{
                   fontFamily: 'var(--ent-mono)',

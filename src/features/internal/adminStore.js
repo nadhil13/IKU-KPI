@@ -35,11 +35,35 @@ export const DEFAULT_ITPLN_ORGANIZATION = Object.freeze({
   ],
 });
 
-export const notifyAdminUpdated = () => window.dispatchEvent(new Event('prp-admin-updated'));
+export const notifyAdminUpdated = () => {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event('prp-admin-updated'));
+    }
+  } catch {
+    // Abaikan apabila berjalan di luar konteks browser
+  }
+};
+
 export const minimumPasswordLength = () => Math.max(8, Math.min(64, Number(readSystemConfig().minimumPasswordLength) || 8));
 
 const read = (key, fallback) => {
-  try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; } catch { return fallback; }
+  try {
+    if (typeof localStorage === 'undefined' || !localStorage) return fallback;
+    return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const write = (key, value) => {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      localStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // Abaikan kuota penyimpanan penuh atau mode tanpa storage
+  }
 };
 
 export const readSystemConfig = () => read(CONFIG_KEY, {
@@ -52,7 +76,7 @@ export const readSystemConfig = () => read(CONFIG_KEY, {
 
 export const saveSystemConfig = (patch, actor = 'Admin') => {
   const next = { ...readSystemConfig(), ...patch, updatedAt: new Date().toISOString(), updatedBy: actor };
-  localStorage.setItem(CONFIG_KEY, JSON.stringify(next));
+  write(CONFIG_KEY, next);
   notifyAdminUpdated();
   writeAudit('KONFIGURASI_SISTEM', `Konfigurasi sistem diperbarui${patch.maintenanceMode !== undefined ? ` (Mode Pemeliharaan: ${patch.maintenanceMode ? 'AKTIF' : 'NONAKTIF'})` : ''}`, actor);
   return next;
@@ -60,7 +84,7 @@ export const saveSystemConfig = (patch, actor = 'Admin') => {
 
 export const readOrganization = () => read(ORG_KEY, { units: [], faculties: [], bureaus: [], teams: [] });
 export const saveOrganization = (organization, actor = 'Admin') => {
-  localStorage.setItem(ORG_KEY, JSON.stringify(organization));
+  write(ORG_KEY, organization);
   notifyAdminUpdated();
   writeAudit('STRUKTUR_ORGANISASI', 'Struktur unit/fakultas/biro/tim diperbarui', actor);
   return organization;
@@ -80,20 +104,41 @@ export const seedDefaultOrganization = (actor = 'Admin') => {
 export const writeAudit = (action, detail, actor = 'Admin') => {
   const entries = read(AUDIT_KEY, []);
   const entry = { id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, action, detail, actor, at: new Date().toISOString() };
-  localStorage.setItem(AUDIT_KEY, JSON.stringify([entry, ...entries].slice(0, 500)));
+  write(AUDIT_KEY, [entry, ...entries].slice(0, 500));
   notifyAdminUpdated();
   return entry;
 };
 export const readAudit = () => read(AUDIT_KEY, []);
 
 export const resetUserPassword = (user, actor = 'Admin') => {
+  const targetEmail = String(user?.email || '').trim().toLowerCase();
   const bytes = crypto.getRandomValues(new Uint8Array(Math.max(16, minimumPasswordLength())));
   const temporaryPassword = Array.from(bytes, (byte) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[byte & 63]).join('');
   const users = read('prp_users', []);
-  const next = users.map((item) => item.email === user.email ? { ...item, password: temporaryPassword, mustChangePassword: true } : item);
-  if (!users.some((item) => item.email === user.email)) next.push({ ...user, password: temporaryPassword, mustChangePassword: true });
-  localStorage.setItem('prp_users', JSON.stringify(next));
+  let matched = false;
+  const next = users.map((item) => {
+    if (String(item?.email || '').trim().toLowerCase() === targetEmail) {
+      matched = true;
+      return {
+        ...item,
+        password: temporaryPassword,
+        mustChangePassword: true,
+        passwordUpdatedByAdmin: true,
+      };
+    }
+    return item;
+  });
+  if (!matched && targetEmail) {
+    next.push({
+      ...user,
+      email: targetEmail,
+      password: temporaryPassword,
+      mustChangePassword: true,
+      passwordUpdatedByAdmin: true,
+    });
+  }
+  write('prp_users', next);
   notifyAdminUpdated();
-  writeAudit('RESET_PASSWORD', `Password akun ${user.email} direset`, actor);
+  writeAudit('RESET_PASSWORD', `Password akun ${user?.email || targetEmail} direset`, actor);
   return temporaryPassword;
 };

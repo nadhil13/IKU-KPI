@@ -1,10 +1,12 @@
-import { useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { Layers, Lock, Pencil, ShieldCheck } from 'lucide-react';
 import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
-
-gsap.registerPlugin(ScrollTrigger);
+import { prefersReducedMotion } from '../../../lib/smoothScroll';
+import {
+  ScrollMaskLine,
+  ScrollReveal,
+  ScrollRule,
+} from '../../../shared/components/ScrollChoreography';
 
 // 3 Titik Koordinat Y yang Sinkron dengan 3 Kondisi Login
 const Y_NODES = [85, 210, 335];
@@ -19,7 +21,7 @@ const ROLES_DATA = [
       unlocked: true,
       mode: 'BACA & INPUT',
       actionText: 'Inputan KPI & Dashboard Unit',
-      code: '4 MENU STANDAR',
+      code: '4 MENU UTAMA',
       metrics: [
         { label: 'Input Realisasi & Unggah Bukti Eviden', val: 'AKTIF' },
         { label: 'Notifikasi Catatan Revisi Realtime', val: 'OTOMATIS' },
@@ -93,184 +95,177 @@ const ROLES_DATA = [
 const OUT_PATH_IKU = 'M 185 210 C 275 210, 280 95, 370 95';
 const OUT_PATH_KPI = 'M 185 210 C 275 210, 280 325, 370 325';
 
-const easeInOutCubic = (x) =>
-  x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-
 export default function EnterpriseArchitecture() {
   const sectionRef = useRef(null);
-  const pinWrapRef = useRef(null);
-  const stInstanceRef = useRef(null);
-
-  const activeInPathRef = useRef(null);
-  const activeInPulseRef = useRef(null);
-  const activeNodeDotRef = useRef(null);
-  const ssoCoreGroupRef = useRef(null);
-  const topLineFillRef = useRef(null);
-  const ikuPlaneRef = useRef(null);
-  const kpiPlaneRef = useRef(null);
-
+  const activePathRef = useRef(null);
+  const outPathIkuRef = useRef(null);
+  const outPathKpiRef = useRef(null);
+  const rbacRingRef = useRef(null);
+  const signalDotRef = useRef(null);
+  const progressFillRef = useRef(null);
+  const isInitialMountRef = useRef(true);
   const [activeIdx, setActiveIdx] = useState(0);
   const current = ROLES_DATA[activeIdx];
+  const currentY = Y_NODES[activeIdx] ?? Y_NODES[0];
+  const activeDynamicCurve = `M 0 ${currentY} C 95 ${currentY}, 95 210, 185 210`;
+  const progressRatio = (activeIdx + 1) / ROLES_DATA.length;
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  // Koreografi perpindahan peran aktif (01/02/03): penarikan jalur Bezier SVG, sinyal satu-siklus, rotasi cincin RBAC, dan panel otoritas.
+  useEffect(() => {
+    if (isInitialMountRef.current) {
+      isInitialMountRef.current = false;
+      if (progressFillRef.current) {
+        gsap.set(progressFillRef.current, { scaleX: progressRatio, transformOrigin: 'left center' });
+      }
+      if (signalDotRef.current) {
+        gsap.set(signalDotRef.current, { opacity: 0 });
+      }
       return undefined;
     }
 
-    gsap.fromTo(
-      '.topo-header-item',
-      { y: 40, opacity: 0 },
-      {
-        y: 0,
-        opacity: 1,
-        stagger: 0.1,
-        duration: 1.1,
-        ease: 'expo.out',
-        scrollTrigger: {
-          trigger: sectionRef.current,
-          start: 'top 82%',
-          once: true,
-        },
+    if (prefersReducedMotion()) {
+      if (progressFillRef.current) {
+        gsap.set(progressFillRef.current, { scaleX: progressRatio, transformOrigin: 'left center' });
       }
-    );
+      const planeItems = sectionRef.current ? gsap.utils.toArray('.plane-anim-content', sectionRef.current) : [];
+      if (planeItems.length) {
+        gsap.set(planeItems, { opacity: 1, clearProps: 'transform' });
+      }
+      return undefined;
+    }
 
-    const orbitEl = sectionRef.current?.querySelector('.sso-orbit-dashed');
-    stInstanceRef.current = ScrollTrigger.create({
-      trigger: pinWrapRef.current,
-      start: 'top top',
-      end: '+=220%',
-      pin: true,
-      scrub: 1.4,
-      fastScrollEnd: true,
-      preventOverlaps: true,
-      onUpdate: (self) => {
-        const p = self.progress;
+    const tweens = [];
 
-        if (topLineFillRef.current) {
-          topLineFillRef.current.style.transform = `scaleX(${p})`;
-        }
-        if (orbitEl) {
-          orbitEl.setAttribute('transform', `rotate(${(p * 180).toFixed(1)} 185 210)`);
-        }
+    if (activePathRef.current) {
+      const pathEl = activePathRef.current;
+      const totalLen = typeof pathEl.getTotalLength === 'function' ? pathEl.getTotalLength() : 240;
+      tweens.push(
+        gsap.fromTo(
+          pathEl,
+          { strokeDasharray: totalLen, strokeDashoffset: totalLen },
+          {
+            strokeDashoffset: 0,
+            duration: 0.46,
+            ease: 'expo.out',
+            overwrite: 'auto',
+            onComplete: () => {
+              pathEl.style.strokeDasharray = '';
+              pathEl.style.strokeDashoffset = '';
+            },
+          },
+        ),
+      );
 
-        const scaled = p * (Y_NODES.length - 1);
-        const segIdx = Math.min(Y_NODES.length - 2, Math.floor(scaled));
-        const frac = scaled - segIdx;
-        const smoothFrac = easeInOutCubic(frac);
-
-        const currentY =
-          Y_NODES[segIdx] + (Y_NODES[segIdx + 1] - Y_NODES[segIdx]) * smoothFrac;
-        const dynamicCurve = `M 0 ${currentY.toFixed(2)} C 95 ${currentY.toFixed(
-          2
-        )}, 95 210, 185 210`;
-
-        if (activeInPathRef.current) {
-          activeInPathRef.current.setAttribute('d', dynamicCurve);
-        }
-        if (activeInPulseRef.current) {
-          activeInPulseRef.current.setAttribute('d', dynamicCurve);
-        }
-        if (activeNodeDotRef.current) {
-          activeNodeDotRef.current.setAttribute('cy', currentY.toFixed(2));
-        }
-
-        if (ssoCoreGroupRef.current) {
-          const transitPulse = 1 + Math.sin(frac * Math.PI) * 0.05;
-          ssoCoreGroupRef.current.style.transform = `scale(${transitPulse.toFixed(3)})`;
-        }
-
-        const nextIdx = Math.min(
-          ROLES_DATA.length - 1,
-          Math.max(0, Math.round(scaled))
+      if (signalDotRef.current && typeof pathEl.getPointAtLength === 'function') {
+        const dotEl = signalDotRef.current;
+        const progress = { dist: 0 };
+        const startPt = pathEl.getPointAtLength(0);
+        gsap.set(dotEl, { attr: { cx: startPt.x, cy: startPt.y }, opacity: 1 });
+        tweens.push(
+          gsap.to(progress, {
+            dist: totalLen,
+            duration: 0.48,
+            ease: 'power2.out',
+            overwrite: 'auto',
+            onUpdate: () => {
+              const pt = pathEl.getPointAtLength(progress.dist);
+              dotEl.setAttribute('cx', pt.x.toFixed(1));
+              dotEl.setAttribute('cy', pt.y.toFixed(1));
+              if (progress.dist > totalLen * 0.82) {
+                const fade = Math.max(0, 1 - (progress.dist - totalLen * 0.82) / (totalLen * 0.18));
+                dotEl.style.opacity = fade.toFixed(2);
+              }
+            },
+            onComplete: () => {
+              dotEl.style.opacity = '0';
+            },
+          }),
         );
-        setActiveIdx((prev) => (prev !== nextIdx ? nextIdx : prev));
-      },
-    });
-  }, { scope: sectionRef });
-
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      return;
-    }
-
-    const role = ROLES_DATA[activeIdx];
-
-    gsap.fromTo(
-      '.plane-anim-content',
-      { y: 10, opacity: 0 },
-      {
-        y: 0,
-        opacity: 1,
-        duration: 0.7,
-        stagger: 0.04,
-        ease: 'expo.out',
-        overwrite: 'auto',
       }
-    );
-
-    if (ikuPlaneRef.current) {
-      gsap.to(ikuPlaneRef.current, {
-        scale: role.iku.unlocked ? 1 : 0.97,
-        y: role.iku.unlocked ? 0 : 4,
-        duration: 0.8,
-        ease: 'expo.out',
-        overwrite: 'auto',
-      });
     }
 
-    if (kpiPlaneRef.current) {
-      gsap.to(kpiPlaneRef.current, {
-        scale: role.kpi.unlocked ? 1 : 0.97,
-        y: role.kpi.unlocked ? 0 : 4,
-        duration: 0.8,
-        ease: 'expo.out',
-        overwrite: 'auto',
-      });
+    const animateOutPath = (pathEl, isUnlocked, delaySec) => {
+      if (!pathEl) return;
+      if (!isUnlocked) {
+        pathEl.style.strokeDasharray = '';
+        pathEl.style.strokeDashoffset = '';
+        return;
+      }
+      const outLen = typeof pathEl.getTotalLength === 'function' ? pathEl.getTotalLength() : 240;
+      tweens.push(
+        gsap.fromTo(
+          pathEl,
+          { strokeDasharray: outLen, strokeDashoffset: outLen },
+          {
+            strokeDashoffset: 0,
+            duration: 0.44,
+            delay: delaySec,
+            ease: 'expo.out',
+            overwrite: 'auto',
+            onComplete: () => {
+              pathEl.style.strokeDasharray = '';
+              pathEl.style.strokeDashoffset = '';
+            },
+          },
+        ),
+      );
+    };
+
+    animateOutPath(outPathIkuRef.current, current.iku.unlocked, 0.12);
+    animateOutPath(outPathKpiRef.current, current.kpi.unlocked, 0.18);
+
+    if (rbacRingRef.current) {
+      tweens.push(
+        gsap.to(rbacRingRef.current, {
+          rotation: activeIdx * 60,
+          svgOrigin: '185 210',
+          duration: 0.55,
+          ease: 'expo.out',
+          overwrite: 'auto',
+        }),
+      );
     }
 
-    gsap.to('.out-path-iku', {
-      opacity: role.iku.unlocked ? 1 : 0.2,
-      strokeWidth: role.iku.unlocked ? 2.2 : 1.5,
-      duration: 0.65,
-      ease: 'expo.out',
-      overwrite: 'auto',
-    });
+    if (progressFillRef.current) {
+      tweens.push(
+        gsap.to(progressFillRef.current, {
+          scaleX: progressRatio,
+          transformOrigin: 'left center',
+          duration: 0.4,
+          ease: 'expo.out',
+          overwrite: 'auto',
+        }),
+      );
+    }
 
-    gsap.to('.out-path-kpi', {
-      opacity: role.kpi.unlocked ? 1 : 0.2,
-      strokeWidth: role.kpi.unlocked ? 2.2 : 1.5,
-      duration: 0.65,
-      ease: 'expo.out',
-      overwrite: 'auto',
-    });
+    if (sectionRef.current) {
+      const planeItems = gsap.utils.toArray('.plane-anim-content', sectionRef.current);
+      if (planeItems.length) {
+        tweens.push(
+          gsap.fromTo(
+            planeItems,
+            { y: 10, opacity: 0.55 },
+            {
+              y: 0,
+              opacity: 1,
+              duration: 0.36,
+              stagger: 0.03,
+              ease: 'expo.out',
+              clearProps: 'transform',
+              overwrite: 'auto',
+            },
+          ),
+        );
+      }
+    }
 
-    gsap.to('.out-pulse-iku', {
-      opacity: role.iku.unlocked ? 1 : 0,
-      duration: 0.45,
-      ease: 'power2.out',
-      overwrite: 'auto',
-    });
-
-    gsap.to('.out-pulse-kpi', {
-      opacity: role.kpi.unlocked ? 1 : 0,
-      duration: 0.45,
-      ease: 'power2.out',
-      overwrite: 'auto',
-    });
-  }, { dependencies: [activeIdx], scope: sectionRef });
+    return () => {
+      tweens.forEach((tw) => tw.kill());
+    };
+  }, [activeIdx, current.iku.unlocked, current.kpi.unlocked, progressRatio]);
 
   const handleSelectRole = useCallback((idx) => {
-    const st = stInstanceRef.current;
-    if (st) {
-      const targetProgress = idx / (ROLES_DATA.length - 1);
-      const targetScroll = st.start + (st.end - st.start) * targetProgress;
-      window.scrollTo({
-        top: targetScroll,
-        behavior: 'smooth',
-      });
-    } else {
-      setActiveIdx(idx);
-    }
+    setActiveIdx(idx);
   }, []);
 
   const renderBadgeIcon = (mode) => {
@@ -304,23 +299,19 @@ export default function EnterpriseArchitecture() {
           width: 100%;
           text-align: left;
           background: transparent;
-          border: none;
+          border: 1px solid #64748B;
           cursor: pointer;
-          padding: 1.15rem 0.5rem;
+          padding: 1.05rem 0.95rem;
           border-radius: 6px;
-          will-change: transform, opacity;
-          transition: transform 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-                      opacity 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-                      background-color 0.2s ease;
+          transition: background-color 0.2s ease, border-color 0.2s ease;
         }
         .role-item-row:hover {
           background-color: #F7FAFB;
+          border-color: #094E68;
         }
         .role-desc-grid {
           display: grid;
-          transition: grid-template-rows 0.7s cubic-bezier(0.16, 1, 0.3, 1),
-                      opacity 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-                      margin-top 0.7s cubic-bezier(0.16, 1, 0.3, 1);
+          transition: grid-template-rows 0.25s ease, opacity 0.2s ease, margin-top 0.25s ease;
         }
         .role-desc-inner {
           overflow: hidden;
@@ -328,10 +319,7 @@ export default function EnterpriseArchitecture() {
         .workspace-plane {
           padding: 1.5rem 1.75rem;
           border-radius: 8px;
-          will-change: transform, background-color, box-shadow;
-          transition: background-color 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-                      color 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-                      box-shadow 0.55s cubic-bezier(0.16, 1, 0.3, 1);
+          transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
         }
         @media (max-width: 1080px) {
           .topo-layout {
@@ -341,17 +329,18 @@ export default function EnterpriseArchitecture() {
           .topo-svg-bridge {
             display: none;
           }
+          .topo-roles-list {
+            padding-right: 0 !important;
+          }
         }
       `}</style>
 
       <div
-        ref={pinWrapRef}
         style={{
-          minHeight: '100dvh',
           display: 'flex',
           flexDirection: 'column',
-          justifyContent: 'space-between',
-          padding: 'clamp(2.25rem, 4vw, 3.5rem) clamp(1.25rem, 4vw, 3.5rem)',
+          gap: '2.5rem',
+          padding: 'clamp(3.5rem, 6vw, 5.5rem) clamp(1.25rem, 4vw, 3.5rem)',
           maxWidth: '1400px',
           margin: '0 auto',
           width: '100%',
@@ -359,26 +348,25 @@ export default function EnterpriseArchitecture() {
         }}
       >
         <div style={{ textAlign: 'center', maxWidth: '780px', margin: '0 auto' }}>
-          <div
-            className="topo-header-item"
-            style={{
-              fontFamily: 'var(--ent-mono)',
-              fontSize: '0.68rem',
-              fontWeight: 600,
-              letterSpacing: '0.14em',
-              color: '#094E68',
-              textTransform: 'uppercase',
-              paddingBottom: '0.65rem',
-              marginBottom: '1.25rem',
-              borderBottom: '2px solid #0E7480',
-              display: 'inline-block',
-            }}
-          >
-            ARSITEKTUR OTORITAS PERAN (RBAC)
-          </div>
+          <ScrollReveal y={18} style={{ display: 'inline-block', marginBottom: '1.25rem' }}>
+            <div
+              className="topo-header-item"
+              style={{
+                fontFamily: 'var(--ent-mono)',
+                fontSize: '0.68rem',
+                fontWeight: 600,
+                letterSpacing: '0.14em',
+                color: '#094E68',
+                textTransform: 'uppercase',
+                paddingBottom: '0.65rem',
+              }}
+            >
+              ARSITEKTUR OTORITAS PERAN · KPI INSTITUSI &amp; UNIT KERJA ITPLN
+            </div>
+            <ScrollRule delay={0.06} style={{ height: '2px', background: '#0E7480', width: '100%' }} />
+          </ScrollReveal>
 
           <h2
-            className="topo-header-item"
             style={{
               fontFamily: "'Outfit', sans-serif",
               fontSize: 'clamp(2rem, 4vw, 3.1rem)',
@@ -389,41 +377,41 @@ export default function EnterpriseArchitecture() {
               margin: '0 0 0.85rem',
             }}
           >
-            Pemisahan Tegas Otoritas
-            <br />
-            Admin, Unit Kerja, dan SPI.
+            <ScrollMaskLine delay={0.06}>Pemisahan Tegas Otoritas</ScrollMaskLine>
+            <ScrollMaskLine delay={0.14}>Admin, Unit Kerja, dan SPI.</ScrollMaskLine>
           </h2>
 
-          <p
-            className="topo-header-item"
-            style={{
-              fontSize: 'clamp(0.92rem, 1.1vw, 1.02rem)',
-              color: '#334155',
-              lineHeight: 1.7,
-              margin: '0 auto',
-              maxWidth: '600px',
-            }}
-          >
-            Setiap sesi tab peramban terisolasi secara mandiri sehingga akun Unit, SPI, dan Admin tidak saling menimpa sesi login.
-          </p>
+          <ScrollReveal delay={0.14} y={20}>
+            <p
+              className="topo-header-item"
+              style={{
+                fontSize: 'clamp(0.92rem, 1.1vw, 1.02rem)',
+                color: '#334155',
+                lineHeight: 1.7,
+                margin: '0 auto',
+                maxWidth: '620px',
+              }}
+            >
+              Tata kelola evaluasi KPI Institusi &amp; Unit Kerja ITPLN memisahkan otoritas pengisian, pengesahan, dan audit dengan sesi tab peramban yang terisolasi mandiri.
+            </p>
+          </ScrollReveal>
         </div>
 
-        <div className="topo-layout" style={{ margin: 'auto 0' }}>
+        <div className="topo-layout">
           {/* Skenario otoritas login dengan navigasi tombol ramah papan ketik. */}
-          <div style={{ display: 'flex', flexDirection: 'column', paddingRight: '1rem' }}>
+          <div className="topo-roles-list" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', paddingRight: '1rem' }}>
             {ROLES_DATA.map((item, idx) => {
               const isActive = idx === activeIdx;
               return (
+                <ScrollReveal key={item.id} delay={idx * 0.08} y={22} scale={0.985}>
                 <button
-                  key={item.id}
                   type="button"
                   aria-pressed={isActive}
                   className="role-item-row"
                   onClick={() => handleSelectRole(idx)}
                   style={{
-                    background: isActive ? '#F7FAFB' : 'transparent',
-                    border: isActive ? '1px solid #094E68' : '1px solid transparent',
-                    transform: isActive ? 'translate3d(6px, 0, 0)' : 'translate3d(0px, 0, 0)',
+                    background: isActive ? '#F7FAFB' : '#FFFFFF',
+                    border: isActive ? '2px solid #094E68' : '1px solid #64748B',
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'baseline', gap: '1rem' }}>
@@ -500,13 +488,15 @@ export default function EnterpriseArchitecture() {
                     </div>
                   </div>
                 </button>
+                </ScrollReveal>
               );
             })}
           </div>
 
           {/* Jembatan Bezier SVG antara peran aktif dan ruang kerja tujuan. */}
-          <div className="topo-svg-bridge" style={{ width: '370px', height: '420px', position: 'relative' }} aria-hidden="true">
+          <ScrollReveal delay={0.1} y={20} scale={0.96} className="topo-svg-bridge" style={{ width: '370px', height: '420px', position: 'relative' }}>
             <svg
+              aria-hidden="true"
               viewBox="0 0 370 420"
               fill="none"
               xmlns="http://www.w3.org/2000/svg"
@@ -524,57 +514,34 @@ export default function EnterpriseArchitecture() {
                 </g>
               ))}
 
-              {/* Kabel Dinamis Mengikuti Scroll */}
+              {/* Kabel Aktif Berdasarkan Skenario Peran */}
               <path
-                ref={activeInPathRef}
-                d="M 0 85 C 95 85, 95 210, 185 210"
+                ref={activePathRef}
+                d={activeDynamicCurve}
                 stroke="#094E68"
                 strokeWidth="2.4"
               />
-              <path
-                ref={activeInPulseRef}
-                className="svg-stream-pulse"
-                d="M 0 85 C 95 85, 95 210, 185 210"
-                stroke="#0E7480"
-                strokeWidth="3.4"
-                strokeLinecap="round"
-                strokeDasharray="24 220"
-              />
-              <circle ref={activeNodeDotRef} cx="0" cy="85" r="5.5" fill="#0E7480" />
+              <circle cx="0" cy={currentY} r="5.5" fill="#0E7480" />
+              <circle ref={signalDotRef} cx="0" cy={currentY} r="4.5" fill="#1B9AAA" style={{ opacity: 0 }} />
 
-              {/* 2 Jalur Keluar Menuju Modul IKU & KPI */}
+              {/* 2 Jalur Keluar Menuju Ruang Kerja Pengisian & Validasi KPI */}
               <path
+                ref={outPathIkuRef}
                 className="out-path-iku"
                 d={OUT_PATH_IKU}
                 stroke="#094E68"
-                strokeWidth="2.2"
+                strokeWidth={current.iku.unlocked ? '2.2' : '1.5'}
+                opacity={current.iku.unlocked ? 1 : 0.25}
                 strokeDasharray={!current.iku.unlocked ? '4 6' : 'none'}
               />
               <path
+                ref={outPathKpiRef}
                 className="out-path-kpi"
                 d={OUT_PATH_KPI}
                 stroke="#094E68"
-                strokeWidth="1.5"
+                strokeWidth={current.kpi.unlocked ? '2.2' : '1.5'}
+                opacity={current.kpi.unlocked ? 1 : 0.25}
                 strokeDasharray={!current.kpi.unlocked ? '4 6' : 'none'}
-              />
-
-              {/* Highlight Jalur ke IKU & KPI */}
-              <path
-                className="svg-stream-pulse out-pulse-iku"
-                d={OUT_PATH_IKU}
-                stroke="#0E7480"
-                strokeWidth="3.4"
-                strokeLinecap="round"
-                strokeDasharray="24 220"
-              />
-              <path
-                className="svg-stream-pulse out-pulse-kpi"
-                d={OUT_PATH_KPI}
-                stroke="#0E7480"
-                strokeWidth="3.4"
-                strokeLinecap="round"
-                strokeDasharray="24 220"
-                style={{ opacity: 0 }}
               />
 
               {/* Titik Terminal Kanan */}
@@ -583,30 +550,25 @@ export default function EnterpriseArchitecture() {
                 cy="95"
                 r="5"
                 fill={current.iku.unlocked ? '#0E7480' : '#ffffff'}
-                stroke={current.iku.unlocked ? '#094E68' : '#94A3B8'}
+                stroke={current.iku.unlocked ? '#094E68' : '#64748B'}
                 strokeWidth="2"
-                style={{ transition: 'fill 0.5s ease, stroke 0.5s ease' }}
+                style={{ transition: 'fill 0.25s ease, stroke 0.25s ease' }}
               />
               <circle
                 cx="370"
                 cy="325"
                 r="5"
                 fill={current.kpi.unlocked ? '#0E7480' : '#ffffff'}
-                stroke={current.kpi.unlocked ? '#094E68' : '#94A3B8'}
+                stroke={current.kpi.unlocked ? '#094E68' : '#64748B'}
                 strokeWidth="2"
-                style={{ transition: 'fill 0.5s ease, stroke 0.5s ease' }}
+                style={{ transition: 'fill 0.25s ease, stroke 0.25s ease' }}
               />
 
-              {/* Simpul pusat gerbang SSO. */}
-              <g
-                ref={ssoCoreGroupRef}
-                style={{
-                  transformOrigin: '185px 210px',
-                  willChange: 'transform',
-                }}
-              >
+              {/* Simpul pusat gerbang RBAC sesi lokal/server. */}
+              <g style={{ transformOrigin: '185px 210px' }}>
                 <circle cx="185" cy="210" r="46" fill="#ffffff" stroke="#D8E4EA" strokeWidth="1" />
                 <circle
+                  ref={rbacRingRef}
                   className="sso-orbit-dashed"
                   cx="185"
                   cy="210"
@@ -637,16 +599,18 @@ export default function EnterpriseArchitecture() {
                 </text>
               </g>
             </svg>
-          </div>
+          </ScrollReveal>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            <div
-              ref={ikuPlaneRef}
+            <ScrollReveal
+              delay={0.08}
+              y={24}
+              scale={0.98}
               className="workspace-plane"
               style={{
                 background: current.iku.unlocked ? '#062C3D' : '#F7FAFB',
                 color: current.iku.unlocked ? '#ffffff' : '#475569',
-                border: current.iku.unlocked ? '1px solid #094E68' : '1px solid #D8E4EA',
+                border: current.iku.unlocked ? '1px solid #094E68' : '1px solid #CBD5E1',
                 boxShadow: current.iku.unlocked
                   ? '0 20px 40px -12px rgba(7, 37, 52, 0.18)'
                   : 'none',
@@ -716,15 +680,17 @@ export default function EnterpriseArchitecture() {
                 <span style={{ color: current.iku.unlocked ? '#C5DEE8' : '#475569' }}>{current.iku.actionText}</span>
                 <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.06em', color: current.iku.unlocked ? '#E2F1F7' : '#475569' }}>{current.iku.code}</span>
               </div>
-            </div>
+            </ScrollReveal>
 
-            <div
-              ref={kpiPlaneRef}
+            <ScrollReveal
+              delay={0.16}
+              y={24}
+              scale={0.98}
               className="workspace-plane"
               style={{
                 background: current.kpi.unlocked ? '#062C3D' : '#F7FAFB',
                 color: current.kpi.unlocked ? '#ffffff' : '#475569',
-                border: current.kpi.unlocked ? '1px solid #094E68' : '1px solid #D8E4EA',
+                border: current.kpi.unlocked ? '1px solid #094E68' : '1px solid #CBD5E1',
                 boxShadow: current.kpi.unlocked
                   ? '0 20px 40px -12px rgba(7, 37, 52, 0.18)'
                   : 'none',
@@ -794,12 +760,14 @@ export default function EnterpriseArchitecture() {
                 <span style={{ color: current.kpi.unlocked ? '#C5DEE8' : '#475569' }}>{current.kpi.actionText}</span>
                 <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.06em', color: current.kpi.unlocked ? '#E2F1F7' : '#475569' }}>{current.kpi.code}</span>
               </div>
-            </div>
+            </ScrollReveal>
           </div>
         </div>
 
         {/* Indikator progres dan tombol pemilih skenario (target sentuh >= 44x44px). */}
-        <div
+        <ScrollReveal
+          delay={0.1}
+          y={18}
           style={{
             paddingTop: '1.25rem',
             borderTop: '1px solid #D8E4EA',
@@ -812,7 +780,7 @@ export default function EnterpriseArchitecture() {
           }}
         >
           <div
-            ref={topLineFillRef}
+            ref={progressFillRef}
             style={{
               position: 'absolute',
               top: '-1px',
@@ -821,8 +789,7 @@ export default function EnterpriseArchitecture() {
               height: '2px',
               background: '#0E7480',
               transformOrigin: 'left center',
-              transform: 'scaleX(0)',
-              willChange: 'transform',
+              transform: `scaleX(${progressRatio})`,
             }}
           />
 
@@ -866,7 +833,7 @@ export default function EnterpriseArchitecture() {
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: '0.32rem',
-                  border: activeIdx === i ? '1px solid #094E68' : '1px solid #BFD2DC',
+                  border: activeIdx === i ? '1px solid #094E68' : '1px solid #64748B',
                   cursor: 'pointer',
                   minWidth: '44px',
                   minHeight: '44px',
@@ -885,7 +852,7 @@ export default function EnterpriseArchitecture() {
               </button>
             ))}
           </div>
-        </div>
+        </ScrollReveal>
       </div>
     </section>
   );

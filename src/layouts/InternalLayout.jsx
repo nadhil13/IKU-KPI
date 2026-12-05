@@ -11,7 +11,6 @@ import {
   Bell,
   ArrowUpRight,
   Building2,
-  Lock,
   ChevronDown,
   ChevronRight,
   Search,
@@ -22,14 +21,12 @@ import {
   CheckCircle2,
   PanelLeftClose,
   PanelLeftOpen,
-  RefreshCw,
   BookOpen,
   PenLine,
   AlertTriangle,
 } from 'lucide-react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
 import { useAuth } from '../features/auth/hooks/useAuth';
 import { readKpiWorkflow } from '../features/kpi/kpiWorkflowStore';
 import { readAudit } from '../features/internal/adminStore';
@@ -39,6 +36,7 @@ import {
   getNotificationsForUser,
   markNotificationRead,
   markAllNotificationsRead,
+  readEmailOutbox,
   subscribeNotifications,
 } from '../features/internal/notificationStore';
 import { getRealtimeStatus, subscribeRealtimeStatus } from '../lib/realtimeSync';
@@ -51,7 +49,6 @@ import {
   setOsNotificationEnabledByUser,
   dispatchOsNotification,
   bindAutomaticNotificationActivation,
-  applyPwaUpdateNow,
   checkForAppUpdate,
 } from '../lib/pwaNotifications';
 
@@ -106,7 +103,6 @@ export default function InternalLayout() {
   const [cmdQuery, setCmdQuery] = useState('');
   const [cmdIdx, setCmdIdx] = useState(0);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
-  const [blockedModalInfo, setBlockedModalInfo] = useState(null);
   const [broadcastModalOpen, setBroadcastModalOpen] = useState(false);
   const [pwaModalOpen, setPwaModalOpen] = useState(false);
   const [pwaNotice, setPwaNotice] = useState('');
@@ -116,6 +112,7 @@ export default function InternalLayout() {
   const [liveWorkflowToast, setLiveWorkflowToast] = useState(null);
   const [sessionActionFeedback, setSessionActionFeedback] = useState('');
   const seenNotifIdsRef = useRef(null);
+  const hasAuthenticatedUser = Boolean(currentUser);
 
   useEffect(() => subscribeRealtimeStatus(setRtStatus), []);
   useEffect(() => subscribePwaState(setPwaState), []);
@@ -145,10 +142,10 @@ export default function InternalLayout() {
   const notifRef = useRef(null);
   const cmdPanelRef = useRef(null);
   const cmdInputRef = useRef(null);
-  const blockedCloseBtnRef = useRef(null);
+  const pwaCloseBtnRef = useRef(null);
 
   // Smooth scroll Lenis + sinkron ScrollTrigger pada area konten internal
-  useEffect(() => mountSmoothScroll(scrollWrapperRef.current, scrollContentRef.current), [currentUser]);
+  useEffect(() => mountSmoothScroll(scrollWrapperRef.current, scrollContentRef.current), [hasAuthenticatedUser]);
 
   // Reset posisi gulir saat pindah rute
   useEffect(() => {
@@ -174,7 +171,7 @@ export default function InternalLayout() {
     };
     scroller.addEventListener('scroll', onScroll, { passive: true });
     return () => scroller.removeEventListener('scroll', onScroll);
-  }, [currentUser]);
+  }, [hasAuthenticatedUser]);
 
   // Live telemetry listener
   useEffect(() => {
@@ -204,7 +201,6 @@ export default function InternalLayout() {
       } else if (e.key === 'Escape') {
         setCmdOpen(false);
         setNotifOpen(false);
-        setBlockedModalInfo(null);
         setSidebarOpen(false);
         setPwaModalOpen(false);
       }
@@ -218,23 +214,16 @@ export default function InternalLayout() {
     if (!cmdOpen) return;
     requestAnimationFrame(() => {
       cmdInputRef.current?.focus();
-      if (cmdPanelRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        gsap.fromTo(
-          cmdPanelRef.current,
-          { y: -14, opacity: 0, scale: 0.99 },
-          { y: 0, opacity: 1, scale: 1, duration: 0.28, ease: 'expo.out' }
-        );
-      }
     });
   }, [cmdOpen]);
 
-  // Fokus otomatis ke tombol tutup saat Modal Isolasi Akses muncul
+  // Fokus otomatis saat Modal PWA dibuka
   useEffect(() => {
-    if (!blockedModalInfo) return;
+    if (!pwaModalOpen) return;
     requestAnimationFrame(() => {
-      blockedCloseBtnRef.current?.focus();
+      pwaCloseBtnRef.current?.focus();
     });
-  }, [blockedModalInfo]);
+  }, [pwaModalOpen]);
 
   // Tutup popover notifikasi saat klik di luar
   useEffect(() => {
@@ -249,14 +238,26 @@ export default function InternalLayout() {
   }, [notifOpen]);
 
   useEffect(() => {
-    const handleResize = () => {
-      setWindowWidth(window.innerWidth);
-      if (window.innerWidth > 1024) {
+    const syncViewportWidth = () => {
+      const w = document.documentElement?.clientWidth || window.innerWidth;
+      setWindowWidth(w);
+      if (w > 1024) {
         setSidebarOpen(false);
       }
     };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    syncViewportWidth();
+    window.addEventListener('resize', syncViewportWidth);
+    window.visualViewport?.addEventListener('resize', syncViewportWidth);
+    let ro = null;
+    if (typeof ResizeObserver !== 'undefined' && document.documentElement) {
+      ro = new ResizeObserver(syncViewportWidth);
+      ro.observe(document.documentElement);
+    }
+    return () => {
+      window.removeEventListener('resize', syncViewportWidth);
+      window.visualViewport?.removeEventListener('resize', syncViewportWidth);
+      ro?.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -283,6 +284,19 @@ export default function InternalLayout() {
     void telemetryTick;
     return getNotificationsForUser(currentUser);
   }, [currentUser, telemetryTick]);
+
+  const emailOutboxById = useMemo(() => {
+    void telemetryTick;
+    const map = new Map();
+    try {
+      readEmailOutbox().forEach((entry) => {
+        if (entry?.id) map.set(entry.id, entry);
+      });
+    } catch {
+      /* fallback */
+    }
+    return map;
+  }, [telemetryTick]);
 
   const unreadNotifCount = useMemo(
     () => userNotifications.filter((n) => !n.isRead).length,
@@ -394,152 +408,88 @@ export default function InternalLayout() {
     }
   }, []);
 
-  useGSAP(() => {
-    if (!currentUser) return undefined;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
+  useEffect(() => {
+    if (!currentUser || !layoutRef.current) return undefined;
+    const raf = requestAnimationFrame(syncActiveLaser);
+    return () => cancelAnimationFrame(raf);
+  }, [currentUser, currentUser?.role, syncActiveLaser]);
 
-    const tl = gsap.timeline({ defaults: { ease: 'expo.out' } });
-    tl.fromTo(
-      '.sidebar-stagger',
-      { x: -16, opacity: 0 },
-      { x: 0, opacity: 1, duration: 0.65, stagger: 0.04, clearProps: 'transform' }
-    ).fromTo(
-      '.header-stagger',
-      { y: -12, opacity: 0 },
-      { y: 0, opacity: 1, duration: 0.55, clearProps: 'transform' },
-      '-=0.5'
-    );
-  }, { dependencies: [currentUser?.id], scope: layoutRef });
-
-  useGSAP(() => {
+  useEffect(() => {
+    if (!currentUser || !showPRP || !layoutRef.current) return undefined;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduced) {
-      requestAnimationFrame(syncActiveLaser);
-      return undefined;
-    }
-    gsap.fromTo(
-      '.nav-context-item',
-      { x: -10, opacity: 0 },
-      {
-        x: 0,
-        opacity: 1,
-        duration: 0.42,
-        stagger: 0.035,
-        ease: 'expo.out',
-        overwrite: 'auto',
-        clearProps: 'transform',
-        onComplete: syncActiveLaser,
-      }
-    );
-  }, { dependencies: [currentUser?.role], scope: layoutRef });
-
-  useGSAP(() => {
-    if (!showPRP) return undefined;
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prpChevronRef.current) {
-      gsap.to(prpChevronRef.current, {
-        rotate: prpTreeOpen ? 0 : -90,
-        duration: reduced ? 0 : 0.3,
-        ease: 'expo.out',
-      });
-    }
-    if (prpSubmenuRef.current) {
-      if (prpTreeOpen) {
-        if (reduced) {
-          gsap.set(prpSubmenuRef.current, { height: 'auto', opacity: 1 });
-          requestAnimationFrame(syncActiveLaser);
-          return undefined;
-        }
-        gsap.fromTo(
-          prpSubmenuRef.current,
-          { height: 0, opacity: 0 },
-          {
-            height: 'auto',
-            opacity: 1,
-            duration: 0.4,
-            ease: 'expo.out',
-            overwrite: 'auto',
-            onComplete: syncActiveLaser,
-          }
-        );
-        if (prpSpineRef.current) {
-          gsap.fromTo(
-            prpSpineRef.current,
-            { scaleY: 0 },
-            { scaleY: 1, transformOrigin: 'top center', duration: 0.5, ease: 'expo.out', delay: 0.03 }
-          );
-        }
-        gsap.fromTo(
-          '.prp-tree-item',
-          { x: -10, opacity: 0 },
-          {
-            x: 0,
-            opacity: 1,
-            duration: 0.36,
-            stagger: 0.028,
-            ease: 'expo.out',
-            delay: 0.04,
-            overwrite: 'auto',
-            clearProps: 'transform',
-          }
-        );
-      } else {
-        gsap.to(prpSubmenuRef.current, {
-          height: 0,
-          opacity: 0,
-          duration: reduced ? 0 : 0.28,
-          ease: 'power3.inOut',
-          overwrite: 'auto',
-          onComplete: syncActiveLaser,
+    const ctx = gsap.context(() => {
+      if (prpChevronRef.current) {
+        gsap.to(prpChevronRef.current, {
+          rotate: prpTreeOpen ? 0 : -90,
+          duration: reduced ? 0 : 0.22,
+          ease: 'power2.out',
         });
       }
-    }
-  }, { dependencies: [prpTreeOpen, showPRP], scope: layoutRef });
+      if (prpSubmenuRef.current) {
+        if (prpTreeOpen) {
+          gsap.set(prpSubmenuRef.current, { height: 'auto', opacity: 1 });
+          const treeItems = gsap.utils.toArray('.prp-tree-item', prpSubmenuRef.current);
+          if (treeItems.length) {
+            gsap.set(treeItems, { opacity: 1, x: 0, clearProps: 'transform,opacity' });
+          }
+          requestAnimationFrame(syncActiveLaser);
+        } else {
+          gsap.to(prpSubmenuRef.current, {
+            height: 0,
+            opacity: 0,
+            duration: reduced ? 0 : 0.22,
+            ease: 'power2.inOut',
+            overwrite: 'auto',
+            onComplete: syncActiveLaser,
+          });
+        }
+      }
+    }, layoutRef.current);
+    return () => ctx.revert();
+  }, [currentUser, prpTreeOpen, showPRP, syncActiveLaser]);
 
-  useGSAP(() => {
+  useEffect(() => {
+    if (!currentUser) return undefined;
     requestAnimationFrame(syncActiveLaser);
-    const routeScopeKey = `${location.pathname}|${effectiveWorkspace}`;
-    const isTabSwitchOnly = prevRouteScopeRef.current === routeScopeKey;
-    prevRouteScopeRef.current = routeScopeKey;
+    prevRouteScopeRef.current = `${location.pathname}|${effectiveWorkspace}`;
 
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (scrollContentRef.current) {
+        gsap.set(scrollContentRef.current, { opacity: 1, clearProps: 'transform' });
+      }
       getLenis()?.resize();
       ScrollTrigger.refresh();
       return undefined;
     }
 
-    if (routeLaserRef.current) {
-      const laserTl = gsap.timeline();
-      laserTl
-        .set(routeLaserRef.current, { transformOrigin: 'left center', scaleX: 0, opacity: 1 })
-        .to(routeLaserRef.current, { scaleX: 1, duration: 0.3, ease: 'expo.out' })
-        .set(routeLaserRef.current, { transformOrigin: 'right center' })
-        .to(routeLaserRef.current, { scaleX: 0, opacity: 0, duration: 0.34, ease: 'power3.inOut' });
-    }
-
-    if (scrollContentRef.current && !isTabSwitchOnly) {
+    if (scrollContentRef.current) {
       gsap.fromTo(
         scrollContentRef.current,
-        { opacity: 0, y: 14 },
-        {
-          opacity: 1,
-          y: 0,
-          duration: 0.42,
-          ease: 'expo.out',
-          clearProps: 'transform',
-          onComplete: () => {
-            getLenis()?.resize();
-            ScrollTrigger.refresh();
-          },
-        }
+        { opacity: 0.92, y: 8 },
+        { opacity: 1, y: 0, duration: 0.34, ease: 'expo.out', clearProps: 'transform', overwrite: 'auto' },
       );
-    } else {
-      requestAnimationFrame(() => {
-        getLenis()?.resize();
-        ScrollTrigger.refresh();
-      });
     }
-  }, { dependencies: [location.pathname, location.search, effectiveWorkspace] });
+
+    let laserTl = null;
+    if (routeLaserRef.current) {
+      laserTl = gsap.timeline();
+      laserTl
+        .set(routeLaserRef.current, { transformOrigin: 'left center', scaleX: 0, opacity: 1 })
+        .to(routeLaserRef.current, { scaleX: 1, duration: 0.24, ease: 'expo.out' })
+        .set(routeLaserRef.current, { transformOrigin: 'right center' })
+        .to(routeLaserRef.current, { scaleX: 0, opacity: 0, duration: 0.26, ease: 'power3.inOut' });
+    }
+
+    const raf = requestAnimationFrame(() => {
+      getLenis()?.resize();
+      ScrollTrigger.refresh();
+    });
+
+    return () => {
+      cancelAnimationFrame(raf);
+      if (laserTl) laserTl.kill();
+    };
+  }, [currentUser, location.pathname, location.search, effectiveWorkspace, syncActiveLaser]);
 
   const handleLogout = () => {
     logout();
@@ -643,17 +593,17 @@ export default function InternalLayout() {
       );
     } else if (isSpiAuditor) {
       list.push(
-        { code: 'SPI.01', group: 'Menu Unit SPI', label: 'Buku Panduan', run: () => navigate('/internal/guide') },
+        { code: 'SPI.01', group: 'Menu Unit SPI', label: 'Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit', run: () => navigate('/internal/spi-rekap') },
         { code: 'SPI.02', group: 'Menu Unit SPI', label: 'Input Mandiri KPI SPI', run: () => navigate('/internal/spi-kpi') },
-        { code: 'SPI.03', group: 'Menu Unit SPI', label: 'Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit', run: () => navigate('/internal/spi-rekap') },
-        { code: 'SPI.04', group: 'Akun', label: 'Profil Sesi SPI', run: () => navigate('/internal/profile') },
+        { code: 'SPI.03', group: 'Menu Unit SPI', label: 'Profil Unit', run: () => navigate('/internal/profile') },
+        { code: 'SPI.04', group: 'Menu Unit SPI', label: 'Buku Panduan', run: () => navigate('/internal/guide') },
       );
     } else {
       list.push(
-        { code: 'UNT.01', group: 'Menu Unit Kerja', label: 'Buku Panduan', run: () => navigate('/internal/guide') },
-        { code: 'UNT.02', group: 'Menu Unit Kerja', label: 'Profil Unit', run: () => navigate('/internal/profile') },
-        { code: 'UNT.03', group: 'Menu Unit Kerja', label: 'Inputan KPI', run: () => navigate('/internal/kpi') },
-        { code: 'UNT.04', group: 'Menu Unit Kerja', label: 'Dashboard KPI Unit', run: () => navigate('/internal/dashboard') },
+        { code: 'UNT.01', group: 'Menu Unit Kerja', label: 'Dashboard KPI Unit', run: () => navigate('/internal/dashboard') },
+        { code: 'UNT.02', group: 'Menu Unit Kerja', label: 'Inputan KPI', run: () => navigate('/internal/kpi') },
+        { code: 'UNT.03', group: 'Menu Unit Kerja', label: 'Profil Unit', run: () => navigate('/internal/profile') },
+        { code: 'UNT.04', group: 'Menu Unit Kerja', label: 'Buku Panduan', run: () => navigate('/internal/guide') },
       );
     }
     list.push({ code: 'PUB.01', group: 'Sesi', label: 'Buka Beranda Publik ITPLN', run: () => navigate('/') });
@@ -689,7 +639,7 @@ export default function InternalLayout() {
       return { code: 'AKN.ORG', group: 'Kelompok Menu Akun', current: 'Manajemen Organisasi Unit' };
     }
     if (p.startsWith('/internal/documents')) {
-      return { code: 'REF.DOC', group: 'Referensi', current: 'Dokumen & Regulasi KPI' };
+      return { code: 'REF.DOC', group: 'Referensi', current: 'Dokumen & Spesifikasi' };
     }
     if (p.startsWith('/internal/profile')) {
       return { code: 'AKN.PRF', group: isSuperadminPrp ? 'Kelompok Menu Akun' : 'Unit Kerja', current: isSuperadminPrp ? 'Profil Admin' : 'Profil Unit' };
@@ -752,12 +702,12 @@ export default function InternalLayout() {
       {/* Bilah sisi navigasi ruang kerja internal. */}
       <aside
         aria-label="Navigasi ruang kerja internal"
-        aria-hidden={isMobile ? !sidebarOpen : !desktopSidebarOpen}
+        inert={(isMobile ? !sidebarOpen : !desktopSidebarOpen) || undefined}
         className={`corp-sidebar ${sidebarOpen ? 'open' : ''}`}
         style={{
-          width: isMobile ? 'min(284px, 86vw)' : (desktopSidebarOpen ? '264px' : '0px'),
-          minWidth: isMobile ? 'min(284px, 86vw)' : (desktopSidebarOpen ? '264px' : '0px'),
-          maxWidth: isMobile ? 'min(284px, 86vw)' : (desktopSidebarOpen ? '264px' : '0px'),
+          width: isMobile ? 'min(288px, 86vw)' : (desktopSidebarOpen ? '276px' : '0px'),
+          minWidth: isMobile ? 'min(288px, 86vw)' : (desktopSidebarOpen ? '276px' : '0px'),
+          maxWidth: isMobile ? 'min(288px, 86vw)' : (desktopSidebarOpen ? '276px' : '0px'),
           flexShrink: 0,
           background: '#F7FAFB',
           borderRight: isMobile || desktopSidebarOpen ? '1px solid #D8E4EA' : 'none',
@@ -785,13 +735,15 @@ export default function InternalLayout() {
           style={{
             height: 'calc(60px + env(safe-area-inset-top, 0px))',
             paddingTop: 'env(safe-area-inset-top, 0px)',
-            paddingLeft: 'max(1.1rem, env(safe-area-inset-left, 0px))',
-            paddingRight: '1.1rem',
+            paddingLeft: 'max(0.85rem, env(safe-area-inset-left, 0px))',
+            paddingRight: '0.75rem',
             borderBottom: '1px solid #D8E4EA',
             background: '#ffffff',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: '0.6rem',
+            minWidth: 0,
             flexShrink: 0,
           }}
         >
@@ -801,21 +753,29 @@ export default function InternalLayout() {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '0.68rem',
+              gap: '0.5rem',
               textDecoration: 'none',
               minHeight: '44px',
+              minWidth: 0,
+              flex: '1 1 0',
+              overflow: 'hidden',
             }}
           >
-            <img src="/logo_pln.png" alt="Logo ITPLN" style={{ height: '26px', width: 'auto' }} />
-            <div style={{ width: '1px', height: '18px', background: '#D8E4EA' }} />
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.35rem' }}>
+            <img
+              src="/logo_pln.png"
+              alt="Logo ITPLN"
+              style={{ height: '24px', width: 'auto', maxWidth: '36px', objectFit: 'contain', flexShrink: 0 }}
+            />
+            <div style={{ width: '1px', height: '18px', background: '#CBD5E1', flexShrink: 0 }} />
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.3rem', minWidth: 0, overflow: 'hidden' }}>
               <span
                 style={{
-                  fontSize: '0.94rem',
+                  fontSize: '0.9rem',
                   fontWeight: 800,
                   color: '#072534',
                   fontFamily: 'Outfit, sans-serif',
                   letterSpacing: '-0.03em',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 PERFORMA
@@ -823,10 +783,11 @@ export default function InternalLayout() {
               <span
                 style={{
                   fontFamily: 'var(--ent-mono)',
-                  fontSize: '0.6rem',
+                  fontSize: '0.58rem',
                   fontWeight: 700,
                   color: '#0E7480',
                   letterSpacing: '0.06em',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 ITPLN
@@ -841,7 +802,7 @@ export default function InternalLayout() {
               aria-label="Tutup navigasi"
               style={{
                 background: '#ffffff',
-                border: '1px solid #D8E4EA',
+                border: '1px solid #64748B',
                 borderRadius: '8px',
                 width: '44px',
                 height: '44px',
@@ -849,6 +810,7 @@ export default function InternalLayout() {
                 placeItems: 'center',
                 color: '#072534',
                 cursor: 'pointer',
+                flexShrink: 0,
               }}
             >
               <X size={18} />
@@ -859,12 +821,13 @@ export default function InternalLayout() {
               onClick={handleToggleSidebar}
               aria-label="Tutup bilah navigasi"
               title="Ciutkan sidebar"
+              className="corp-header-control"
               style={{
                 background: '#F7FAFB',
                 border: '1px solid #64748B',
                 borderRadius: '8px',
-                width: '44px',
-                height: '44px',
+                width: '40px',
+                height: '40px',
                 display: 'grid',
                 placeItems: 'center',
                 color: '#072534',
@@ -1037,7 +1000,7 @@ export default function InternalLayout() {
                               className={`corp-tree-row ${sub.active ? 'active' : ''}`}
                             >
                               <span className="corp-tree-idx">{sub.idx}</span>
-                              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              <span style={{ flex: 1, minWidth: 0, lineHeight: 1.32, overflowWrap: 'break-word' }}>
                                 {sub.label}
                               </span>
                               {sub.badge && <span className="corp-nav-counter">{sub.badge}</span>}
@@ -1122,40 +1085,14 @@ export default function InternalLayout() {
               </>
             )}
 
-            {/* 2. Struktur Navigasi Khusus Akun SPI (3 Menu Utama) */}
+            {/* 2. Struktur Navigasi Khusus Akun SPI (4 Menu Utama Terurut) */}
             {isSpiAuditor && (
               <div className="sidebar-stagger nav-context-item">
                 <div className="corp-nav-section-label">
                   <span>MENU AKUN SPI</span>
-                  <span>[03]</span>
+                  <span>[04]</span>
                 </div>
                 <ul className="corp-nav-ul">
-                  <li>
-                    <Link
-                      to="/internal/guide"
-                      onClick={closeMobileSidebar}
-                      onMouseEnter={handleNavItemEnter}
-                      data-nav-active={isActivePrefix('/internal/guide') ? 'true' : undefined}
-                      aria-current={isActivePrefix('/internal/guide') ? 'page' : undefined}
-                      className={`corp-nav-item ${isActivePrefix('/internal/guide') ? 'active' : ''}`}
-                    >
-                      <BookOpen size={15} strokeWidth={1.85} className="corp-item-icon" />
-                      <span>Buku Panduan</span>
-                    </Link>
-                  </li>
-                  <li>
-                    <Link
-                      to="/internal/spi-kpi"
-                      onClick={closeMobileSidebar}
-                      onMouseEnter={handleNavItemEnter}
-                      data-nav-active={isActivePrefix('/internal/spi-kpi') ? 'true' : undefined}
-                      aria-current={isActivePrefix('/internal/spi-kpi') ? 'page' : undefined}
-                      className={`corp-nav-item ${isActivePrefix('/internal/spi-kpi') ? 'active' : ''}`}
-                    >
-                      <PenLine size={15} strokeWidth={1.85} className="corp-item-icon" />
-                      <span>Input Mandiri KPI SPI</span>
-                    </Link>
-                  </li>
                   <li>
                     <Link
                       to="/internal/spi-rekap"
@@ -1178,29 +1115,17 @@ export default function InternalLayout() {
                       </span>
                     </Link>
                   </li>
-                </ul>
-              </div>
-            )}
-
-            {/* 3. Struktur Navigasi Standar Akun Unit Kerja (4 Menu Utama) */}
-            {!isSuperadminPrp && !isSpiAuditor && (
-              <div className="sidebar-stagger nav-context-item">
-                <div className="corp-nav-section-label">
-                  <span>MENU UNIT KERJA</span>
-                  <span>[04]</span>
-                </div>
-                <ul className="corp-nav-ul">
                   <li>
                     <Link
-                      to="/internal/guide"
+                      to="/internal/spi-kpi"
                       onClick={closeMobileSidebar}
                       onMouseEnter={handleNavItemEnter}
-                      data-nav-active={isActivePrefix('/internal/guide') ? 'true' : undefined}
-                      aria-current={isActivePrefix('/internal/guide') ? 'page' : undefined}
-                      className={`corp-nav-item ${isActivePrefix('/internal/guide') ? 'active' : ''}`}
+                      data-nav-active={isActivePrefix('/internal/spi-kpi') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/spi-kpi') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/spi-kpi') ? 'active' : ''}`}
                     >
-                      <BookOpen size={15} strokeWidth={1.85} className="corp-item-icon" />
-                      <span>Buku Panduan</span>
+                      <PenLine size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Input Mandiri KPI SPI</span>
                     </Link>
                   </li>
                   <li>
@@ -1218,17 +1143,29 @@ export default function InternalLayout() {
                   </li>
                   <li>
                     <Link
-                      to="/internal/kpi"
+                      to="/internal/guide"
                       onClick={closeMobileSidebar}
                       onMouseEnter={handleNavItemEnter}
-                      data-nav-active={isActivePrefix('/internal/kpi') ? 'true' : undefined}
-                      aria-current={isActivePrefix('/internal/kpi') ? 'page' : undefined}
-                      className={`corp-nav-item ${isActivePrefix('/internal/kpi') ? 'active' : ''}`}
+                      data-nav-active={isActivePrefix('/internal/guide') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/guide') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/guide') ? 'active' : ''}`}
                     >
-                      <PenLine size={15} strokeWidth={1.85} className="corp-item-icon" />
-                      <span>Inputan KPI</span>
+                      <BookOpen size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Buku Panduan</span>
                     </Link>
                   </li>
+                </ul>
+              </div>
+            )}
+
+            {/* 3. Struktur Navigasi Standar Akun Unit Kerja (4 Menu Utama Terurut) */}
+            {!isSuperadminPrp && !isSpiAuditor && (
+              <div className="sidebar-stagger nav-context-item">
+                <div className="corp-nav-section-label">
+                  <span>MENU UNIT KERJA</span>
+                  <span>[04]</span>
+                </div>
+                <ul className="corp-nav-ul">
                   <li>
                     <Link
                       to="/internal/dashboard"
@@ -1246,6 +1183,45 @@ export default function InternalLayout() {
                     >
                       <LayoutDashboard size={15} strokeWidth={1.85} className="corp-item-icon" />
                       <span>Dashboard KPI Unit</span>
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/internal/kpi"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={isActivePrefix('/internal/kpi') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/kpi') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/kpi') ? 'active' : ''}`}
+                    >
+                      <PenLine size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Inputan KPI</span>
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/internal/profile"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={isActivePrefix('/internal/profile') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/profile') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/profile') ? 'active' : ''}`}
+                    >
+                      <UserCircle size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Profil Unit</span>
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/internal/guide"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={isActivePrefix('/internal/guide') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/guide') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/guide') ? 'active' : ''}`}
+                    >
+                      <BookOpen size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Buku Panduan</span>
                     </Link>
                   </li>
                 </ul>
@@ -1406,8 +1382,8 @@ export default function InternalLayout() {
           </div>
 
           {/* Right: Realtime Status + Broadcast Button + Activity Bell + User Session Identity */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: windowWidth <= 420 ? '0.32rem' : '0.6rem', flexShrink: 0 }}>
-            {windowWidth > 768 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: windowWidth <= 420 ? '0.32rem' : '0.55rem', flexShrink: 0 }}>
+            {(windowWidth > 1120 || (!isMobile && !desktopSidebarOpen && windowWidth > 860)) && (
               <strong
                 title={
                   rtStatus.mode === 'server-sse'
@@ -1436,6 +1412,7 @@ export default function InternalLayout() {
             <button
               type="button"
               data-open-pwa-modal="true"
+              className="corp-header-control"
               onClick={() => {
                 setPwaNotice('');
                 setPwaModalOpen(true);
@@ -1470,10 +1447,11 @@ export default function InternalLayout() {
             {isSuperadminPrp && (
               <button
                 type="button"
+                className="corp-header-control"
                 onClick={() => setBroadcastModalOpen(true)}
                 aria-label="Kirim Siaran Instruksi Realtime"
                 style={{
-                  height: isMobile ? '44px' : '38px',
+                  minHeight: isMobile ? '44px' : '38px',
                   padding: windowWidth <= 680 ? '0 0.65rem' : '0 0.85rem',
                   borderRadius: '8px',
                   background: '#094E68',
@@ -1495,17 +1473,18 @@ export default function InternalLayout() {
             <div ref={notifRef} style={{ position: 'relative' }}>
               <button
                 type="button"
+                className="corp-header-control"
                 aria-label={`Notifikasi sistem (${unreadNotifCount} belum dibaca)`}
                 aria-expanded={notifOpen}
                 aria-haspopup="dialog"
                 onClick={() => setNotifOpen((prev) => !prev)}
                 style={{
                   position: 'relative',
-                  width: isMobile ? '44px' : '38px',
-                  height: isMobile ? '44px' : '38px',
+                  minWidth: isMobile ? '44px' : '38px',
+                  minHeight: isMobile ? '44px' : '38px',
                   borderRadius: '8px',
                   background: notifOpen ? '#EDF3F6' : '#ffffff',
-                  border: '1px solid #D8E4EA',
+                  border: '1px solid #64748B',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -1558,7 +1537,7 @@ export default function InternalLayout() {
                     overflowY: 'auto',
                     background: '#ffffff',
                     border: '1px solid #094E68',
-                    borderRadius: '10px',
+                    borderRadius: '8px',
                     boxShadow: '0 20px 44px -12px rgba(7, 37, 52, 0.22)',
                     padding: '0.95rem',
                     zIndex: 80,
@@ -1648,7 +1627,7 @@ export default function InternalLayout() {
                           padding: '0.55rem 0.75rem',
                           borderRadius: '8px',
                           background: '#F7FAFB',
-                          border: '1px solid #D8E4EA',
+                          border: '1px solid #64748B',
                           textDecoration: 'none',
                           color: '#094E68',
                           fontSize: '0.75rem',
@@ -1671,7 +1650,7 @@ export default function InternalLayout() {
                           padding: '0.5rem 0.75rem',
                           borderRadius: '8px',
                           background: '#FFFFFF',
-                          border: '1px solid #D8E4EA',
+                          border: '1px solid #64748B',
                           textDecoration: 'none',
                           color: '#072534',
                           fontSize: '0.74rem',
@@ -1690,11 +1669,19 @@ export default function InternalLayout() {
                         const kindLabel = {
                           REVISION: 'CATATAN REVISI EVIDEN',
                           BROADCAST: 'SIARAN ADMIN',
+                          STRUCTURE_SYNC: 'SINKRONISASI TABEL',
                           TABLE_SYNC: 'SINKRONISASI TABEL',
+                          WORKFLOW: 'ALUR PENGAJUAN',
                           PERIOD_STATUS: 'STATUS PERIODE',
                           SUBMISSION_STATUS: 'PENGAJUAN & PENGESAHAN',
                         }[notif.kind] || 'INFO SISTEM';
                         const isRev = notif.kind === 'REVISION';
+                        const mailRecord = notif.emailAuditId ? emailOutboxById.get(notif.emailAuditId) : null;
+                        const isEmailGateway =
+                          notif.emailStatus === 'TERKIRIM_GATEWAY'
+                          || notif.emailStatus === 'SENT_VIA_GATEWAY'
+                          || mailRecord?.status === 'TERKIRIM_GATEWAY'
+                          || mailRecord?.status === 'SENT_VIA_GATEWAY';
                         return (
                           <button
                             key={notif.id}
@@ -1718,9 +1705,9 @@ export default function InternalLayout() {
                               width: '100%',
                               textAlign: 'left',
                               padding: '0.6rem 0.7rem',
-                              borderRadius: '7px',
-                              border: `1px solid ${!notif.isRead ? (isRev ? '#FCD34D' : '#94B8C7') : '#D8E4EA'}`,
-                              borderLeft: `3.5px solid ${isRev ? '#D97706' : !notif.isRead ? '#094E68' : '#64748B'}`,
+                              borderRadius: '6px',
+                              border: `1px solid ${!notif.isRead ? (isRev ? '#B45309' : '#094E68') : '#64748B'}`,
+                              borderLeft: `3.5px solid ${isRev ? '#B45309' : !notif.isRead ? '#094E68' : '#64748B'}`,
                               background: !notif.isRead ? (isRev ? '#FFFBEB' : '#F0F7FA') : '#FFFFFF',
                               cursor: 'pointer',
                               display: 'grid',
@@ -1744,10 +1731,10 @@ export default function InternalLayout() {
                                     style={{
                                       fontSize: '0.6rem',
                                       fontWeight: 800,
-                                      color: '#166534',
+                                      color: isEmailGateway ? '#166534' : '#094E68',
                                     }}
                                   >
-                                    Email Tercatat
+                                    {isEmailGateway ? 'Email Gateway' : 'Outbox Tercatat'}
                                   </strong>
                                 )}
                                 {!notif.isRead && (
@@ -1780,7 +1767,7 @@ export default function InternalLayout() {
                         );
                       })
                     ) : (
-                      <div style={{ padding: '0.75rem 0.25rem', color: '#475569', fontSize: '0.75rem', textAlign: 'center', background: '#F7FAFB', borderRadius: '6px', border: '1px dashed #D8E4EA' }}>
+                      <div style={{ padding: '0.75rem 0.25rem', color: '#475569', fontSize: '0.75rem', textAlign: 'center', background: '#F7FAFB', borderRadius: '6px', border: '1px dashed #CBD5E1' }}>
                         Belum ada notifikasi pembaruan atau revisi untuk akun Anda.
                       </div>
                     )}
@@ -1795,10 +1782,10 @@ export default function InternalLayout() {
                         <div
                           key={item.id}
                           style={{
-                            padding: '0.4rem 0.55rem',
-                            borderLeft: '2px solid #094E68',
+                            padding: '0.45rem 0.6rem',
+                            border: '1px solid #CBD5E1',
                             background: '#F7FAFB',
-                            borderRadius: '0 5px 5px 0',
+                            borderRadius: '6px',
                             fontSize: '0.69rem',
                           }}
                         >
@@ -1824,12 +1811,12 @@ export default function InternalLayout() {
                 alignItems: 'center',
                 gap: '0.55rem',
                 minWidth: isMobile ? '44px' : 'auto',
-                height: isMobile ? '44px' : '38px',
+                minHeight: isMobile ? '44px' : '38px',
                 padding: isMobile && windowWidth <= 600 ? '0 0.55rem' : '0 0.7rem 0 0.4rem',
                 justifyContent: 'center',
                 borderRadius: '8px',
                 background: '#ffffff',
-                border: '1px solid #D8E4EA',
+                border: '1px solid #64748B',
                 textDecoration: 'none',
                 transition: 'border-color 0.18s ease, background-color 0.18s ease',
               }}
@@ -1856,28 +1843,28 @@ export default function InternalLayout() {
                 style={{
                   display: windowWidth <= 600 ? 'none' : 'inline-flex',
                   alignItems: 'center',
-                  gap: '0.4rem',
+                  gap: '0.38rem',
                   fontWeight: 700,
                   fontSize: '0.76rem',
                   color: '#072534',
                 }}
               >
-                <span>{isSuperadminPrp ? 'Admin' : currentUser.name}</span>
-                {windowWidth > 960 && (
-                  <strong
-                    style={{
-                      fontFamily: 'var(--ent-mono)',
-                      fontSize: '0.6rem',
-                      fontWeight: 800,
-                      color: '#094E68',
-                      background: '#EDF3F6',
-                      border: '1px solid #D8E4EA',
-                      padding: '1px 6px',
-                      borderRadius: '4px',
-                    }}
-                  >
-                    {isSuperadminPrp ? 'Admin' : isSpiAuditor ? 'SPI' : (currentUser.picCodes?.[0] || 'Unit')}
-                  </strong>
+                <span>{isSuperadminPrp ? 'Admin' : (windowWidth <= 1180 ? (currentUser.shortName || currentUser.name) : currentUser.name)}</span>
+                {windowWidth > 1180 && !isSuperadminPrp && (
+                  <>
+                    <span aria-hidden="true" style={{ color: '#64748B', fontWeight: 700 }}>·</span>
+                    <strong
+                      style={{
+                        fontFamily: 'var(--ent-mono)',
+                        fontSize: '0.64rem',
+                        fontWeight: 800,
+                        color: '#094E68',
+                        letterSpacing: '0.04em',
+                      }}
+                    >
+                      {isSuperadminPrp ? 'Admin' : isSpiAuditor ? 'SPI' : (currentUser.picCodes?.[0] || 'Unit')}
+                    </strong>
+                  </>
                 )}
               </span>
             </Link>
@@ -1942,56 +1929,6 @@ export default function InternalLayout() {
           ref={scrollWrapperRef}
         >
           <div ref={scrollContentRef} style={{ maxWidth: '1640px', margin: '0 auto', width: '100%', minWidth: 0 }}>
-            {pwaState.updateAvailable && (
-              <div
-                role="status"
-                aria-live="polite"
-                style={{
-                  marginBottom: '0.85rem',
-                  padding: '0.75rem 1rem',
-                  borderRadius: '8px',
-                  background: '#094E68',
-                  border: '1px solid #072534',
-                  color: '#FFFFFF',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '0.75rem',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div style={{ minWidth: 0, flex: '1 1 220px' }}>
-                  <strong style={{ display: 'block', fontSize: '0.8rem', fontFamily: 'Outfit, sans-serif' }}>
-                    Pembaruan Aplikasi Web Tersedia Secara Realtime
-                  </strong>
-                  <span style={{ fontSize: '0.73rem', color: '#E2E8F0', lineHeight: 1.45 }}>
-                    Versi terbaru PERFORMA ITPLN telah dirilis. Muat ulang aplikasi agar pembaruan tampilan dan fitur aplikasi langsung aktif di perangkat Anda.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={applyPwaUpdateNow}
-                  style={{
-                    minHeight: '44px',
-                    padding: '0.48rem 0.95rem',
-                    borderRadius: '6px',
-                    background: '#FFFFFF',
-                    border: '1px solid #FFFFFF',
-                    color: '#072534',
-                    fontSize: '0.74rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '0.4rem',
-                  }}
-                >
-                  <RefreshCw size={14} />
-                  <span>Perbarui Instan</span>
-                </button>
-              </div>
-            )}
-
             {currentUser && pwaState.notificationPermission !== 'unsupported' && (pwaState.notificationPermission !== 'granted' || !pwaState.osNotifEnabled) && (
               <div
                 role="region"
@@ -2095,20 +2032,18 @@ export default function InternalLayout() {
                     <strong style={{ fontSize: '0.82rem', fontFamily: 'Outfit, sans-serif', color: '#78350F' }}>
                       Peringatan Sesi Ganda Realtime: Akun Aktif di Sesi Lain
                     </strong>
-                    <span
+                    <span aria-hidden="true" style={{ color: '#92400E', fontWeight: 700 }}>·</span>
+                    <strong
                       style={{
                         fontFamily: 'var(--ent-mono)',
-                        fontSize: '0.64rem',
+                        fontSize: '0.68rem',
                         fontWeight: 800,
                         color: '#92400E',
-                        background: '#FEF3C7',
-                        border: '1px solid #F59E0B',
-                        padding: '1px 6px',
-                        borderRadius: '4px',
+                        letterSpacing: '0.04em',
                       }}
                     >
                       {concurrentSessionAlert.activeCount || 2} SESI AKTIF
-                    </span>
+                    </strong>
                   </div>
                   <p style={{ margin: 0, fontSize: '0.75rem', color: '#334155', lineHeight: 1.5 }}>
                     {concurrentSessionAlert.message || `Akun ${currentUser.email} terdeteksi sedang login bersamaan pada tab atau perangkat lain.`}
@@ -2136,9 +2071,13 @@ export default function InternalLayout() {
                       fontSize: '0.74rem',
                       fontWeight: 700,
                       cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
                     }}
                   >
-                    Akhiri Sesi Lain
+                    <LogOut size={14} />
+                    <span>Akhiri Sesi Lain</span>
                   </button>
                   <button
                     type="button"
@@ -2153,9 +2092,13 @@ export default function InternalLayout() {
                       fontSize: '0.74rem',
                       fontWeight: 700,
                       cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.38rem',
                     }}
                   >
-                    Tutup Peringatan
+                    <X size={14} />
+                    <span>Tutup Peringatan</span>
                   </button>
                 </div>
               </div>
@@ -2196,9 +2139,13 @@ export default function InternalLayout() {
                     fontSize: '0.72rem',
                     fontWeight: 700,
                     cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
                   }}
                 >
-                  Tutup
+                  <X size={14} />
+                  <span>Tutup</span>
                 </button>
               </div>
             )}
@@ -2258,6 +2205,7 @@ export default function InternalLayout() {
                     className="ent-btn"
                     style={{ minHeight: '44px' }}
                   >
+                    <X size={14} />
                     <span>Tutup</span>
                   </button>
                 </div>
@@ -2299,7 +2247,7 @@ export default function InternalLayout() {
               overflowY: 'auto',
               background: '#FFFFFF',
               border: '1px solid #094E68',
-              borderRadius: '10px',
+              borderRadius: '8px',
               boxShadow: '0 24px 48px -12px rgba(7, 37, 52, 0.24)',
               padding: '1.35rem',
               color: '#072534',
@@ -2318,6 +2266,7 @@ export default function InternalLayout() {
                 </h2>
               </div>
               <button
+                ref={pwaCloseBtnRef}
                 type="button"
                 onClick={() => setPwaModalOpen(false)}
                 aria-label="Tutup dialog aplikasi"
@@ -2431,7 +2380,7 @@ export default function InternalLayout() {
                     minHeight: '44px',
                     padding: '0.45rem 0.85rem',
                     borderRadius: '6px',
-                    border: '1px solid #B8CAD4',
+                    border: '1px solid #64748B',
                     background: '#FFFFFF',
                     color: '#072534',
                     fontSize: '0.74rem',
@@ -2536,12 +2485,13 @@ export default function InternalLayout() {
               maxWidth: '560px',
               background: '#ffffff',
               border: '1px solid #094E68',
-              borderRadius: '10px',
+              borderRadius: '8px',
               boxShadow: '0 28px 56px -14px rgba(7, 37, 52, 0.24)',
               overflow: 'hidden',
             }}
           >
             <div
+              className="cmd-palette-search-bar"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -2677,102 +2627,7 @@ export default function InternalLayout() {
         </div>
       )}
 
-      {/* Dialog pemberitahuan isolasi akses peran. */}
-      {blockedModalInfo && (
-        <div
-          onClick={() => setBlockedModalInfo(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 130,
-            background: 'rgba(6, 44, 61, 0.48)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            paddingTop: 'max(1.25rem, env(safe-area-inset-top, 0px))',
-            paddingRight: 'max(1.25rem, env(safe-area-inset-right, 0px))',
-            paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom, 0px))',
-            paddingLeft: 'max(1.25rem, env(safe-area-inset-left, 0px))',
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="blocked-modal-title"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              background: '#ffffff',
-              border: '1px solid #094E68',
-              borderRadius: '10px',
-              width: '100%',
-              maxWidth: '460px',
-              padding: '1.85rem',
-              color: '#072534',
-              boxShadow: '0 24px 48px -12px rgba(7, 37, 52, 0.24)',
-            }}
-          >
-            <div className="ent-eyebrow" style={{ marginBottom: '0.85rem' }}>
-              <Lock size={12} /> {blockedModalInfo.code}
-            </div>
-
-            <h2
-              id="blocked-modal-title"
-              style={{
-                fontFamily: 'Outfit, sans-serif',
-                fontSize: '1.25rem',
-                fontWeight: 800,
-                margin: '0 0 0.55rem',
-                color: '#072534',
-                letterSpacing: '-0.025em',
-              }}
-            >
-              {blockedModalInfo.title}
-            </h2>
-
-            <p style={{ color: '#334155', fontSize: '0.86rem', lineHeight: 1.65, margin: '0 0 1.15rem' }}>
-              {blockedModalInfo.message}
-            </p>
-
-            <div
-              style={{
-                padding: '0.85rem 1rem',
-                border: '1px solid #CBD5E1',
-                background: '#F7FAFB',
-                borderRadius: '6px',
-                fontSize: '0.78rem',
-                color: '#334155',
-                lineHeight: 1.55,
-                marginBottom: '1.4rem',
-              }}
-            >
-              <strong style={{ color: '#072534' }}>Prosedur Lintas Modul:</strong> {blockedModalInfo.allowedAction}
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button
-                ref={blockedCloseBtnRef}
-                type="button"
-                onClick={() => setBlockedModalInfo(null)}
-                className="ent-btn ent-btn-primary"
-                style={{ minHeight: '44px' }}
-              >
-                <X size={15} />
-                <span>Tutup Dialog</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       <style>{`
-        .cmd-palette-field:focus {
-          outline: none;
-        }
-        .cmd-palette-field:focus-visible {
-          outline: 2px solid #0E7480;
-          outline-offset: 2px;
-          border-radius: 4px;
-        }
         .cmd-palette-field::placeholder {
           color: #475569;
         }
@@ -2787,9 +2642,9 @@ export default function InternalLayout() {
           align-items: center;
           justify-content: space-between;
           padding: 0.48rem 0.7rem;
-          border-radius: 7px;
+          border-radius: 6px;
           background: #ffffff;
-          border: 1px solid #D8E4EA;
+          border: 1px solid #64748B;
           font-size: 0.76rem;
           cursor: pointer;
           transition: border-color 0.18s ease;
@@ -2813,8 +2668,8 @@ export default function InternalLayout() {
           padding: 2px 6px;
           border-radius: 4px;
           background: #F7FAFB;
-          border: 1px solid #D8E4EA;
-          color: #475569;
+          border: 1px solid #64748B;
+          color: #072534;
         }
         .corp-nav-section-label {
           display: flex;
@@ -2860,12 +2715,12 @@ export default function InternalLayout() {
           position: relative;
           min-height: 38px;
           display: flex;
-          align-items: center;
+          align-items: flex-start;
           gap: 0.55rem;
-          padding: 0.46rem 0.6rem;
+          padding: 0.48rem 0.6rem;
           border-radius: 6px;
           text-decoration: none;
-          font-size: 0.78rem;
+          font-size: 0.77rem;
           font-weight: 500;
           color: #334155;
           transition: color 0.18s ease;
@@ -2883,6 +2738,8 @@ export default function InternalLayout() {
           color: #475569;
           font-weight: 600;
           min-width: 18px;
+          line-height: 1.45;
+          flex-shrink: 0;
         }
         .corp-tree-row.active .corp-tree-idx {
           color: #0E7480;
@@ -2933,18 +2790,7 @@ export default function InternalLayout() {
           font-family: var(--ent-mono);
           font-size: 0.68rem;
           font-weight: 800;
-        }
-        .corp-nav-locked {
-          width: 100%;
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 0.35rem 0.6rem;
-          border: none;
-          background: transparent;
-          color: #64748B;
-          font-size: 0.75rem;
-          font-weight: 600;
+          flex-shrink: 0;
         }
         .corp-footer-link {
           min-height: 40px;
@@ -2955,7 +2801,7 @@ export default function InternalLayout() {
           padding: 0.48rem 0.7rem;
           border-radius: 6px;
           background: #F7FAFB;
-          border: 1px solid #D8E4EA;
+          border: 1px solid #64748B;
           color: #072534;
           text-decoration: none;
           font-size: 0.74rem;
@@ -3003,15 +2849,19 @@ export default function InternalLayout() {
           position: relative;
           z-index: 5;
         }
-        @media (max-width: 1024px) {
+        @media (max-width: 1024px), (pointer: coarse) {
           .arch-cmd-trigger,
           .corp-parent-hub-btn,
           .corp-tree-row,
           .corp-nav-item,
-          .corp-nav-locked,
           .corp-footer-link,
-          .corp-logout-btn {
-            min-height: 44px;
+          .corp-logout-btn,
+          .corp-header-control,
+          .corp-profile-chip {
+            min-height: 44px !important;
+          }
+          .corp-header-control {
+            min-width: 44px !important;
           }
         }
         html:has(.internal-wrapper),

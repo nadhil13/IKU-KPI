@@ -322,6 +322,14 @@ export const readMergedUsers = () => {
       ? user.picCodes
       : (Array.isArray(base?.picCodes) ? base.picCodes : []);
     const patch = { ...base, ...user, email, role: nextRole };
+    const isServerManagedRecord = Boolean(
+      user.hasServerPassword === true
+      || (!Object.prototype.hasOwnProperty.call(user, 'password') && user.updatedAt),
+    );
+    if (isServerManagedRecord && !(user.passwordUpdatedByAdmin === true && user.password)) {
+      delete patch.password;
+      patch.hasServerPassword = true;
+    }
 
     // Pastikan akun Admin murni berstatus Admin dan tidak lagi mewarisi kode PIC maupun label unit PRP
     if (nextRole === 'superadmin_prp') {

@@ -4,19 +4,37 @@
  */
 import crypto from 'node:crypto';
 import { doesBroadcastMatchUser } from './database.js';
+import { getAppVersionInfo } from './appVersion.js';
 import { filterKpiWorkflowForCaller } from '../modules/kpi/kpiAccessPolicy.js';
 
 const clients = new Map();
 const MAX_CLIENTS_PER_IP = 100;
 
 let heartbeatInterval = null;
+let lastKnownBuildId = getAppVersionInfo().buildId;
 
 function ensureHeartbeat() {
   if (heartbeatInterval) return;
   heartbeatInterval = setInterval(() => {
     const now = Date.now();
+    const currentVersion = getAppVersionInfo();
+    const versionChanged = Boolean(
+      currentVersion?.buildId
+      && lastKnownBuildId
+      && currentVersion.buildId !== lastKnownBuildId,
+    );
+    if (versionChanged) {
+      lastKnownBuildId = currentVersion.buildId;
+    }
+
     for (const [clientId, client] of clients.entries()) {
       try {
+        if (versionChanged) {
+          sendSseEvent(client, 'app:version', {
+            ...currentVersion,
+            at: new Date(now).toISOString(),
+          });
+        }
         client.res.write(`: heartbeat ${now}\n\n`);
       } catch {
         clients.delete(clientId);
@@ -61,9 +79,15 @@ export function registerSseClient(req, res, user, ip) {
   clients.set(clientId, client);
   ensureHeartbeat();
 
+  const appVersion = getAppVersionInfo();
+  if (appVersion?.buildId) {
+    lastKnownBuildId = appVersion.buildId;
+  }
+
   sendSseEvent(client, 'connected', {
     clientId,
     user: user ? { email: user.email, role: user.role, picCodes: user.picCodes || [], jti: user.jti || null } : null,
+    appVersion,
     connectedAt: client.connectedAt,
   });
 
@@ -114,12 +138,28 @@ export function publishRealtimeEvent(eventName, payload, filterFn = null) {
       continue;
     }
     let clientPayload = payload;
-    if (payload?.stores && client.user?.role !== 'superadmin_prp') {
-      const nextStores = { ...payload.stores };
-      if (nextStores.prp_kpi_distribution_v1) {
-        nextStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(nextStores.prp_kpi_distribution_v1, client.user);
+    if (payload && typeof payload === 'object' && client.user?.role !== 'superadmin_prp') {
+      const nextPayload = { ...payload };
+      if (payload.stores && typeof payload.stores === 'object') {
+        const nextStores = { ...payload.stores };
+        if (nextStores.prp_kpi_distribution_v1) {
+          nextStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(nextStores.prp_kpi_distribution_v1, client.user);
+        }
+        if (client.user?.role !== 'spi') {
+          delete nextStores.prp_spi_audit_v1;
+          if (Array.isArray(nextPayload.updatedKeys)) {
+            nextPayload.updatedKeys = nextPayload.updatedKeys.filter((k) => k !== 'prp_spi_audit_v1');
+          }
+        }
+        nextPayload.stores = nextStores;
       }
-      clientPayload = { ...payload, stores: nextStores };
+      if (Array.isArray(payload.audit) && client.user?.role !== 'spi') {
+        const clientEmail = String(client.user?.email || '').toLowerCase();
+        nextPayload.audit = payload.audit.filter(
+          (entry) => String(entry?.actor || '').toLowerCase() === clientEmail,
+        );
+      }
+      clientPayload = nextPayload;
     }
     sendSseEvent(client, eventName, clientPayload);
     delivered += 1;
@@ -144,7 +184,11 @@ export function notifyConcurrentLoginByEmail(email, sessionInfo = {}) {
   );
 }
 
-export function notifyRevokedSessions(email, keepJti = null) {
+export function notifyRevokedSessions(
+  email,
+  keepJti = null,
+  reason = 'Sesi ini diakhiri dari sesi aktif lain pada akun yang sama.',
+) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanEmail) return 0;
   let notified = 0;
@@ -153,7 +197,7 @@ export function notifyRevokedSessions(email, keepJti = null) {
     if (keepJti && client.jti === keepJti) continue;
     sendSseEvent(client, 'session:revoked', {
       email: cleanEmail,
-      reason: 'Sesi ini diakhiri dari sesi aktif lain pada akun yang sama.',
+      reason,
       at: new Date().toISOString(),
     });
     try {

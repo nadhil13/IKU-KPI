@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Calendar,
@@ -16,7 +16,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
+import { runArchitecturalMotion } from '../../../lib/smoothScroll';
+import { useAuth } from '../../auth/hooks/useAuth';
 import {
+  clampInstitutionTotalScore,
   computeKpiExcelRowMap,
   computeKpiItem,
   formatIndonesianNumber,
@@ -28,6 +31,7 @@ import {
 import { KPI_SECTIONS_CONFIG } from '../kpiTemplateConfig';
 import {
   ensureDefaultKpiDistribution,
+  ensureValidPdfDataUrl,
   evaluateRenbangValidationStatus,
   getFormForPeriod,
   listKpiPeriodsWithStatus,
@@ -58,23 +62,36 @@ function escapeCsvCell(value) {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-function triggerEvidenceDownload(ev) {
-  if (!ev) return;
-  if (ev.kind === 'file' && ev.dataUrl) {
+function triggerEvidenceDownload(ev, onEmptyError = null) {
+  if (!ev) return false;
+  if (ev.kind === 'file') {
+    if (!ev.dataUrl) {
+      onEmptyError?.(`Berkas "${ev.label || ev.fileName || 'Bukti'}" tidak memiliki muatan unduhan lokal.`);
+      return false;
+    }
+    const isPdf = ev.mimeType === 'application/pdf' || /\.pdf$/i.test(ev.fileName || '') || /^data:application\/pdf/i.test(ev.dataUrl || '');
+    const safeHref = isPdf
+      ? ensureValidPdfDataUrl(ev.dataUrl, [ev.label, ev.fileName ? `(${ev.fileName})` : ''].filter(Boolean).join(' '))
+      : ev.dataUrl;
     const link = document.createElement('a');
-    link.href = ev.dataUrl;
+    link.href = safeHref;
     link.download = ev.fileName || `${ev.label || 'bukti-kpi'}.pdf`;
     document.body.appendChild(link);
     link.click();
     link.remove();
-    return;
+    return true;
   }
   if (ev.url && /^https?:\/\//i.test(ev.url)) {
     window.open(ev.url, '_blank', 'noopener,noreferrer');
+    return true;
   }
+  onEmptyError?.(`Tautan bukti "${ev.label || 'Bukti'}" tidak tersedia.`);
+  return false;
 }
 
 export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true, onPeriodChange }) {
+  const { currentUser } = useAuth();
+  const rootRef = useRef(null);
   const [tick, setTick] = useState(0);
   const [periodOverride, setPeriodOverride] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -89,7 +106,9 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     : String(periodOverride ?? period ?? '2026');
 
   useEffect(() => {
-    const baseSections = readPublishedKpiConfig()?.sections || normalizeKpiSections(KPI_SECTIONS_CONFIG);
+    const pub = readPublishedKpiConfig();
+    const canUsePub = pub?.sections?.length && (!pub.period || String(pub.period).trim() === String(localPeriod).trim());
+    const baseSections = canUsePub ? pub.sections : normalizeKpiSections(KPI_SECTIONS_CONFIG);
     ensureDefaultKpiDistribution(baseSections, String(localPeriod || '2026'), { silent: true });
     const unsubKpi = subscribeKpiWorkflow(() => setTick((t) => t + 1));
     return () => {
@@ -143,13 +162,16 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     [integratedBoard.evidenceByItem],
   );
 
-  const sections = useMemo(
-    () =>
-      periodForm?.sections?.length
-        ? normalizeKpiSections(periodForm.sections)
-        : readPublishedKpiConfig()?.sections || normalizeKpiSections(KPI_SECTIONS_CONFIG),
-    [periodForm],
-  );
+  const sections = useMemo(() => {
+    if (periodForm?.sections?.length) {
+      return normalizeKpiSections(periodForm.sections);
+    }
+    const pub = readPublishedKpiConfig();
+    if (pub?.sections?.length && (!pub.period || String(pub.period).trim() === String(localPeriod).trim())) {
+      return normalizeKpiSections(pub.sections);
+    }
+    return normalizeKpiSections(KPI_SECTIONS_CONFIG);
+  }, [periodForm, localPeriod]);
 
   const excelRowMap = useMemo(() => computeKpiExcelRowMap(sections), [sections]);
 
@@ -165,9 +187,12 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         const parsedSubs = computed.parsedSubs || [];
         const hasFilledSubRow = parsedSubs.some((sr) => sr.isFilled);
         const isFilled = hasFilledSubRow && computed.ratioPercent !== null && Number.isFinite(computed.ratioPercent);
-        const rowMeta = excelRowMap.itemRowInfo.get(item.id);
-        const excelCoord = rowMeta
-          ? (rowMeta.startRow === rowMeta.endRow ? `E${rowMeta.startRow}` : `E${rowMeta.startRow}:E${rowMeta.endRow}`)
+        const itemExcelMeta = excelRowMap.itemRowInfo.get(item.id);
+        const endRow = itemExcelMeta
+          ? (itemExcelMeta.subRows?.[itemExcelMeta.subRows.length - 1] ?? itemExcelMeta.endRow ?? itemExcelMeta.startRow)
+          : null;
+        const excelCoord = itemExcelMeta
+          ? (itemExcelMeta.startRow === endRow ? `E${itemExcelMeta.startRow}` : `E${itemExcelMeta.startRow}:E${endRow}`)
           : '-';
 
         const meta = isFilled
@@ -224,7 +249,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       .reduce((acc, r) => acc + (r.weightedScore || 0), 0);
     const filledRows = rows.filter((r) => r.isFilled && r.ratioPercent !== null);
     const belowTargetCount = filledRows.filter((r) => !r.isPenaltySection && r.ratioPercent < 100).length;
-    const institutionScore = Math.max(-25, Number((positiveScore + penaltyScore).toFixed(2)));
+    const institutionScore = clampInstitutionTotalScore(Number((positiveScore + penaltyScore).toFixed(2)));
     const avgRatio = filledRows.length
       ? filledRows.reduce((acc, r) => acc + r.ratioPercent, 0) / filledRows.length
       : null;
@@ -274,26 +299,8 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     }
   };
 
-  const handleExportExcel = async () => {
-    setActionError('');
-    try {
-      await downloadKpiExcelViaBackend({
-        period: localPeriod,
-        confirmedOnly: true,
-        title: `Rekapitulasi Hasil Capaian KPI Tervalidasi SPI Periode ${localPeriod}`,
-        unitLabel: 'Rekapitulasi Seluruh Unit Tervalidasi Admin (SPI)',
-        sections,
-        values: integratedBoard.values,
-        notes: integratedBoard.notes,
-        evidence: allBoardEvidence,
-      });
-      setActionNotice(`Rekapitulasi Excel SPI periode ${localPeriod} berhasil diunduh.`);
-      return;
-    } catch {
-      // Fallback client Excel jika server sedang tidak aktif (mode lokal)
-    }
-
-    const rowsHtml = filteredKpiRows
+  const buildSpiTableRowsHtml = (isExcel = true) =>
+    filteredKpiRows
       .map((row) => {
         const evSummary = row.evidences.length
           ? row.evidences
@@ -301,24 +308,28 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
               .join('; ')
           : 'Menunggu pengesahan Admin';
         return `<tr>
-          <td>${escapeHtml(row.code, true)}</td>
-          <td>${escapeHtml(row.excelCoord, true)}</td>
-          <td>${escapeHtml(row.indikator, true)}</td>
-          <td>${escapeHtml(row.primaryPic || '-', true)}</td>
-          <td>${escapeHtml(row.coPics.join(', ') || '-', true)}</td>
-          <td>${escapeHtml(row.subRowSummary, true)}</td>
+          <td>${escapeHtml(row.code, isExcel)}</td>
+          <td>${escapeHtml(row.excelCoord, isExcel)}</td>
+          <td>${escapeHtml(row.indikator, isExcel)}</td>
+          <td>${escapeHtml(row.primaryPic || '-', isExcel)}</td>
+          <td>${escapeHtml(row.coPics.join(', ') || '-', isExcel)}</td>
+          <td>${escapeHtml(row.subRowSummary, isExcel)}</td>
           <td style="text-align:right;">${escapeHtml(formatIndonesianNumber(row.bobot, 2))}</td>
-          <td style="text-align:right;">${escapeHtml(row.targetLabel, true)}</td>
+          <td style="text-align:right;">${escapeHtml(row.targetLabel, isExcel)}</td>
           <td style="text-align:right;font-weight:700;color:${row.meta.color};">${row.ratioPercent !== null ? escapeHtml(`${formatIndonesianNumber(row.ratioPercent, 2)}%`) : '-'}</td>
-          <td style="font-weight:700;color:${row.meta.color};">${escapeHtml(row.meta.label, true)}</td>
+          <td style="font-weight:700;color:${row.meta.color};">${escapeHtml(row.meta.label, isExcel)}</td>
           <td style="text-align:right;font-weight:700;">${row.isFilled ? escapeHtml(formatIndonesianNumber(row.weightedScore, 2)) : '-'}</td>
-          <td>${escapeHtml(row.note || '-', true)}</td>
-          <td>${escapeHtml(evSummary, true)}</td>
+          <td>${escapeHtml(row.note || '-', isExcel)}</td>
+          <td>${escapeHtml(evSummary, isExcel)}</td>
         </tr>`;
       })
       .join('');
 
-    const html = `<!DOCTYPE html>
+  const handleExportExcel = async () => {
+    setActionError('');
+    const clientExcelFallback = () => {
+      const rowsHtml = buildSpiTableRowsHtml(true);
+      const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
@@ -356,35 +367,111 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
 </body>
 </html>`;
 
-    const blob = new Blob(['\ufeff' + html], { type: 'application/vnd.ms-excel;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Rekapitulasi-SPI-KPI-ITPLN-${localPeriod}.xls`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+      const blob = new Blob(['\ufeff' + html], { type: 'application/vnd.ms-excel;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Rekapitulasi-SPI-KPI-ITPLN-${localPeriod}.xls`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    };
+
+    const res = await downloadKpiExcelViaBackend({
+      period: localPeriod,
+      scopeLabel: 'Rekapitulasi-SPI-Tervalidasi',
+      unitLabel: 'Rekapitulasi Seluruh Unit Tervalidasi Admin (SPI)',
+      confirmedOnly: true,
+      title: `Rekapitulasi Hasil Capaian KPI Tervalidasi SPI Periode ${localPeriod}`,
+      sections,
+      values: integratedBoard.values,
+      notes: integratedBoard.notes,
+      evidence: allBoardEvidence,
+    }, clientExcelFallback);
+
+    if (!res?.ok) {
+      setActionError(res?.error || 'Gagal mengekspor berkas Excel.');
+      return;
+    }
     setActionNotice(`Rekapitulasi Excel SPI periode ${localPeriod} berhasil diunduh.`);
   };
 
   const handleExportPdf = async () => {
     setActionError('');
-    try {
-      await downloadKpiPdfViaBackend({
-        period: localPeriod,
-        confirmedOnly: true,
-        title: `Laporan Rekapitulasi Capaian & Eviden KPI Tervalidasi (SPI) - Periode ${localPeriod}`,
-        unitLabel: 'Rekapitulasi Seluruh Unit Tervalidasi Admin (SPI)',
-        sections,
-        values: integratedBoard.values,
-        notes: integratedBoard.notes,
-        evidence: allBoardEvidence,
-      });
-      setActionNotice(`Dokumen PDF Rekapitulasi SPI periode ${localPeriod} berhasil diunduh dari backend.`);
-    } catch (err) {
-      setActionError(err.message || 'Gagal mengekspor dokumen PDF.');
+    let popupBlocked = false;
+    const clientPrintFallback = () => {
+      const printWin = window.open('', '_blank', 'width=1240,height=880');
+      if (!printWin) {
+        popupBlocked = true;
+        setActionError('Pop-up diblokir browser. Izinkan pop-up pada bilah alamat untuk mencetak laporan PDF.');
+        return;
+      }
+      const rowsHtml = buildSpiTableRowsHtml(false);
+      printWin.document.write(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Laporan Rekapitulasi SPI KPI ITPLN Periode ${escapeHtml(localPeriod)}</title>
+  <style>
+    @page { size: A4 landscape; margin: 8mm; }
+    body { font-family: Inter, Arial, sans-serif; font-size: 8pt; color: #072534; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #94A3B8; padding: 4px 6px; vertical-align: top; }
+    th { background: #094E68; color: #FFFFFF; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h2 style="margin:0 0 4px;">LAPORAN REKAPITULASI CAPAIAN &amp; EVIDEN TERVALIDASI (SPI) - PORTAL KPI ITPLN</h2>
+  <p style="margin:0 0 10px;"><strong>Periode Evaluasi:</strong> ${escapeHtml(localPeriod)} | <strong>Skor Tervalidasi:</strong> ${escapeHtml(formatIndonesianNumber(kpiRows.institutionScore, 2))} | <strong>Cakupan:</strong> Khusus Data Disahkan Admin</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Kode</th>
+        <th>Sel Excel</th>
+        <th>Indikator Kinerja</th>
+        <th>PIC Utama</th>
+        <th>Co-PIC</th>
+        <th>Rincian Angka Isian</th>
+        <th>Bobot</th>
+        <th>Target</th>
+        <th>Capaian Riil (%)</th>
+        <th>Status Evaluasi</th>
+        <th>Skor Terbobot</th>
+        <th>Keterangan Unit</th>
+        <th>Dokumen Bukti Tervalidasi</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+  <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
+</body>
+</html>`);
+      printWin.document.close();
+    };
+
+    const res = await downloadKpiPdfViaBackend({
+      period: localPeriod,
+      scopeLabel: 'Rekapitulasi-SPI-Tervalidasi',
+      unitLabel: 'Rekapitulasi Seluruh Unit Tervalidasi Admin (SPI)',
+      confirmedOnly: true,
+      title: `Laporan Rekapitulasi Capaian & Eviden KPI Tervalidasi (SPI) - Periode ${localPeriod}`,
+      sections,
+      values: integratedBoard.values,
+      notes: integratedBoard.notes,
+      evidence: allBoardEvidence,
+    }, clientPrintFallback);
+
+    if (popupBlocked) return;
+    if (!res?.ok) {
+      setActionError(res?.error || 'Gagal mengekspor dokumen PDF.');
+      return;
     }
+    setActionNotice(
+      res.mode === 'backend-pdf'
+        ? `Dokumen PDF Rekapitulasi SPI periode ${localPeriod} berhasil diunduh.`
+        : `Jendela cetak laporan PDF Rekapitulasi SPI periode ${localPeriod} dibuka.`,
+    );
   };
 
   const handleDownloadEvidenceCsv = () => {
@@ -443,9 +530,21 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     setActionNotice(`Mengunduh ${downloadableFiles.length} berkas bukti dukung tervalidasi secara berurutan.`);
   };
 
+  useEffect(() => {
+    if (!rootRef.current) return undefined;
+    return runArchitecturalMotion(rootRef.current, {
+      heroSelector: '.spi-anim-hero',
+      revealGroups: [
+        { selector: '.spi-anim-card', stagger: 0.05 },
+        { selector: '.spi-anim-block', stagger: 0.06 },
+      ],
+    });
+  }, [localPeriod]);
+
   return (
-    <section aria-label="Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit" style={{ display: 'flex', flexDirection: 'column', gap: '1.2rem' }}>
+    <section ref={rootRef} aria-label="Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit" style={{ display: 'flex', flexDirection: 'column', gap: '1.2rem' }}>
       <div
+        className="spi-anim-hero"
         style={{
           padding: '1.15rem 1.35rem',
           borderRadius: '8px',
@@ -513,6 +612,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       {kpiRows.filledCount === 0 && (
         <div
           role="status"
+          className="spi-anim-block"
           style={{
             padding: '0.95rem 1.2rem',
             borderRadius: '8px',
@@ -534,10 +634,12 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
               Sesuai kebijakan tata kelola, pengajuan unit yang masih berstatus Draft, Menunggu Review, atau Perlu Revisi belum ditampilkan di akun SPI sampai disahkan oleh Admin.
             </div>
           </div>
-          <Link to="/internal/spi-kpi" className="ent-btn" style={{ minHeight: '44px', textDecoration: 'none', background: '#FFFFFF' }}>
-            <FileText size={14} />
-            <span>Buka Input Mandiri KPI SPI</span>
-          </Link>
+          {currentUser?.role === 'spi' && (
+            <Link to="/internal/spi-kpi" className="ent-btn" style={{ minHeight: '44px', textDecoration: 'none', background: '#FFFFFF' }}>
+              <FileText size={14} />
+              <span>Buka Input Mandiri KPI SPI</span>
+            </Link>
+          )}
         </div>
       )}
 
@@ -585,7 +687,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           overflow: 'hidden',
         }}
       >
-        <div style={{ padding: '1rem 1.15rem', borderRight: '1px solid #E2E8F0' }}>
+        <div className="spi-anim-card" style={{ padding: '1rem 1.15rem', borderRight: '1px solid #E2E8F0' }}>
           <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
             SKOR TERVALIDASI ADMIN
           </span>
@@ -597,7 +699,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           </span>
         </div>
 
-        <div style={{ padding: '1rem 1.15rem', borderRight: '1px solid #E2E8F0' }}>
+        <div className="spi-anim-card" style={{ padding: '1rem 1.15rem', borderRight: '1px solid #E2E8F0' }}>
           <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
             RATA-RATA CAPAIAN DISAHKAN
           </span>
@@ -618,7 +720,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           </strong>
         </div>
 
-        <div style={{ padding: '1rem 1.15rem', borderRight: '1px solid #E2E8F0' }}>
+        <div className="spi-anim-card" style={{ padding: '1rem 1.15rem', borderRight: '1px solid #E2E8F0' }}>
           <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
             INDIKATOR &amp; BERKAS EVIDEN SAH
           </span>
@@ -630,7 +732,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           </span>
         </div>
 
-        <div style={{ padding: '1rem 1.15rem' }}>
+        <div className="spi-anim-card" style={{ padding: '1rem 1.15rem' }}>
           <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
             INDIKATOR PERLU EVALUASI (&lt;100%)
           </span>
@@ -653,6 +755,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       </div>
 
       <div
+        className="spi-anim-block"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -675,6 +778,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
             <Calendar size={14} color="#094E68" />
             <span>Periode:</span>
             <select
+              name="spi_period_filter"
               aria-label="Filter periode pada Rekapitulasi SPI"
               className="ent-select"
               style={{ minHeight: '44px', minWidth: '180px', fontWeight: 700 }}
@@ -682,11 +786,11 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
               onChange={(e) => handleSelectPeriod(e.target.value)}
             >
               {periods.map((p) => {
-                const pid = p.id || p.year;
+                const pVal = p.year || p.id;
                 const openFlag = Boolean(p.isOpenForInput ?? p.inputOpen ?? p.status === 'Active');
                 return (
-                  <option key={pid} value={pid}>
-                    {p.label || `Periode ${pid}`} ({openFlag ? 'Aktif' : 'Historis'})
+                  <option key={p.id || pVal} value={pVal}>
+                    {p.label || `Periode ${pVal}`} ({openFlag ? 'Aktif' : 'Historis'})
                   </option>
                 );
               })}
@@ -707,6 +811,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
 
       {showFullSheet ? (
         <KPIDataEntrySheet
+          key={`spi-full:${periodForm?.id || localPeriod}:${periodForm?.resetAt || ''}`}
           sectionsOverride={sections}
           valuesOverride={integratedBoard.values}
           notesOverride={integratedBoard.notes}
@@ -714,11 +819,12 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           contributorMapOverride={integratedBoard.contributorsByItem}
           integratedBoardOverride={integratedBoard}
           period={localPeriod}
+          confirmedOnly
           readOnly
           persist={false}
         />
       ) : (
-        <div style={{ border: '1px solid #CBD5E1', borderRadius: '8px', background: '#FFFFFF', overflow: 'hidden' }}>
+        <div className="spi-anim-block" style={{ border: '1px solid #CBD5E1', borderRadius: '8px', background: '#FFFFFF', overflow: 'hidden' }}>
           <div
             style={{
               padding: '0.9rem 1.15rem',
@@ -737,6 +843,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                 style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
               />
               <input
+                name="spi_search_query"
                 type="search"
                 className="ent-input"
                 aria-label="Cari indikator KPI atau bukti dukung"
@@ -748,6 +855,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
             </div>
 
             <select
+              name="spi_pic_filter"
               aria-label="Filter kode PIC pada Rekapitulasi SPI"
               className="ent-select"
               style={{ minHeight: '44px', minWidth: '185px', fontWeight: 700 }}
@@ -908,8 +1016,9 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                                     <button
                                       type="button"
                                       className="ent-btn"
+                                      disabled={ev.kind === 'file' && !ev.dataUrl}
                                       style={{ minHeight: '44px', padding: '0.35rem 0.65rem', fontSize: '0.7rem' }}
-                                      onClick={() => triggerEvidenceDownload(ev)}
+                                      onClick={() => triggerEvidenceDownload(ev, (msg) => setActionError(msg))}
                                     >
                                       {ev.kind === 'file' ? <Download size={13} /> : <ExternalLink size={13} />}
                                       <span>{ev.kind === 'file' ? 'Unduh Berkas' : 'Buka Eviden'}</span>

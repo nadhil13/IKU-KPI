@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Wrench, LogOut } from 'lucide-react';
+import { Wrench, LogOut, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { minimumPasswordLength, notifyAdminUpdated, readSystemConfig, writeAudit } from '../../internal/adminStore';
 import {
   connectRealtimeEngine,
+  flushPendingStorePushNow,
   loginViaBackend,
   logoutViaBackend,
   getAccessToken,
@@ -18,6 +19,7 @@ import {
   writeTabContext,
   registerTabPresence,
   clearTabPresence,
+  countAnyActiveLocalTabs,
   getConcurrentSessionAlert,
   clearConcurrentSessionAlert,
   emitConcurrentSessionAlert,
@@ -26,17 +28,20 @@ import {
   revokeOtherConcurrentSessions,
   summarizeUserAgent,
 } from '../../../lib/sessionIsolation';
+import { unsubscribeWebPushOnLogout } from '../../../lib/pwaNotifications';
 import { AuthContext } from '../authContext';
 import { MOCK_ACCOUNTS, portalsForRole, readMergedUsers } from '../authAccounts';
 
 function isAccountActiveAndConsistent(account, sessionUser) {
   if (!account || account.status !== 'Aktif') return false;
   if (account.mustChangePassword && !sessionUser?.mustChangePassword) return false;
-  if (account.password && sessionUser?.password && account.password !== sessionUser.password) return false;
+  if (!getAccessToken() && account.password && sessionUser?.password && account.password !== sessionUser.password) {
+    return false;
+  }
   return true;
 }
 
-function recordLocalUserLoginTimestamp(email, loginIso) {
+function recordLocalUserLoginTimestamp(email, loginIso, isBackendSession = false) {
   if (!email || typeof localStorage === 'undefined') return;
   const cleanEmail = String(email).trim().toLowerCase();
   try {
@@ -46,14 +51,24 @@ function recordLocalUserLoginTimestamp(email, loginIso) {
     const next = arr.map((u) => {
       if (String(u?.email || '').toLowerCase() === cleanEmail) {
         found = true;
-        return { ...u, lastLoginAt: loginIso, lastActivity: loginIso };
+        const patched = { ...u, lastLoginAt: loginIso, lastActivity: loginIso };
+        if (isBackendSession && !u?.passwordUpdatedByAdmin) {
+          delete patched.password;
+          patched.hasServerPassword = true;
+        }
+        return patched;
       }
       return u;
     });
     if (!found) {
       const base = MOCK_ACCOUNTS.find((a) => a.email.toLowerCase() === cleanEmail);
       if (base) {
-        next.push({ ...base, status: 'Aktif', lastLoginAt: loginIso, lastActivity: loginIso });
+        if (isBackendSession) {
+          const { password: _omitted, ...safeBase } = base;
+          next.push({ ...safeBase, hasServerPassword: true, status: 'Aktif', lastLoginAt: loginIso, lastActivity: loginIso });
+        } else {
+          next.push({ ...base, status: 'Aktif', lastLoginAt: loginIso, lastActivity: loginIso });
+        }
       }
     }
     localStorage.setItem('prp_users', JSON.stringify(next));
@@ -62,11 +77,43 @@ function recordLocalUserLoginTimestamp(email, loginIso) {
   }
 }
 
+function clearSensitiveLocalCachesWhenIdle(hadBackendToken = false) {
+  if (typeof localStorage === 'undefined') return;
+  const alwaysRemoveKeys = [
+    'prp_spi_audit_v1',
+    'prp_audit',
+    'prp_email_outbox_v1',
+    'performa_seen_notif_ids_v1',
+    'performa_user',
+    'performa_access_token',
+    'prp_access_token',
+  ];
+  const backendSyncedKeys = [
+    'prp_kpi_distribution_v1',
+    'prp_notifications_v1',
+    'prp_broadcasts_v1',
+    'prp_users',
+  ];
+  const keysToClear = hadBackendToken
+    ? [...alwaysRemoveKeys, ...backendSyncedKeys]
+    : alwaysRemoveKeys;
+  keysToClear.forEach((key) => {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Abaikan kegagalan penghapusan item storage
+    }
+  });
+}
+
 export function AuthProvider({ children }) {
   const changedPasswordActor = useRef(null);
   const [currentPasswordInput, setCurrentPasswordInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const [submittingPassword, setSubmittingPassword] = useState(false);
   const [systemConfigTick, setSystemConfigTick] = useState(0);
@@ -78,9 +125,13 @@ export function AuthProvider({ children }) {
       const saved = readTabSessionUser();
       if (!saved?.email) return null;
       const account = readMergedUsers().find((user) => user.email === saved.email.toLowerCase());
-      return isAccountActiveAndConsistent(account, saved)
-        ? (saved.password && !account.password ? { ...account, password: saved.password } : account)
-        : null;
+      if (!isAccountActiveAndConsistent(account, saved)) return null;
+      if (getAccessToken()) {
+        const cleanAccount = { ...account };
+        delete cleanAccount.password;
+        return cleanAccount;
+      }
+      return saved.password && !account.password ? { ...account, password: saved.password } : account;
     } catch {
       return null;
     }
@@ -97,7 +148,12 @@ export function AuthProvider({ children }) {
         if (!previous) return null;
         const account = readMergedUsers().find((user) => user.email === previous.email.toLowerCase());
         if (!isAccountActiveAndConsistent(account, previous)) return null;
-        const merged = previous.password && !account.password ? { ...account, password: previous.password } : account;
+        const merged = !getAccessToken() && previous.password && !account.password
+          ? { ...account, password: previous.password }
+          : { ...account };
+        if (getAccessToken()) {
+          delete merged.password;
+        }
         return JSON.stringify(merged) === JSON.stringify(previous) ? previous : merged;
       });
     };
@@ -149,8 +205,15 @@ export function AuthProvider({ children }) {
   }, [effectiveContext]);
 
   const logout = useCallback(() => {
+    const priorToken = getAccessToken();
+    flushPendingStorePushNow({ keepalive: true }).catch(() => undefined);
     clearTabPresence();
-    logoutViaBackend();
+    const otherActiveTabs = countAnyActiveLocalTabs();
+    if (otherActiveTabs === 0) {
+      unsubscribeWebPushOnLogout(priorToken).catch(() => undefined);
+      clearSensitiveLocalCachesWhenIdle(Boolean(priorToken));
+    }
+    logoutViaBackend(priorToken);
     setCurrentUser(null);
     setActiveWorkspace('kpi');
     setActiveContext('kpi');
@@ -174,10 +237,14 @@ export function AuthProvider({ children }) {
       lastLoginAt: userObj.lastLoginAt || loginIso,
       allowedPortals: ['kpi'],
     };
+    if (accessToken) {
+      delete sessionUser.password;
+      sessionUser.hasServerPassword = true;
+    }
     setRevokedNotice('');
     setCurrentUser(sessionUser);
     writeTabSessionUser(sessionUser);
-    recordLocalUserLoginTimestamp(sessionUser.email, sessionUser.lastLoginAt);
+    recordLocalUserLoginTimestamp(sessionUser.email, sessionUser.lastLoginAt, Boolean(accessToken));
     writeAudit(
       'LOGIN_BERHASIL',
       `Login berhasil (${sessionUser.role === 'superadmin_prp' ? 'Admin' : (sessionUser.unit || sessionUser.name)}) pada ${new Date(loginIso).toLocaleString('id-ID')}`,
@@ -220,7 +287,7 @@ export function AuthProvider({ children }) {
     };
   };
 
-  const login = (email, password) => {
+  const performLocalLogin = (email, password, { syncBackendOnce = false } = {}) => {
     const cleanEmail = (email || '').trim().toLowerCase();
     const cleanPass = password || '';
 
@@ -251,30 +318,44 @@ export function AuthProvider({ children }) {
 
     const sessionResult = finalizeSessionForUser(matchedUser);
 
-    loginViaBackend(cleanEmail, cleanPass).then((res) => {
-      if (res?.handledByBackend && !res.success) {
-        clearTabPresence();
-        setCurrentUser(null);
-        writeTabSessionUser(null);
-        return;
-      }
-      if (res?.concurrentSessions?.count > 1) {
-        const other = res.concurrentSessions.otherSessions?.[0];
-        const devLabel = summarizeUserAgent(other?.userAgent || '');
-        emitConcurrentSessionAlert({
-          email: cleanEmail,
-          activeCount: res.concurrentSessions.count,
-          otherDevice: other?.ip ? `${devLabel} · IP ${other.ip}` : devLabel,
-          otherIp: other?.ip || '',
-          detectedAt: new Date().toISOString(),
-          reason: `Akun ${cleanEmail} sudah sedang login dan aktif di sesi lain.`,
-        });
-      }
-      connectRealtimeEngine();
-    });
+    if (syncBackendOnce) {
+      loginViaBackend(cleanEmail, cleanPass).then((res) => {
+        if (res?.handledByBackend && !res.success) {
+          clearTabPresence();
+          setCurrentUser(null);
+          writeTabSessionUser(null);
+          return;
+        }
+        if (res?.handledByBackend && res.success) {
+          setCurrentUser((prev) => {
+            if (!prev || prev.email.toLowerCase() !== cleanEmail) return prev;
+            const cleaned = { ...prev, ...(res.user || {}), hasServerPassword: true };
+            delete cleaned.password;
+            writeTabSessionUser(cleaned);
+            return cleaned;
+          });
+          registerTabPresence(sessionResult.user, res.accessToken || getAccessToken());
+        }
+        if (res?.concurrentSessions?.count > 1) {
+          const other = res.concurrentSessions.otherSessions?.[0];
+          const devLabel = summarizeUserAgent(other?.userAgent || '');
+          emitConcurrentSessionAlert({
+            email: cleanEmail,
+            activeCount: res.concurrentSessions.count,
+            otherDevice: other?.ip ? `${devLabel} · IP ${other.ip}` : devLabel,
+            otherIp: other?.ip || '',
+            detectedAt: new Date().toISOString(),
+            reason: `Akun ${cleanEmail} sudah sedang login dan aktif di sesi lain.`,
+          });
+        }
+        connectRealtimeEngine();
+      });
+    }
 
     return sessionResult;
   };
+
+  const login = (email, password) => performLocalLogin(email, password, { syncBackendOnce: true });
 
   const authenticate = async (email, password) => {
     const cleanEmail = (email || '').trim().toLowerCase();
@@ -304,15 +385,18 @@ export function AuthProvider({ children }) {
         writeAudit('LOGIN_GAGAL', 'Login ditolak oleh server', cleanEmail);
         return {
           success: false,
+          status: backendRes.status,
+          remainingAttempts: backendRes.remainingAttempts ?? null,
+          retryAfterSec: backendRes.retryAfterSec || 0,
           message: backendRes.message || 'Email atau kata sandi tidak sesuai atau akun sedang nonaktif.',
         };
       }
-      const mergedUser = { ...(matchedUser || {}), ...(backendRes.user || {}) };
+      const mergedUser = { ...(matchedUser || {}), ...(backendRes.user || {}), hasServerPassword: true };
       delete mergedUser.password;
       return finalizeSessionForUser(mergedUser, backendRes.accessToken, backendRes.concurrentSessions);
     }
 
-    return login(cleanEmail, cleanPass);
+    return performLocalLogin(cleanEmail, cleanPass, { syncBackendOnce: false });
   };
 
   const completeDualLogin = (user) => {
@@ -341,6 +425,10 @@ export function AuthProvider({ children }) {
     );
     const account = readMergedUsers().find((user) => user.email === currentUser.email.toLowerCase()) || currentUser;
     const next = { ...account, ...safe };
+    if (getAccessToken()) {
+      delete next.password;
+      next.hasServerPassword = true;
+    }
     const mergedAll = readMergedUsers().map((user) => (
       user.email?.toLowerCase() === next.email.toLowerCase() ? next : user
     ));
@@ -348,7 +436,7 @@ export function AuthProvider({ children }) {
       mergedAll.push(next);
     }
     localStorage.setItem('prp_users', JSON.stringify(mergedAll));
-    setCurrentUser(currentUser.password && !next.password ? { ...next, password: currentUser.password } : next);
+    setCurrentUser(!getAccessToken() && currentUser.password && !next.password ? { ...next, password: currentUser.password } : next);
     updateOwnProfileViaBackend(safe);
     notifyAdminUpdated();
     writeAudit('PROFIL_DIPERBARUI', 'Profil diperbarui', next.email);
@@ -357,23 +445,11 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     if (!currentUser?.email) return undefined;
     registerTabPresence(currentUser, getAccessToken());
-    let cleanup = () => {};
-    let active = true;
-    if (!getAccessToken() && currentUser.password) {
-      loginViaBackend(currentUser.email, currentUser.password).then((res) => {
-        if (active) {
-          registerTabPresence(currentUser, res?.accessToken || getAccessToken());
-          cleanup = connectRealtimeEngine();
-        }
-      });
-    } else {
-      cleanup = connectRealtimeEngine();
-    }
+    const cleanup = connectRealtimeEngine();
     return () => {
-      active = false;
       if (typeof cleanup === 'function') cleanup();
     };
-  }, [currentUser?.email, currentUser?.password]);
+  }, [currentUser?.email]);
 
   const canAccess = (portal) => {
     if (!currentUser) return false;
@@ -389,7 +465,12 @@ export function AuthProvider({ children }) {
     if (!nextPassword || nextPassword.length < minLen) {
       return { ok: false, error: `Kata sandi baru minimal ${minLen} karakter.` };
     }
-    if (currentUser.password && currentPassword !== currentUser.password) {
+    if (nextPassword.length > 256 || currentPassword.length > 256) {
+      return { ok: false, error: 'Kata sandi melebihi batas panjang maksimum (256 karakter).' };
+    }
+
+    const hasBackendToken = Boolean(getAccessToken());
+    if (!hasBackendToken && currentUser.password && currentPassword !== currentUser.password) {
       return { ok: false, error: 'Kata sandi saat ini tidak sesuai.' };
     }
 
@@ -401,7 +482,7 @@ export function AuthProvider({ children }) {
     const nextUser = {
       ...currentUser,
       ...(res.user || {}),
-      ...(res.handled ? {} : { password: nextPassword }),
+      ...(res.handled ? { hasServerPassword: true } : { password: nextPassword }),
       mustChangePassword: false,
     };
     if (res.handled) {
@@ -453,9 +534,11 @@ export function AuthProvider({ children }) {
 
   const changePassword = async (event) => {
     event.preventDefault();
-    const effectiveCurrentPassword = currentPasswordInput || currentUser?.password || '';
+    const hasBackendToken = Boolean(getAccessToken());
+    const effectiveCurrentPassword = currentPasswordInput || (!hasBackendToken ? (currentUser?.password || '') : '');
     if (
       newPassword.length < minimumPasswordLength()
+      || newPassword.length > 256
       || newPassword !== confirmation
       || (effectiveCurrentPassword && newPassword === effectiveCurrentPassword)
     ) {
@@ -463,7 +546,11 @@ export function AuthProvider({ children }) {
       return;
     }
     const account = readMergedUsers().find((user) => user.email === currentUser.email.toLowerCase());
-    if (!account || account.status !== 'Aktif' || (account.password && currentUser.password && account.password !== currentUser.password)) {
+    if (
+      !account
+      || account.status !== 'Aktif'
+      || (!hasBackendToken && account.password && currentUser.password && account.password !== currentUser.password)
+    ) {
       logout();
       return;
     }
@@ -478,7 +565,7 @@ export function AuthProvider({ children }) {
       const next = {
         ...account,
         ...(res?.user || {}),
-        ...(res?.handled ? {} : { password: newPassword }),
+        ...(res?.handled ? { hasServerPassword: true } : { password: newPassword }),
         mustChangePassword: false,
       };
       if (res?.handled) {
@@ -496,6 +583,9 @@ export function AuthProvider({ children }) {
       setCurrentPasswordInput('');
       setNewPassword('');
       setConfirmation('');
+      setShowCurrentPw(false);
+      setShowNewPw(false);
+      setShowConfirmPw(false);
       setPasswordError('');
     } finally {
       setSubmittingPassword(false);
@@ -510,6 +600,24 @@ export function AuthProvider({ children }) {
       notifyAdminUpdated();
     }
   }, [currentUser]);
+
+  const pwToggleBtnStyle = {
+    position: 'absolute',
+    right: '2px',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    minWidth: '44px',
+    minHeight: '44px',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    background: 'transparent',
+    border: 'none',
+    borderRadius: '6px',
+    color: '#334155',
+    cursor: 'pointer',
+    padding: 0,
+  };
 
   return (
     <AuthContext.Provider value={value}>
@@ -589,52 +697,114 @@ export function AuthProvider({ children }) {
             <p style={{ margin: 0, color: '#334155', fontSize: '0.84rem', lineHeight: 1.6 }}>
               Demi keamanan otoritas sesi, Anda wajib mengganti kata sandi sementara sebelum mengakses ruang kerja PERFORMA ITPLN.
             </p>
-            <label style={{ display: 'grid', gap: '0.35rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
-              Password saat ini
-              <input
-                className="ent-input"
-                type="password"
-                autoComplete="current-password"
-                required={!currentUser?.password}
-                placeholder="Masukkan kata sandi saat ini"
-                value={currentPasswordInput}
-                onChange={(e) => setCurrentPasswordInput(e.target.value)}
-              />
-            </label>
-            <label style={{ display: 'grid', gap: '0.35rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
-              Password baru
-              <input
-                className="ent-input"
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={minimumPasswordLength()}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-              />
-            </label>
-            <label style={{ display: 'grid', gap: '0.35rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
-              Konfirmasi password
-              <input
-                className="ent-input"
-                type="password"
-                autoComplete="new-password"
-                required
-                value={confirmation}
-                onChange={(e) => setConfirmation(e.target.value)}
-              />
-            </label>
+            <div style={{ display: 'grid', gap: '0.35rem' }}>
+              <label htmlFor="forced-current-pw" style={{ fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
+                Password saat ini
+              </label>
+              <div style={{ position: 'relative' }}>
+                <input
+                  id="forced-current-pw"
+                  name="currentPassword"
+                  className="ent-input"
+                  type={showCurrentPw ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required={Boolean(getAccessToken()) || !currentUser?.password}
+                  placeholder="Masukkan kata sandi saat ini"
+                  value={currentPasswordInput}
+                  onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                  style={{ width: '100%', minHeight: '44px', paddingRight: '3rem' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPw((v) => !v)}
+                  aria-label={showCurrentPw ? 'Sembunyikan password saat ini' : 'Tampilkan password saat ini'}
+                  aria-pressed={showCurrentPw}
+                  style={pwToggleBtnStyle}
+                >
+                  {showCurrentPw ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+            </div>
+            <div style={{ display: 'grid', gap: '0.35rem' }}>
+              <label htmlFor="forced-new-pw" style={{ fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
+                Password baru
+              </label>
+              <div style={{ position: 'relative' }}>
+                <input
+                  id="forced-new-pw"
+                  name="newPassword"
+                  className="ent-input"
+                  type={showNewPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  required
+                  minLength={minimumPasswordLength()}
+                  placeholder={`Minimal ${minimumPasswordLength()} karakter`}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  style={{ width: '100%', minHeight: '44px', paddingRight: '3rem' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPw((v) => !v)}
+                  aria-label={showNewPw ? 'Sembunyikan password baru' : 'Tampilkan password baru'}
+                  aria-pressed={showNewPw}
+                  style={pwToggleBtnStyle}
+                >
+                  {showNewPw ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+            </div>
+            <div style={{ display: 'grid', gap: '0.35rem' }}>
+              <label htmlFor="forced-confirm-pw" style={{ fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
+                Konfirmasi password
+              </label>
+              <div style={{ position: 'relative' }}>
+                <input
+                  id="forced-confirm-pw"
+                  name="confirmPassword"
+                  className="ent-input"
+                  type={showConfirmPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  required
+                  placeholder="Ulangi kata sandi baru"
+                  value={confirmation}
+                  onChange={(e) => setConfirmation(e.target.value)}
+                  style={{ width: '100%', minHeight: '44px', paddingRight: '3rem' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPw((v) => !v)}
+                  aria-label={showConfirmPw ? 'Sembunyikan konfirmasi password' : 'Tampilkan konfirmasi password'}
+                  aria-pressed={showConfirmPw}
+                  style={pwToggleBtnStyle}
+                >
+                  {showConfirmPw ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+            </div>
             {passwordError && (
               <p role="alert" style={{ margin: 0, padding: '0.65rem 0.85rem', borderRadius: '6px', background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#7F1D1D', fontSize: '0.78rem', fontWeight: 600 }}>
                 {passwordError}
               </p>
             )}
             <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', flexWrap: 'wrap', marginTop: '0.35rem' }}>
-              <button type="button" className="ent-btn" style={{ minHeight: '44px' }} onClick={logout}>
-                Keluar
+              <button
+                type="button"
+                className="ent-btn"
+                style={{ minHeight: '44px', display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}
+                onClick={logout}
+              >
+                <LogOut size={15} />
+                <span>Keluar</span>
               </button>
-              <button type="submit" className="ent-btn ent-btn-teal" style={{ minHeight: '44px' }} disabled={submittingPassword}>
-                {submittingPassword ? 'Menyimpan...' : 'Simpan Password Baru'}
+              <button
+                type="submit"
+                className="ent-btn ent-btn-teal"
+                style={{ minHeight: '44px', display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}
+                disabled={submittingPassword}
+              >
+                <KeyRound size={15} />
+                <span>{submittingPassword ? 'Menyimpan...' : 'Simpan Password Baru'}</span>
               </button>
             </div>
           </form>

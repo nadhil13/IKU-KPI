@@ -10,6 +10,12 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { useGSAP } from '@gsap/react';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
+import {
+  prefersReducedMotion,
+  resolveScrollContainer,
+  runArchitecturalMotion,
+  smoothScrollTo,
+} from '../../../lib/smoothScroll';
 import { useAuth } from '../../auth/hooks/useAuth';
 import {
   getUnitKpiForm,
@@ -35,6 +41,8 @@ import {
   saveAdminKpiOverride,
   saveUnitKpiByAdmin,
   saveKpiRevisionComment,
+  buildValidKpiPdfDataUrl,
+  ensureValidPdfDataUrl,
   MAX_EVIDENCE_FILE_BYTES,
   ALLOWED_EVIDENCE_MIME_TYPES,
 } from '../kpiWorkflowStore';
@@ -212,7 +220,8 @@ export default function KPIDataEntrySheet(props) {
         return hydrateSectionsWithDefaultPics(activeForm.sections);
       }
       const published = readPublishedKpiConfig();
-      if (published?.sections?.length && String(activeForm.period || '2026').includes('2026')) {
+      const periodMatchesPublished = !published?.period || String(published.period).trim() === String(activeForm.period || '').trim();
+      if (published?.sections?.length && periodMatchesPublished) {
         const pubTime = Date.parse(published.publishedAt || '') || 0;
         const formTime = Date.parse(activeForm?.syncedAt || activeForm?.updatedAt || activeForm?.sentAt || '') || 0;
         if (pubTime > formTime) {
@@ -242,8 +251,11 @@ export default function KPIDataEntrySheet(props) {
 
   return (
     <KPIEntryContent
-      key={isUnit ? `${activeForm.id}:${currentUser.email}:${record?.status || 'DRAFT'}` : `sheet:${activeForm?.id || 'default'}:${Boolean(props.sectionsOverride)}`}
+      key={isUnit
+        ? `${activeForm.id}:${currentUser.email}:${record?.status || 'DRAFT'}:${activeForm?.resetAt || ''}`
+        : `sheet:${activeForm?.id || 'default'}:${Boolean(props.sectionsOverride)}:${activeForm?.resetAt || ''}`}
       {...props}
+      spiSelfInputMode={isSelfInputSpi}
       readOnly={effectiveReadOnly}
       sectionsOverride={resolvedSectionsOverride}
       unitForm={isUnit ? activeForm : null}
@@ -261,6 +273,7 @@ export default function KPIDataEntrySheet(props) {
 }
 
 export function EvidencePreviewModal({ evidence, onClose, adminActions = null }) {
+  const modalBoxRef = useRef(null);
   const evidenceSyncKey = evidence ? `${evidence.id || ''}:${evidence.status || ''}:${evidence.label || ''}:${evidence.url || ''}:${evidence.fileName || ''}` : '';
   const [prevSyncKey, setPrevSyncKey] = useState(evidenceSyncKey);
   const [noteText, setNoteText] = useState(evidence?.note || '');
@@ -290,16 +303,34 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
 
   useEffect(() => {
     if (!evidence) return undefined;
+    modalBoxRef.current?.focus({ preventScroll: true });
+    const refocusTimer = window.setTimeout(() => {
+      if (typeof document !== 'undefined' && document.activeElement?.tagName === 'IFRAME') {
+        modalBoxRef.current?.focus({ preventScroll: true });
+      }
+    }, 80);
     const handleKey = (event) => {
-      if (event.key === 'Escape' || event.keyCode === 27) onClose();
+      if (event.key === 'Escape' || event.keyCode === 27) {
+        if (typeof document !== 'undefined' && document.querySelector('[data-confirm-modal="true"]')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        onClose();
+      }
     };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    window.addEventListener('keydown', handleKey, true);
+    return () => {
+      window.clearTimeout(refocusTimer);
+      window.removeEventListener('keydown', handleKey, true);
+    };
   }, [evidence, onClose]);
 
   if (!evidence) return null;
-  const isPdf = evidence.mimeType === 'application/pdf' || /^data:application\/pdf/i.test(evidence.dataUrl || '');
+  const isPdf = evidence.mimeType === 'application/pdf' || /\.pdf$/i.test(evidence.fileName || '') || /^data:application\/pdf/i.test(evidence.dataUrl || '');
   const isImage = /^image\//i.test(evidence.mimeType || '') || /^data:image\//i.test(evidence.dataUrl || '');
+  const effectiveDataUrl = isPdf && evidence.dataUrl
+    ? ensureValidPdfDataUrl(evidence.dataUrl, [evidence.label, evidence.fileName ? `(${evidence.fileName})` : ''].filter(Boolean).join(' '))
+    : evidence.dataUrl;
   const statusInfo = EVIDENCE_STATUS_META[evidence.status] || EVIDENCE_STATUS_META.PENDING;
 
   const handlePickReplacementFile = (event) => {
@@ -360,6 +391,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
       role="dialog"
       aria-modal="true"
       aria-label={`Pratinjau bukti ${evidence.label}`}
+      data-top-modal="true"
       data-lenis-prevent
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
@@ -379,6 +411,8 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
       }}
     >
       <div
+        ref={modalBoxRef}
+        tabIndex={-1}
         style={{
           width: 'min(960px, 100%)',
           maxHeight: 'calc(100dvh - 1.3rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))',
@@ -389,6 +423,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
+          outline: 'none',
         }}
       >
         <div
@@ -405,7 +440,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
         >
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#094E68', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-              Pratinjau Dokumen Bukti Capaian · {evidence.indicatorId}
+              Pratinjau Dokumen Bukti Capaian · {evidence.indicatorId} · Tekan Esc untuk menutup
             </div>
             <h4 style={{ margin: '0.15rem 0 0', fontSize: '0.96rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}>
               {evidence.label}
@@ -425,12 +460,12 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
             >
               Status: {statusInfo.label}
             </span>
-            {evidence.kind === 'file' && evidence.dataUrl && (
+            {evidence.kind === 'file' && effectiveDataUrl && (
               <a
-                href={evidence.dataUrl}
+                href={effectiveDataUrl}
                 download={evidence.fileName || `${evidence.label}.pdf`}
                 className="clean-btn clean-btn-primary"
-                style={{ textDecoration: 'none' }}
+                style={{ minHeight: '44px', textDecoration: 'none' }}
               >
                 <Download size={14} />
                 <span>Unduh Berkas</span>
@@ -442,36 +477,37 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                 target="_blank"
                 rel="noopener noreferrer"
                 className="clean-btn clean-btn-primary"
-                style={{ textDecoration: 'none' }}
+                style={{ minHeight: '44px', textDecoration: 'none' }}
               >
                 <ExternalLink size={14} />
                 <span>Buka Tautan</span>
               </a>
             )}
-            <button type="button" className="clean-btn" onClick={onClose}>
+            <button type="button" className="clean-btn" style={{ minHeight: '44px' }} onClick={onClose}>
               <X size={14} />
-              <span>Tutup</span>
+              <span>Tutup (Esc)</span>
             </button>
           </div>
         </div>
 
         <div style={{ padding: '1rem', overflowY: 'auto', background: '#EDF3F6', flex: 1, minHeight: '320px', display: 'grid', placeItems: 'center' }}>
-          {isImage && evidence.dataUrl ? (
+          {isImage && effectiveDataUrl ? (
             <img
-              src={evidence.dataUrl}
+              src={effectiveDataUrl}
               alt={evidence.label}
               style={{ maxWidth: '100%', maxHeight: '70dvh', borderRadius: '6px', border: '1px solid #D8E4EA', background: '#FFFFFF' }}
             />
-          ) : isPdf && evidence.dataUrl ? (
+          ) : isPdf && effectiveDataUrl ? (
             <iframe
               title={`Dokumen PDF ${evidence.label}`}
-              src={evidence.dataUrl}
+              src={effectiveDataUrl}
+              tabIndex={-1}
               style={{ width: '100%', height: '68dvh', border: '1px solid #D8E4EA', borderRadius: '6px', background: '#FFFFFF' }}
             />
           ) : (
             <div style={{ padding: '1.5rem', background: '#FFFFFF', border: '1px solid #D8E4EA', borderRadius: '8px', textAlign: 'center', maxWidth: '520px', display: 'flex', flexDirection: 'column', gap: '0.75rem', alignItems: 'center' }}>
               {(() => {
-                const localCheck = evidence.url ? verifyEvidenceLinkLocally(evidence.url) : null;
+                const localCheck = evidence.url ? verifyEvidenceLinkLocally(evidence.url, 'link', evidence.fileName || '') : null;
                 const activeCheck = linkProbeResult || localCheck;
                 return activeCheck ? (
                   <div
@@ -491,7 +527,9 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                       <div style={{ fontSize: '0.7rem', marginTop: '0.2rem', fontWeight: 600 }}>
                         {linkProbeResult.reachable
                           ? `Server tujuan merespons aktif (HTTP ${linkProbeResult.httpStatus || 200}).`
-                          : (linkProbeResult.probeNote || 'Silakan klik Buka Tautan untuk memeriksa akses dokumen.')}
+                          : linkProbeResult.valid
+                            ? `Tautan terverifikasi valid (${linkProbeResult.provider || 'HTTPS'}) dan siap dibuka langsung.`
+                            : (linkProbeResult.reason || linkProbeResult.probeNote || 'Format tautan tidak valid.')}
                       </div>
                     )}
                   </div>
@@ -505,11 +543,12 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                   <button
                     type="button"
                     className="clean-btn"
+                    style={{ minHeight: '44px' }}
                     disabled={linkProbing}
                     onClick={async () => {
                       setLinkProbing(true);
                       try {
-                        const res = await verifyEvidenceLinkViaBackend(evidence.url, true);
+                        const res = await verifyEvidenceLinkViaBackend(evidence.url, 'link', evidence.fileName || '');
                         setLinkProbeResult(res);
                       } finally {
                         setLinkProbing(false);
@@ -521,7 +560,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                   </button>
                 )}
                 {evidence.url && (
-                  <a href={evidence.url} target="_blank" rel="noopener noreferrer" className="clean-btn clean-btn-primary" style={{ textDecoration: 'none' }}>
+                  <a href={evidence.url} target="_blank" rel="noopener noreferrer" className="clean-btn clean-btn-primary" style={{ minHeight: '44px', textDecoration: 'none' }}>
                     <ExternalLink size={14} />
                     <span>Buka {evidence.label}</span>
                   </a>
@@ -560,6 +599,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
               <div style={{ padding: '0.75rem', borderRadius: '8px', background: '#F7FAFB', border: '1px solid #B8CAD4', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '0.5rem' }}>
                   <input
+                    name="modal_ev_label"
                     type="text"
                     className="clean-row-text-input"
                     aria-label="Judul dokumen bukti"
@@ -568,6 +608,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                     onChange={(e) => setEditLabel(e.target.value)}
                   />
                   <select
+                    name="modal_ev_kind"
                     className="clean-row-text-input"
                     aria-label="Jenis dokumen bukti"
                     value={editKind}
@@ -579,6 +620,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                 </div>
                 {editKind === 'link' ? (
                   <input
+                    name="modal_ev_url"
                     type="url"
                     className="clean-row-text-input"
                     aria-label="URL bukti baru"
@@ -589,6 +631,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                     <input
+                      name="modal_ev_file"
                       type="file"
                       accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
                       aria-label="Ganti file gambar atau PDF bukti"
@@ -603,6 +646,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                   </div>
                 )}
                 <input
+                  name="modal_ev_desc"
                   type="text"
                   className="clean-row-text-input"
                   aria-label="Keterangan bukti"
@@ -624,6 +668,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                 <textarea
+                  name="modal_ev_review_note"
                   rows={2}
                   className="clean-row-textarea"
                   aria-label="Catatan revisi atau verifikasi gambar bukti"
@@ -691,6 +736,7 @@ function RowEvidenceAndNotesCell({
   ownEvidence,
   sharedEvidence,
   noteValue,
+  isNoteDirty = false,
   sharedNoteValue,
   contributor,
   itemRevision = null,
@@ -788,7 +834,28 @@ function RowEvidenceAndNotesCell({
     }
   };
 
-  const displayNote = canEditRow ? (noteValue || sharedNoteValue || '') : (sharedNoteValue || noteValue || '');
+  const displayNote = canEditRow
+    ? (isNoteDirty ? (noteValue ?? '') : (noteValue || sharedNoteValue || ''))
+    : (sharedNoteValue || noteValue || '');
+
+  useEffect(() => {
+    if (!composerMode && !activeEvPanel) return undefined;
+    const onEsc = (e) => {
+      if (e.key !== 'Escape') return;
+      if (document.querySelector('[data-top-modal="true"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (activeEvPanel) {
+        setActiveEvPanel(null);
+      } else if (composerMode) {
+        setComposerMode(null);
+        setRowError('');
+        setSelectedFile(null);
+      }
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
+  }, [composerMode, activeEvPanel]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
@@ -903,16 +970,26 @@ function RowEvidenceAndNotesCell({
                       )}
                     </>
                   ) : (
-                    <a
-                      href={ev.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="clean-mini-btn"
-                      style={{ textDecoration: 'none' }}
-                    >
-                      <ExternalLink size={12} />
-                      <span>Buka Tautan</span>
-                    </a>
+                    <>
+                      <button
+                        type="button"
+                        className="clean-mini-btn"
+                        onClick={() => onPreviewEvidence(ev)}
+                      >
+                        <Eye size={12} />
+                        <span>Pratinjau</span>
+                      </button>
+                      <a
+                        href={ev.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="clean-mini-btn"
+                        style={{ textDecoration: 'none' }}
+                      >
+                        <ExternalLink size={12} />
+                        <span>Buka Tautan</span>
+                      </a>
+                    </>
                   )}
                   {canEditRow && !isLocked && isAdminUnitReview && onReviewEvidence && (
                     <>
@@ -994,11 +1071,22 @@ function RowEvidenceAndNotesCell({
                 </div>
 
                 {activeEvPanel?.id === ev.id && activeEvPanel.mode === 'revise' && (
-                  <div style={{ marginTop: '0.35rem', padding: '0.48rem', borderRadius: '6px', background: '#FFFBEB', border: '1px solid #F59E0B', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                  <div
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setActiveEvPanel(null);
+                      }
+                    }}
+                    style={{ marginTop: '0.35rem', padding: '0.48rem', borderRadius: '6px', background: '#FFFBEB', border: '1px solid #F59E0B', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}
+                  >
                     <div style={{ fontSize: '0.66rem', fontWeight: 800, color: '#78350F' }}>
                       Catatan Revisi Gambar/Bukti ({ev.label})
                     </div>
                     <textarea
+                      name={`rev_ev_note_${ev.id}`}
+                      aria-label={`Catatan revisi bukti ${ev.label}`}
                       rows={2}
                       className="clean-row-textarea"
                       placeholder="Misal: Gambar buram / SK belum ditandatangani, mohon unggah ulang..."
@@ -1032,11 +1120,22 @@ function RowEvidenceAndNotesCell({
                 )}
 
                 {activeEvPanel?.id === ev.id && activeEvPanel.mode === 'edit' && (
-                  <div style={{ marginTop: '0.35rem', padding: '0.48rem', borderRadius: '6px', background: '#FFFFFF', border: '1px solid #94B8C7', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                  <div
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setActiveEvPanel(null);
+                      }
+                    }}
+                    style={{ marginTop: '0.35rem', padding: '0.48rem', borderRadius: '6px', background: '#FFFFFF', border: '1px solid #94B8C7', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}
+                  >
                     <div style={{ fontSize: '0.66rem', fontWeight: 800, color: '#072534' }}>
                       Edit / Ganti Bukti ({ev.label})
                     </div>
                     <input
+                      name={`edit_ev_label_${ev.id}`}
+                      aria-label={`Judul bukti ${ev.label}`}
                       type="text"
                       className="clean-row-text-input"
                       placeholder="Judul bukti..."
@@ -1044,6 +1143,8 @@ function RowEvidenceAndNotesCell({
                       onChange={(e) => setActiveEvPanel((prev) => ({ ...prev, label: e.target.value }))}
                     />
                     <select
+                      name={`edit_ev_kind_${ev.id}`}
+                      aria-label={`Jenis bukti ${ev.label}`}
                       className="clean-row-text-input"
                       value={activeEvPanel.kind || 'link'}
                       onChange={(e) => setActiveEvPanel((prev) => ({ ...prev, kind: e.target.value }))}
@@ -1053,6 +1154,8 @@ function RowEvidenceAndNotesCell({
                     </select>
                     {activeEvPanel.kind === 'link' ? (
                       <input
+                        name={`edit_ev_url_${ev.id}`}
+                        aria-label={`URL bukti ${ev.label}`}
                         type="url"
                         className="clean-row-text-input"
                         placeholder="https://drive.google.com/..."
@@ -1061,6 +1164,8 @@ function RowEvidenceAndNotesCell({
                       />
                     ) : (
                       <input
+                        name={`edit_ev_file_${ev.id}`}
+                        aria-label={`Berkas pengganti ${ev.label}`}
                         ref={editEvFileRef}
                         type="file"
                         accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
@@ -1169,6 +1274,15 @@ function RowEvidenceAndNotesCell({
             </div>
           ) : (
             <div
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setComposerMode(null);
+                  setRowError('');
+                  setSelectedFile(null);
+                }
+              }}
               style={{
                 padding: '0.55rem',
                 borderRadius: '6px',
@@ -1198,7 +1312,9 @@ function RowEvidenceAndNotesCell({
               </div>
 
               <input
+                name={`new_ev_label_${item.id}`}
                 type="text"
+                autoFocus
                 className="clean-row-text-input"
                 aria-label={`Nama bukti ${sectionCode}.${item.no}`}
                 placeholder="Judul bukti (misal: SK Rektor / Rekap RKA)"
@@ -1209,6 +1325,7 @@ function RowEvidenceAndNotesCell({
               {composerMode === 'file' ? (
                 <div>
                   <input
+                    name={`new_ev_file_${item.id}`}
                     ref={fileInputRef}
                     type="file"
                     accept=".pdf,image/png,image/jpeg,image/webp"
@@ -1224,6 +1341,7 @@ function RowEvidenceAndNotesCell({
                 </div>
               ) : (
                 <input
+                  name={`new_ev_url_${item.id}`}
                   type="url"
                   className="clean-row-text-input"
                   aria-label={`Tautan bukti HTTPS ${sectionCode}.${item.no}`}
@@ -1253,10 +1371,11 @@ function RowEvidenceAndNotesCell({
           Keterangan Capaian
           {canEditRow && !isLocked ? (
             <textarea
+              name={`kpi_note_${item.id}`}
               rows={2}
               className="clean-row-textarea"
               placeholder={`Catatan realisasi ${sectionCode}.${item.no}...`}
-              value={noteValue || ''}
+              value={isNoteDirty ? (noteValue ?? '') : (noteValue || sharedNoteValue || '')}
               onChange={(e) => onNoteChange(item.id, e.target.value)}
               style={{ marginTop: '0.22rem' }}
             />
@@ -1300,11 +1419,21 @@ function RowEvidenceAndNotesCell({
               <span>{itemRevision?.comment ? 'Ubah / Selesaikan Revisi Baris' : `Catatan Revisi Baris ${sectionCode}.${item.no}`}</span>
             </button>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: '6px', padding: '0.5rem' }}>
+            <div
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setRevComposerOpen(false);
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: '6px', padding: '0.5rem' }}
+            >
               <div style={{ fontSize: '0.66rem', fontWeight: 800, color: '#78350F' }}>
                 Komentar Revisi PRP ({sectionCode}.{item.no})
               </div>
               <select
+                name={`item_rev_col_${item.id}`}
                 className="clean-row-text-input"
                 aria-label={`Kolom sasaran revisi ${sectionCode}.${item.no}`}
                 value={revColumn}
@@ -1316,6 +1445,8 @@ function RowEvidenceAndNotesCell({
                 ))}
               </select>
               <textarea
+                name={`item_rev_text_${item.id}`}
+                aria-label={`Isi revisi ${sectionCode}.${item.no}`}
                 rows={2}
                 className="clean-row-textarea"
                 placeholder={`Tulis instruksi perbaikan untuk PIC ${formatPicDisplay(item.pics, item.picDisplay) || 'Unit'}...`}
@@ -1370,6 +1501,9 @@ function RowEvidenceAndNotesCell({
 function KPIEntryContent({
   onMetricsUpdate,
   readOnly = false,
+  spiSelfInputMode = false,
+  confirmedOnly = undefined,
+  unitEmailOverride = undefined,
   sectionsOverride = null,
   persist = true,
   unitForm = null,
@@ -1423,6 +1557,10 @@ function KPIEntryContent({
   const [rowScopeFilter, setRowScopeFilter] = useState(() => (isUnitMode || isAdminUnitReview ? 'MY_PIC' : 'ALL'));
   const [sectionRevComposer, setSectionRevComposer] = useState({ code: null, text: '', targetColumn: 'Semua Kolom Baris' });
   const [hasUnsavedUnitEdit, setHasUnsavedUnitEdit] = useState(false);
+  const [dirtyValueKeys, setDirtyValueKeys] = useState(() => new Set());
+  const [dirtyNoteIds, setDirtyNoteIds] = useState(() => new Set());
+  const [submitValidationError, setSubmitValidationError] = useState('');
+  const submitAlertRef = useRef(null);
   const isPreview = Boolean(sectionsOverride) && !isUnitMode && !activeForm && !isAdminUnitReview;
 
   const governedSections = useMemo(
@@ -1609,7 +1747,8 @@ function KPIEntryContent({
       return { ...emptyDefaults, ...submission.values };
     }
     if (!persist) return emptyDefaults;
-    if (isUnitMode && !unitDraft && !submission && activeForm?.resetAt) {
+    const hasBoardValues = Boolean(integratedBoard?.values && Object.keys(integratedBoard.values).length > 0);
+    if (activeForm?.resetAt && !unitDraft && !submission && !hasBoardValues) {
       try {
         localStorage.removeItem(valuesKey);
       } catch {
@@ -1623,7 +1762,7 @@ function KPIEntryContent({
     } catch {
       // Abaikan kegagalan baca penyimpanan lokal
     }
-    if (!isUnitMode && integratedBoard?.values && Object.keys(integratedBoard.values).length > 0) {
+    if (!isUnitMode && hasBoardValues) {
       return { ...emptyDefaults, ...integratedBoard.values };
     }
     return submission ? { ...emptyDefaults, ...submission.values } : emptyDefaults;
@@ -1642,7 +1781,8 @@ function KPIEntryContent({
       return { ...submission.notes };
     }
     if (!persist) return {};
-    if (isUnitMode && !unitDraft && !submission && activeForm?.resetAt) {
+    const hasBoardNotes = Boolean(integratedBoard?.notes && Object.keys(integratedBoard.notes).length > 0);
+    if (activeForm?.resetAt && !unitDraft && !submission && !hasBoardNotes) {
       try {
         localStorage.removeItem(notesKey);
       } catch {
@@ -1750,7 +1890,9 @@ function KPIEntryContent({
       if (integratedBoard?.values) {
         const merged = { ...emptyDefaults, ...integratedBoard.values };
         Object.entries(values).forEach(([k, v]) => {
-          if (String(v ?? '').trim() !== '') merged[k] = v;
+          if (dirtyValueKeys.has(k) || String(v ?? '').trim() !== '') {
+            merged[k] = v ?? '';
+          }
         });
         return merged;
       }
@@ -1763,7 +1905,9 @@ function KPIEntryContent({
         item.subrows.forEach((sub) => {
           if (editable) {
             const ownVal = values[sub.key];
-            if (String(ownVal ?? '').trim() !== '') {
+            if (dirtyValueKeys.has(sub.key)) {
+              merged[sub.key] = ownVal ?? '';
+            } else if (String(ownVal ?? '').trim() !== '') {
               merged[sub.key] = ownVal;
             } else if (integratedBoard?.contributorsByItem?.[item.id]?.isAdminOverride) {
               merged[sub.key] = integratedBoard?.values?.[sub.key] ?? '';
@@ -1779,31 +1923,69 @@ function KPIEntryContent({
       });
     });
     return merged;
-  }, [isAdminUnitReview, readOnly, valuesOverride, emptyDefaults, integratedBoard, isUnitMode, values, governedSections, editableItemIds, coPicItemIds]);
+  }, [isAdminUnitReview, readOnly, valuesOverride, emptyDefaults, integratedBoard, isUnitMode, values, dirtyValueKeys, governedSections, editableItemIds, coPicItemIds]);
+
+  const effectiveNotes = useMemo(() => {
+    if (notesOverride) return { ...(integratedBoard?.notes || {}), ...notesOverride };
+    if (isUnitMode || isAdminUnitReview) return notes;
+    const merged = { ...(integratedBoard?.notes || {}) };
+    Object.entries(notes || {}).forEach(([id, v]) => {
+      if (dirtyNoteIds.has(id) || String(v ?? '').trim() !== '') {
+        merged[id] = v ?? '';
+      }
+    });
+    return merged;
+  }, [notesOverride, isUnitMode, isAdminUnitReview, integratedBoard?.notes, notes, dirtyNoteIds]);
 
   const isSimulationFillRef = useRef(false);
 
   useEffect(() => {
     if (!persist || !isAdminPrp || isUnitMode || isAdminUnitReview || readOnly || !activeForm?.id) return undefined;
     if (isSimulationFillRef.current) return undefined;
-    const hasOverrideValues = Object.values(values || {}).some((v) => String(v ?? '').trim() !== '')
+    const hasAnyDirty = dirtyValueKeys.size > 0 || dirtyNoteIds.size > 0;
+    const hasOverrideValues = hasAnyDirty
+      || Object.values(values || {}).some((v) => String(v ?? '').trim() !== '')
       || Object.values(notes || {}).some((v) => String(v ?? '').trim() !== '');
     if (!hasOverrideValues) return undefined;
     const timer = setTimeout(() => {
       try {
-        saveAdminKpiOverride(activeForm.id, unitUser, { values, notes });
+        const valPatch = {};
+        Object.entries(values || {}).forEach(([k, v]) => {
+          if (dirtyValueKeys.has(k) || String(v ?? '').trim() !== '') {
+            valPatch[k] = v ?? '';
+          }
+        });
+        const notePatch = {};
+        Object.entries(notes || {}).forEach(([id, v]) => {
+          if (dirtyNoteIds.has(id) || String(v ?? '').trim() !== '') {
+            notePatch[id] = v ?? '';
+          }
+        });
+        saveAdminKpiOverride(activeForm.id, unitUser, { values: valPatch, notes: notePatch });
       } catch {
         // Abaikan jika gagal simpan otomatis override
       }
     }, 600);
     return () => clearTimeout(timer);
-  }, [values, notes, persist, isAdminPrp, isUnitMode, isAdminUnitReview, readOnly, activeForm?.id, unitUser]);
+  }, [values, notes, dirtyValueKeys, dirtyNoteIds, persist, isAdminPrp, isUnitMode, isAdminUnitReview, readOnly, activeForm?.id, unitUser]);
 
   const handleSaveAdminOverrideManual = () => {
     if (!isAdminPrp || !activeForm?.id) return;
     isSimulationFillRef.current = false;
     try {
-      saveAdminKpiOverride(activeForm.id, unitUser, { values, notes });
+      const valPatch = {};
+      Object.entries(values || {}).forEach(([k, v]) => {
+        if (dirtyValueKeys.has(k) || String(v ?? '').trim() !== '') {
+          valPatch[k] = v ?? '';
+        }
+      });
+      const notePatch = {};
+      Object.entries(notes || {}).forEach(([id, v]) => {
+        if (dirtyNoteIds.has(id) || String(v ?? '').trim() !== '') {
+          notePatch[id] = v ?? '';
+        }
+      });
+      saveAdminKpiOverride(activeForm.id, unitUser, { values: valPatch, notes: notePatch });
       showToast(`Override nilai & keterangan Admin PRP berhasil disimpan pada periode ${activeForm.period || 'aktif'}.`);
     } catch (err) {
       showToast(err.message || 'Gagal menyimpan override Admin PRP.');
@@ -1892,12 +2074,17 @@ function KPIEntryContent({
         : `[data-kpi-section-code="${escapeAttr(focusSection)}"]`;
       const targetEl = containerRef.current?.querySelector(selector);
       if (targetEl) {
-        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        const inDialog = Boolean(containerRef.current?.closest('[role="dialog"], [aria-modal="true"]'));
+        if (inDialog) {
+          targetEl.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
+        } else {
+          smoothScrollTo(targetEl, { offset: -115, duration: 0.75, block: 'center' });
+        }
+        if (!prefersReducedMotion()) {
           gsap.fromTo(
             targetEl,
-            { backgroundColor: '#FEF3C7' },
-            { backgroundColor: '#FFFFFF', duration: 1.8, ease: 'power2.out', clearProps: 'backgroundColor' },
+            { x: -6 },
+            { x: 0, duration: 0.44, ease: 'expo.out', clearProps: 'transform' },
           );
         }
       }
@@ -1922,9 +2109,20 @@ function KPIEntryContent({
     let picScoreTotal = 0;
     const missingEvidenceIndicators = [];
     const incompleteFormulaIndicators = [];
+    const missingInputDetails = [];
+    const invalidInputDetails = [];
+    let firstProblemItemId = null;
 
     const valRules = readKpiValidationRules();
-    const requireEvidence = valRules.requireEvidenceOnSubmit !== false;
+    let sysEvidenceRequired;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        sysEvidenceRequired = JSON.parse(localStorage.getItem('prp_system_config') || 'null')?.evidenceRequired;
+      }
+    } catch {
+      sysEvidenceRequired = undefined;
+    }
+    const requireEvidence = valRules.requireEvidenceOnSubmit !== false && sysEvidenceRequired !== false;
 
     const formulaContextValues = {
       ...emptyDefaults,
@@ -1944,13 +2142,26 @@ function KPIEntryContent({
         if (isCoPicRow) coPicTotalIndicators += 1;
         const rowValues = isUnitMode && !canEditRow && !isCoPicRow ? effectiveValues : formulaContextValues;
         const result = computeKpiItem(item, rowValues, sec.isPenaltySection, governedSections);
-        result.parsedSubs.forEach((sub) => {
+        const itemExcelMeta = excelRowMap.itemRowInfo.get(item.id);
+        const itemMissingCoords = [];
+        const itemInvalidCoords = [];
+
+        result.parsedSubs.forEach((sub, sIdx) => {
+          const subRow = itemExcelMeta?.subRows?.[sIdx] ?? (itemExcelMeta?.startRow ? itemExcelMeta.startRow + sIdx : null);
+          const coordLabel = subRow ? `E${subRow}` : `Isian ${sIdx + 1}`;
           if (sub.isFilled) totalFilledInputs += 1;
           if (sub.isInvalid) totalInvalidInputs += 1;
           if (canEditRow) {
             picTotalInputs += 1;
             if (sub.isFilled) picFilledInputs += 1;
-            if (sub.isInvalid) picInvalidInputs += 1;
+            else itemMissingCoords.push(coordLabel);
+            if (sub.isInvalid) {
+              picInvalidInputs += 1;
+              itemInvalidCoords.push(coordLabel);
+            }
+          } else if (!isUnitMode) {
+            if (!sub.isFilled) itemMissingCoords.push(coordLabel);
+            if (sub.isInvalid) itemInvalidCoords.push(coordLabel);
           }
         });
         if (result.ratioPercent !== null && result.weightedScore !== null) {
@@ -1960,15 +2171,34 @@ function KPIEntryContent({
         }
         if (canEditRow) {
           picTotalIndicators += 1;
+          if (itemMissingCoords.length > 0) {
+            missingInputDetails.push(`${sec.code}.${item.no} (${itemMissingCoords.join(', ')})`);
+            if (!firstProblemItemId) firstProblemItemId = item.id;
+          }
+          if (itemInvalidCoords.length > 0) {
+            invalidInputDetails.push(`${sec.code}.${item.no} (${itemInvalidCoords.join(', ')})`);
+            if (!firstProblemItemId) firstProblemItemId = item.id;
+          }
           if (result.ratioPercent !== null && result.weightedScore !== null) {
             picCompletedIndicators += 1;
             picScoreTotal += result.weightedScore;
           } else if (result.parsedSubs.every((s) => s.isFilled && !s.isInvalid)) {
             incompleteFormulaIndicators.push(`${sec.code}.${item.no}`);
+            if (!firstProblemItemId) firstProblemItemId = item.id;
           }
           const hasRowEvidence = (ownEvidenceByItem[item.id] || []).length > 0;
-          if (requireEvidence && normalizePicCodes(item.pics).length > 0 && !hasRowEvidence) {
+          if (requireEvidence && (normalizePicCodes(item.pics).length > 0 || sysEvidenceRequired === true) && !hasRowEvidence) {
             missingEvidenceIndicators.push(`${sec.code}.${item.no}`);
+            if (!firstProblemItemId) firstProblemItemId = item.id;
+          }
+        } else if (!isUnitMode) {
+          if (itemMissingCoords.length > 0) {
+            missingInputDetails.push(`${sec.code}.${item.no} (${itemMissingCoords.join(', ')})`);
+            if (!firstProblemItemId) firstProblemItemId = item.id;
+          }
+          if (itemInvalidCoords.length > 0) {
+            invalidInputDetails.push(`${sec.code}.${item.no} (${itemInvalidCoords.join(', ')})`);
+            if (!firstProblemItemId) firstProblemItemId = item.id;
           }
         }
         return { ...item, ...result, canEditRow, isCoPicRow };
@@ -2014,8 +2244,11 @@ function KPIEntryContent({
       picNetScore: Math.min(100, Math.max(-25, picScoreTotal)),
       missingEvidenceIndicators,
       incompleteFormulaIndicators,
+      missingInputDetails,
+      invalidInputDetails,
+      firstProblemItemId,
     };
-  }, [effectiveValues, emptyDefaults, activeForm?.sharedValues, integratedBoard?.values, governedSections, orderedKeys, editableItemIds, coPicItemIds, ownEvidenceByItem, isUnitMode]);
+  }, [effectiveValues, emptyDefaults, activeForm?.sharedValues, integratedBoard?.values, governedSections, orderedKeys, editableItemIds, coPicItemIds, ownEvidenceByItem, isUnitMode, excelRowMap]);
 
   const lastMetricsJsonRef = useRef('');
   useEffect(() => {
@@ -2084,6 +2317,20 @@ function KPIEntryContent({
   );
 
   const availableSectionsForTabs = useMemo(() => {
+    if (isUnitMode && rowScopeFilter === 'CO_PIC') {
+      return governedSections
+        .map((sec) => {
+          const coItems = sec.items.filter((item) => coPicItemIds.has(item.id));
+          const coWeight = coItems.reduce((sum, it) => sum + (Number(it.bobot) || 0), 0);
+          return {
+            ...sec,
+            items: coItems,
+            totalWeight: coWeight,
+            weightDisplay: formatIndonesianNumber(coWeight, 2),
+          };
+        })
+        .filter((sec) => sec.items.length > 0);
+    }
     if (!isUnitMode && !(isAdminUnitReview && rowScopeFilter === 'MY_PIC')) return governedSections;
     return governedSections
       .map((sec) => {
@@ -2097,11 +2344,48 @@ function KPIEntryContent({
         };
       })
       .filter((sec) => sec.items.length > 0);
-  }, [governedSections, isUnitMode, isAdminUnitReview, rowScopeFilter, editableItemIds]);
+  }, [governedSections, isUnitMode, isAdminUnitReview, rowScopeFilter, editableItemIds, coPicItemIds]);
+
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return undefined;
+    const inDialog = Boolean(root.closest('[role="dialog"], [aria-modal="true"]'));
+    if (inDialog) {
+      const modalTargets = gsap.utils.toArray('.kpi-sheet-hero, .kpi-sheet-summary-card', root);
+      if (!modalTargets.length) return undefined;
+      if (prefersReducedMotion()) {
+        gsap.set(modalTargets, { opacity: 1, clearProps: 'transform' });
+        return undefined;
+      }
+      const tween = gsap.fromTo(
+        modalTargets,
+        { opacity: 0, y: 10 },
+        {
+          opacity: 1,
+          y: 0,
+          duration: 0.34,
+          stagger: 0.04,
+          ease: 'expo.out',
+          clearProps: 'transform',
+          overwrite: 'auto',
+        },
+      );
+      return () => {
+        tween.kill();
+      };
+    }
+    return runArchitecturalMotion(root, {
+      heroSelector: '.kpi-sheet-hero',
+      revealGroups: [{ selector: '.kpi-sheet-summary-card', stagger: 0.05 }],
+    });
+  }, []);
 
   useGSAP(() => {
-    const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const scrollerEl = document.querySelector('.internal-main-scroll');
+    const root = containerRef.current;
+    if (!root) return;
+    const prefersReduced = prefersReducedMotion();
+    const inDialog = Boolean(root.closest('[role="dialog"], [aria-modal="true"]'));
+    const scrollerEl = !inDialog ? resolveScrollContainer(root) : null;
 
     const foundTabIdx = availableSectionsForTabs.findIndex((sec) => sec.code === activeSectionTab);
     const tabIdx = activeSectionTab === 'ALL' || foundTabIdx < 0 ? 0 : foundTabIdx + 1;
@@ -2111,28 +2395,38 @@ function KPIEntryContent({
       } else {
         gsap.to(tabPillRef.current, {
           xPercent: tabIdx * 100,
-          duration: 0.55,
+          duration: 0.45,
           ease: 'expo.out',
+          overwrite: 'auto',
         });
       }
     }
 
-    if (prefersReduced) return;
-
-    gsap.fromTo(
-      '.ledger-section-card',
-      { y: 24, opacity: 0 },
-      {
-        y: 0,
-        opacity: 1,
-        duration: 0.7,
-        stagger: 0.08,
-        ease: 'expo.out',
-        overwrite: 'auto',
+    const sectionCards = gsap.utils.toArray('.ledger-section-card', root);
+    if (prefersReduced) {
+      if (sectionCards.length) {
+        gsap.set(sectionCards, { opacity: 1, clearProps: 'transform' });
       }
-    );
+      return;
+    }
 
-    if (scrollerEl && scrollReadBarRef.current) {
+    if (sectionCards.length) {
+      gsap.fromTo(
+        sectionCards,
+        { y: 12, opacity: 0.9 },
+        {
+          y: 0,
+          opacity: 1,
+          duration: 0.38,
+          stagger: 0.05,
+          ease: 'expo.out',
+          clearProps: 'transform',
+          overwrite: 'auto',
+        },
+      );
+    }
+
+    if (scrollerEl && scrollerEl !== window && scrollReadBarRef.current) {
       gsap.fromTo(
         scrollReadBarRef.current,
         { scaleX: 0 },
@@ -2141,13 +2435,13 @@ function KPIEntryContent({
           ease: 'none',
           transformOrigin: 'left center',
           scrollTrigger: {
-            trigger: containerRef.current,
+            trigger: root,
             scroller: scrollerEl,
             start: 'top top',
             end: 'bottom bottom',
             scrub: 0.4,
           },
-        }
+        },
       );
     }
 
@@ -2179,6 +2473,13 @@ function KPIEntryContent({
     if (!isAdminUnitReview && (workflow.status === WORKFLOW_STATUS.SUBMITTED || workflow.status === WORKFLOW_STATUS.APPROVED)) return;
 
     isSimulationFillRef.current = false;
+    setSubmitValidationError('');
+    setDirtyValueKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
     const nextValues = { ...values, [key]: val };
     setValues(nextValues);
     if (isAdminUnitReview) {
@@ -2196,6 +2497,12 @@ function KPIEntryContent({
     if ((isUnitMode || isAdminUnitReview) && !editableItemIds.has(itemId)) return;
     if (!isAdminUnitReview && (workflow.status === WORKFLOW_STATUS.SUBMITTED || workflow.status === WORKFLOW_STATUS.APPROVED)) return;
     isSimulationFillRef.current = false;
+    setDirtyNoteIds((prev) => {
+      if (prev.has(itemId)) return prev;
+      const next = new Set(prev);
+      next.add(itemId);
+      return next;
+    });
     const nextNotes = { ...notes, [itemId]: text };
     setNotes(nextNotes);
     if (isAdminUnitReview) {
@@ -2209,6 +2516,7 @@ function KPIEntryContent({
   };
 
   const handleAddRowEvidence = (payload) => {
+    setSubmitValidationError('');
     if (isAdminUnitReview && adminUnitContext?.formId && adminUnitContext?.email) {
       addUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, payload);
       return;
@@ -2255,13 +2563,15 @@ function KPIEntryContent({
   useEffect(() => {
     if (!actionConfirmDialog) return undefined;
     const onKey = (event) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' || event.keyCode === 27) {
+        event.preventDefault();
         event.stopPropagation();
+        event.stopImmediatePropagation?.();
         setActionConfirmDialog(null);
       }
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [actionConfirmDialog]);
 
   useEffect(() => {
@@ -2350,29 +2660,35 @@ function KPIEntryContent({
 
   const handleJumpToNextEmptyInput = () => {
     if (readOnly || isLocked) return;
-    const emptyKey = navigableKeys.find((k) => String(values[k] ?? '').trim() === '');
+    const emptyKey = navigableKeys.find((k) => String(effectiveValues[k] ?? '').trim() === '');
     const targetKey = emptyKey || navigableKeys[0];
     if (!targetKey) {
       showToast('Tidak ada kolom input aktif untuk akun ini.');
       return;
     }
-    if (activeSectionTab !== 'ALL') {
-      setActiveSectionTab('ALL');
-    }
-    requestAnimationFrame(() => {
+    const needsScopeSwitch = isUnitMode && rowScopeFilter === 'CO_PIC';
+    const needsTabSwitch = activeSectionTab !== 'ALL';
+    if (needsScopeSwitch) setRowScopeFilter('MY_PIC');
+    if (needsTabSwitch) setActiveSectionTab('ALL');
+    window.setTimeout(() => {
       const inputEl = inputRefs.current[targetKey];
       if (!inputEl) return;
-      inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const rowTarget = inputEl.closest('tr') || inputEl.closest('.kpi-indicator-tbody') || inputEl;
+      const inDialog = Boolean(containerRef.current?.closest('[role="dialog"], [aria-modal="true"]'));
+      if (inDialog) {
+        rowTarget.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
+      } else {
+        smoothScrollTo(rowTarget, { offset: -120, duration: 0.75, block: 'center' });
+      }
       inputEl.focus({ preventScroll: true });
-      const rowTbody = inputEl.closest('.kpi-indicator-tbody');
-      if (rowTbody && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      if (rowTarget && !prefersReducedMotion()) {
         gsap.fromTo(
-          rowTbody,
-          { backgroundColor: '#EDF3F6' },
-          { backgroundColor: '#FFFFFF', duration: 0.9, ease: 'power2.out', clearProps: 'backgroundColor' },
+          rowTarget,
+          { x: -6 },
+          { x: 0, duration: 0.42, ease: 'expo.out', clearProps: 'transform' },
         );
       }
-    });
+    }, needsScopeSwitch || needsTabSwitch ? 45 : 0);
   };
 
   const handleFillSample = () => {
@@ -2458,11 +2774,19 @@ function KPIEntryContent({
     if (isUnitMode && unitForm && unitUser && simulatedEvidenceItems.length > 0) {
       simulatedEvidenceItems.forEach(({ secCode, item }) => {
         try {
+          const fileSlug = `${secCode.toLowerCase()}-${String(item.no).toLowerCase()}`;
+          const pdfDataUrl = buildValidKpiPdfDataUrl(
+            'DOKUMEN BUKTI EVIDEN KPI - PERFORMA ITPLN',
+            `Indikator ${secCode}.${item.no} (${formatPicDisplay(item.pics, item.picDisplay) || 'PIC'})`,
+          );
           addUnitEvidence(unitForm.id, unitUser, {
             indicatorId: item.id,
-            kind: 'link',
+            kind: 'file',
             label: `Bukti Capaian ${secCode}.${item.no} (${formatPicDisplay(item.pics, item.picDisplay) || 'PIC'})`,
-            url: `https://drive.itpln.ac.id/bukti-kpi/${secCode.toLowerCase()}-${String(item.no).toLowerCase()}`,
+            fileName: `bukti-kpi-${fileSlug}.pdf`,
+            mimeType: 'application/pdf',
+            fileSize: Math.floor(((pdfDataUrl.split(',')[1] || '').length * 3) / 4),
+            dataUrl: pdfDataUrl,
           });
         } catch {
           // Abaikan bila lampiran simulasi ditolak karena pembatasan periode
@@ -2473,12 +2797,20 @@ function KPIEntryContent({
         const nextList = [...prev];
         simulatedEvidenceItems.forEach(({ secCode, item }) => {
           if (!nextList.some((ev) => ev.indicatorId === item.id)) {
+            const fileSlug = `${secCode.toLowerCase()}-${String(item.no).toLowerCase()}`;
+            const pdfDataUrl = buildValidKpiPdfDataUrl(
+              'DOKUMEN BUKTI EVIDEN KPI - PERFORMA ITPLN',
+              `Indikator ${secCode}.${item.no} (${formatPicDisplay(item.pics, item.picDisplay) || 'PIC'})`,
+            );
             nextList.push({
               id: createId('ev-local'),
               indicatorId: item.id,
-              kind: 'link',
+              kind: 'file',
               label: `Bukti Capaian ${secCode}.${item.no} (${formatPicDisplay(item.pics, item.picDisplay) || 'PIC'})`,
-              url: `https://drive.itpln.ac.id/bukti-kpi/${secCode.toLowerCase()}-${String(item.no).toLowerCase()}`,
+              fileName: `bukti-kpi-${fileSlug}.pdf`,
+              mimeType: 'application/pdf',
+              fileSize: Math.floor(((pdfDataUrl.split(',')[1] || '').length * 3) / 4),
+              dataUrl: pdfDataUrl,
               status: 'PENDING',
               uploadedAt: new Date().toISOString(),
             });
@@ -2498,6 +2830,9 @@ function KPIEntryContent({
   const executeReset = () => {
     setValues(emptyDefaults);
     setNotes({});
+    setDirtyValueKeys(new Set());
+    setDirtyNoteIds(new Set());
+    setSubmitValidationError('');
     setLocalEvidenceList([]);
     try {
       localStorage.removeItem(valuesKey);
@@ -2564,25 +2899,43 @@ function KPIEntryContent({
     executeReset();
   };
 
+  const revealSubmitValidationError = (msg) => {
+    setSubmitValidationError(msg);
+    showToast(msg);
+    window.setTimeout(() => {
+      const alertEl = submitAlertRef.current;
+      if (!alertEl) return;
+      const inDialog = Boolean(containerRef.current?.closest('[role="dialog"], [aria-modal="true"]'));
+      if (inDialog) {
+        alertEl.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
+      } else {
+        smoothScrollTo(alertEl, { offset: -96, duration: 0.65, block: 'center' });
+      }
+      alertEl.focus?.({ preventScroll: true });
+    }, 25);
+  };
+
   const executeSubmitNow = () => {
     if (unitForm && isUnitMode) {
       try {
         const sanitized = {};
-        editableSubKeys.forEach((k) => { sanitized[k] = values[k] ?? ''; });
+        editableSubKeys.forEach((k) => { sanitized[k] = effectiveValues[k] ?? ''; });
         const sanitizedNotes = {};
         editableItemIds.forEach((id) => {
           if (String(notes[id] ?? '').trim() !== '') sanitizedNotes[id] = notes[id];
         });
         const submittedRecord = submitUnitKpi(unitForm.id, unitUser, sanitized, { notes: sanitizedNotes });
+        setSubmitValidationError('');
         setWorkflow({ ...submittedRecord, history: submittedRecord.history || [] });
         showToast('Capaian, bukti dukung, dan keterangan berhasil terintegrasi ke sistem pusat PRP.');
       } catch (error) {
-        showToast(error.message);
+        revealSubmitValidationError(error.message || 'Gagal mengirim pengajuan KPI ke sistem pusat.');
       }
       return;
     }
 
     const submittedAt = new Date().toISOString();
+    setSubmitValidationError('');
     setWorkflow((prev) => ({
       ...prev,
       status: WORKFLOW_STATUS.SUBMITTED,
@@ -2596,33 +2949,43 @@ function KPIEntryContent({
   };
 
   const handleSubmit = () => {
-    if (readOnly || ['SUBMITTED', 'APPROVED', 'REJECTED', 'LOCKED'].includes(workflow.status)) return;
+    if (readOnly || ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(workflow.status)) return;
 
     const invalidCount = isUnitMode ? calculated.picInvalidInputs : calculated.totalInvalidInputs;
     const filledCount = isUnitMode ? calculated.picFilledInputs : calculated.totalFilledInputs;
     const requiredCount = isUnitMode ? calculated.picTotalInputs : calculated.totalInputsCount;
 
     if (isUnitMode && calculated.picTotalIndicators === 0) {
-      showToast('Akun ini tidak memiliki penugasan baris indikator PIC untuk disubmit.');
+      revealSubmitValidationError('Pengajuan belum dapat dikirim: Akun ini belum memiliki penugasan baris indikator PIC Utama.');
       return;
     }
 
+    const problems = [];
     if (invalidCount > 0) {
-      showToast(`Masih ada ${invalidCount} isian pada indikator Anda dengan format tidak valid.`);
-      return;
+      const detail = calculated.invalidInputDetails.slice(0, 6).join(', ');
+      problems.push(`Format isian tidak valid pada ${invalidCount} sel${detail ? `: ${detail}` : ''}.`);
     }
-
     if (filledCount < requiredCount) {
       const missingCount = requiredCount - filledCount;
-      showToast(`Lembar kerja belum lengkap. Masih ada ${missingCount} isian wajib pada indikator PIC Anda yang kosong.`);
-      return;
+      const detail = calculated.missingInputDetails.slice(0, 6).join(', ');
+      const more = calculated.missingInputDetails.length > 6 ? ` (+${calculated.missingInputDetails.length - 6} indikator lainnya)` : '';
+      problems.push(`Masih ada ${missingCount} sel isian wajib [E] yang kosong${detail ? ` pada indikator: ${detail}${more}` : ''}.`);
     }
-
+    if (isUnitMode && calculated.incompleteFormulaIndicators.length > 0) {
+      problems.push(`Perhitungan rumus belum terdefinisi (pastikan pembagi tidak nol) pada indikator: ${calculated.incompleteFormulaIndicators.join(', ')}.`);
+    }
     if (isUnitMode && calculated.missingEvidenceIndicators.length > 0) {
-      showToast(`Lampirkan bukti capaian terlebih dahulu pada indikator: ${calculated.missingEvidenceIndicators.join(', ')}.`);
+      const evDetail = calculated.missingEvidenceIndicators.slice(0, 8).join(', ');
+      const evMore = calculated.missingEvidenceIndicators.length > 8 ? ` (+${calculated.missingEvidenceIndicators.length - 8} lainnya)` : '';
+      problems.push(`Bukti capaian wajib [L] belum dilampirkan pada indikator: ${evDetail}${evMore}.`);
+    }
+
+    if (problems.length > 0) {
+      revealSubmitValidationError(`Pengajuan belum dapat dikirim ke Sistem Pusat. ${problems.join(' ')}`);
       return;
     }
 
+    setSubmitValidationError('');
     setActionConfirmDialog({
       title: 'Kirim Pengajuan KPI ke Sistem Pusat',
       message: 'Kirim seluruh capaian dan bukti dukung unit Anda untuk ditinjau serta disahkan oleh Admin? Selama proses review, isian baris akan dikunci sementara.',
@@ -2651,6 +3014,7 @@ function KPIEntryContent({
     [WORKFLOW_STATUS.SUBMITTED]: { color: '#14532D', background: '#F0FDF4', border: '#86EFAC', icon: CheckCircle2 },
     [WORKFLOW_STATUS.NEEDS_REVISION]: { color: '#78350F', background: '#FFFBEB', border: '#FCD34D', icon: AlertTriangle },
     [WORKFLOW_STATUS.APPROVED]: { color: '#094E68', background: '#EDF3F6', border: '#94B8C7', icon: ShieldCheck },
+    REJECTED: { color: '#991B1B', background: '#FEF2F2', border: '#FCA5A5', icon: XCircle },
   }[workflow.status] || { color: '#094E68', background: '#F7FAFB', border: '#D8E4EA', icon: History };
   const WorkflowIcon = workflowStatusTone.icon;
 
@@ -2916,301 +3280,308 @@ function KPIEntryContent({
     return html;
   };
 
+  const resolveExportPayload = (periodTag, titleText) => {
+    const resolvedUnitEmail = isAdminUnitReview ? (adminUnitContext?.email || unitEmailOverride) : undefined;
+    const effectiveConfirmedOnly = confirmedOnly !== undefined ? Boolean(confirmedOnly) : isSpiMode;
+    const scopeLabel = isAdminUnitReview
+      ? (adminUnitContext?.unitName || adminUnitPics.join('-') || resolvedUnitEmail || 'Unit-Kerja')
+      : spiSelfInputMode
+        ? 'Unit-SPI'
+        : isUnitMode
+          ? (unitUser?.unit || userPicCodes.join('-') || 'Unit-Kerja')
+          : isSpiMode
+            ? 'Rekapitulasi-Tervalidasi-SPI'
+            : 'Rekapitulasi-Konsolidasi-Admin';
+    const exportEv = Object.values(ownEvidenceByItem || {}).flat().concat(
+      !isUnitMode ? Object.values(integratedBoard?.evidenceByItem || {}).flat() : [],
+    );
+    return {
+      period: periodTag,
+      scopeLabel,
+      unitLabel: scopeLabel,
+      unitEmail: resolvedUnitEmail,
+      scope: spiSelfInputMode ? 'own' : undefined,
+      confirmedOnly: effectiveConfirmedOnly,
+      title: titleText,
+      sections: exportableSections,
+      values: effectiveValues,
+      notes: effectiveNotes,
+      evidence: exportEv,
+    };
+  };
+
   const handleExportExcel = async () => {
     const periodTag = periodStatusMeta?.year || activeForm?.period || '2026';
-    try {
-      const exportEv = Object.values(ownEvidenceByItem || {}).flat().concat(
-        !isUnitMode ? Object.values(integratedBoard?.evidenceByItem || {}).flat() : [],
-      );
-      await downloadKpiExcelViaBackend({
-        period: periodTag,
-        confirmedOnly: isSpiMode,
-        title: `Laporan Evaluasi KPI ITPLN Periode ${periodTag}`,
-        unitLabel: isUnitMode
-          ? (unitUser?.unit || userPicCodes.join(', ') || 'Unit Kerja')
-          : isSpiMode
-            ? 'Rekapitulasi Tervalidasi SPI'
-            : 'Rekapitulasi Konsolidasi Admin',
-        sections: exportableSections,
-        values,
-        notes,
-        evidence: exportEv,
+    const clientExcelFallback = () => {
+      const tableRowsHtml = buildDocumentRowsHtml(true);
+
+      const excelTemplate = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+          <meta charset="UTF-8" />
+          <!--[if gte mso 9]>
+          <xml>
+            <x:ExcelWorkbook>
+              <x:ExcelWorksheets>
+                <x:ExcelWorksheet>
+                  <x:Name>KPI ITPLN ${periodTag}</x:Name>
+                  <x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
+                </x:ExcelWorksheet>
+              </x:ExcelWorksheets>
+            </x:ExcelWorkbook>
+          </xml>
+          <![endif]-->
+        </head>
+        <body style="font-family: Inter, Calibri, Arial, sans-serif; font-size: 10.5pt; color: #0F172A;">
+          <table style="border-collapse: collapse; width: 100%;">
+            <thead>
+              <tr style="background-color: #F8FAFC; font-weight: bold; text-align: center; color: #0F172A;">
+                <th style="border:1px solid #CBD5E1; padding:10px; width:45px;">NO</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:200px;">INDIKATOR KINERJA</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:240px;">FORMULA</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:240px;">Rumusan Mencapai Capaian</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:125px;">ISIAN</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:70px;">BOBOT</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:110px;">NILAI 100% (TARGET)</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:95px;">SATUAN</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:130px;">PENANGGUNG JAWAB (PIC)</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:105px;">CAPAIAN (%)</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:95px;">SKOR</th>
+                <th style="border:1px solid #CBD5E1; padding:10px; width:280px;">BUKTI CAPAIAN (TAUTAN AKTIF) &amp; KETERANGAN</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tableRowsHtml}
+            </tbody>
+          </table>
+        </body>
+        </html>
+      `;
+
+      const blob = new Blob(['\ufeff', excelTemplate], {
+        type: 'application/vnd.ms-excel;charset=utf-8;',
       });
-      showToast('Berkas Excel KPI berhasil diunduh.');
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = isUnitMode
+        ? `Laporan_KPI_Unit_${(userPicCodes.join('_') || 'PIC')}_ITPLN_${periodTag}.xls`
+        : isSpiMode
+          ? `Laporan_Audit_SPI_KPI_ITPLN_${periodTag}.xls`
+          : `Laporan_KPI_Lengkap_A_B_C_D_ITPLN_${periodTag}.xls`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    };
+
+    const payload = resolveExportPayload(periodTag, `Laporan Evaluasi KPI ITPLN Periode ${periodTag}`);
+    const res = await downloadKpiExcelViaBackend(payload, clientExcelFallback);
+    if (!res?.ok) {
+      showToast(res?.error || 'Gagal mengunduh berkas Excel KPI.');
       return;
-    } catch {
-      // Fallback ke template Excel browser bila offline
     }
-    const tableRowsHtml = buildDocumentRowsHtml(true);
-
-    const excelTemplate = `
-      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-      <head>
-        <meta charset="UTF-8" />
-        <!--[if gte mso 9]>
-        <xml>
-          <x:ExcelWorkbook>
-            <x:ExcelWorksheets>
-              <x:ExcelWorksheet>
-                <x:Name>KPI ITPLN ${periodTag}</x:Name>
-                <x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
-              </x:ExcelWorksheet>
-            </x:ExcelWorksheets>
-          </x:ExcelWorkbook>
-        </xml>
-        <![endif]-->
-      </head>
-      <body style="font-family: Inter, Calibri, Arial, sans-serif; font-size: 10.5pt; color: #0F172A;">
-        <table style="border-collapse: collapse; width: 100%;">
-          <thead>
-            <tr style="background-color: #F8FAFC; font-weight: bold; text-align: center; color: #0F172A;">
-              <th style="border:1px solid #CBD5E1; padding:10px; width:45px;">NO</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:200px;">INDIKATOR KINERJA</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:240px;">FORMULA</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:240px;">Rumusan Mencapai Capaian</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:125px;">ISIAN</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:70px;">BOBOT</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:110px;">NILAI 100% (TARGET)</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:95px;">SATUAN</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:130px;">PENANGGUNG JAWAB (PIC)</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:105px;">CAPAIAN (%)</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:95px;">SKOR</th>
-              <th style="border:1px solid #CBD5E1; padding:10px; width:280px;">BUKTI CAPAIAN (TAUTAN AKTIF) &amp; KETERANGAN</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${tableRowsHtml}
-          </tbody>
-        </table>
-      </body>
-      </html>
-    `;
-
-    const blob = new Blob(['\ufeff', excelTemplate], {
-      type: 'application/vnd.ms-excel;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = isUnitMode
-      ? `Laporan_KPI_Unit_${(userPicCodes.join('_') || 'PIC')}_ITPLN_${periodTag}.xls`
-      : isSpiMode
-        ? `Laporan_Audit_SPI_KPI_ITPLN_${periodTag}.xls`
-        : `Laporan_KPI_Lengkap_A_B_C_D_ITPLN_${periodTag}.xls`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    showToast('Berkas Excel KPI (.xls) berhasil diunduh.');
   };
 
   const handleExportPDF = async () => {
     const periodTag = periodStatusMeta?.year || activeForm?.period || '2026';
-    try {
-      const exportEv = Object.values(ownEvidenceByItem || {}).flat().concat(
-        !isUnitMode ? Object.values(integratedBoard?.evidenceByItem || {}).flat() : [],
-      );
-      await downloadKpiPdfViaBackend({
-        period: periodTag,
-        confirmedOnly: isSpiMode,
-        title: `Laporan Evaluasi Capaian KPI ITPLN - Periode ${periodTag}`,
-        unitLabel: isUnitMode
-          ? (unitUser?.unit || userPicCodes.join(', ') || 'Unit Kerja')
-          : isSpiMode
-            ? 'Rekapitulasi Tervalidasi SPI'
-            : 'Rekapitulasi Konsolidasi Admin',
-        sections: exportableSections,
-        values,
-        notes,
-        evidence: exportEv,
+    let popupBlocked = false;
+    const clientPrintFallback = () => {
+      const printWin = window.open('', '_blank', 'width=1240,height=880');
+      if (!printWin) {
+        popupBlocked = true;
+        showToast('Pop-up diblokir browser. Izinkan pop-up pada bilah alamat untuk mencetak dokumen PDF.');
+        return;
+      }
+
+      const dateStr = new Date().toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
       });
-      showToast('Dokumen PDF Laporan KPI berhasil diunduh dari backend.');
-      return;
-    } catch {
-      // Fallback cetak lokal bila server tidak aktif
-    }
-    const printWin = window.open('', '_blank', 'width=1240,height=880');
-    if (!printWin) {
-      showToast('Pop-up diblokir browser. Izinkan pop-up pada bilah alamat untuk mengunduh dokumen PDF.');
-      return;
-    }
 
-    const dateStr = new Date().toLocaleDateString('id-ID', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    });
+      const rowsHtml = buildDocumentRowsHtml(false);
+      const escapeHtml = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+      const sectionSummaryHtml = exportableSections.map((sec) => `
+            <div class="summary-box">
+              <div class="summary-label">Bagian ${escapeHtml(sec.code)} • ${escapeHtml(sec.title)} (${escapeHtml(sec.weightDisplay ?? sec.totalWeight)})</div>
+              <div class="summary-val">${formatIndonesianNumber(sec.secScore, 2)} Poin</div>
+            </div>`).join('');
+      const sectionSubtitle = exportableSections.map((sec) => `${escapeHtml(sec.title)} (${escapeHtml(sec.weightDisplay ?? sec.totalWeight)})`).join(' • ');
 
-    const rowsHtml = buildDocumentRowsHtml(false);
-    const escapeHtml = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
-    const sectionSummaryHtml = exportableSections.map((sec) => `
-          <div class="summary-box">
-            <div class="summary-label">Bagian ${escapeHtml(sec.code)} • ${escapeHtml(sec.title)} (${escapeHtml(sec.weightDisplay ?? sec.totalWeight)})</div>
-            <div class="summary-val">${formatIndonesianNumber(sec.secScore, 2)} Poin</div>
-          </div>`).join('');
-    const sectionSubtitle = exportableSections.map((sec) => `${escapeHtml(sec.title)} (${escapeHtml(sec.weightDisplay ?? sec.totalWeight)})`).join(' • ');
-
-    printWin.document.write(`
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>Dokumen_Evaluasi_KPI_${isUnitMode ? `Unit_${userPicCodes.join('_')}` : 'Lengkap'}_ITPLN_${periodTag}</title>
-        <style>
-          @page { size: A4 landscape; margin: 8mm; }
-          body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
-            color: #0f172a;
-            margin: 0;
-            padding: 0;
-            font-size: 7.8pt;
-          }
-          .doc-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-end;
-            border-bottom: 1.5px solid #cbd5e1;
-            padding-bottom: 8px;
-            margin-bottom: 10px;
-          }
-          .doc-title {
-            font-size: 12.5pt;
-            font-weight: 800;
-            margin: 0 0 2px 0;
-            letter-spacing: -0.4px;
-            color: #0f172a;
-          }
-          .doc-sub {
-            font-size: 7.8pt;
-            color: #475569;
-            margin: 0;
-          }
-          .summary-strip {
-            display: flex;
-            gap: 10px;
-            margin-bottom: 10px;
-          }
-          .summary-box {
-            border: 1px solid #e2e8f0;
-            background: #f8fafc;
-            padding: 6px 10px;
-            border-radius: 6px;
-            flex: 1;
-          }
-          .summary-label {
-            font-size: 6.5pt;
-            text-transform: uppercase;
-            color: #475569;
-            font-weight: 700;
-            letter-spacing: 0.04em;
-          }
-          .summary-val {
-            font-size: 10.5pt;
-            font-weight: 800;
-            margin-top: 2px;
-            color: #0f172a;
-          }
-          table {
-            width: 100%;
-            border-collapse: collapse;
-          }
-          th, td {
-            border: 1px solid #cbd5e1;
-            padding: 4px 5px;
-            vertical-align: middle;
-            line-height: 1.25;
-          }
-          th {
-            background-color: #f8fafc !important;
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-            font-size: 6.4pt;
-            font-weight: 800;
-            text-transform: uppercase;
-            text-align: center;
-            color: #334155;
-          }
-          .cat-row td {
-            background-color: #f1f5f9 !important;
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-            font-weight: 800;
-            color: #0f172a;
-          }
-          .center { text-align: center; }
-          .right { text-align: right; }
-          .bold { font-weight: 700; }
-          .doc-footer {
-            margin-top: 14px;
-            display: flex;
-            justify-content: space-between;
-            font-size: 7.6pt;
-            color: #475569;
-            page-break-inside: avoid;
-          }
-        </style>
-      </head>
-      <body>
-        <div class="doc-header">
-          <div>
-            <div class="doc-title">LAPORAN EVALUASI CAPAIAN KPI (${isUnitMode ? `KHUSUS UNIT PIC: ${escapeHtml(userPicCodes.join(', '))}` : `REKAPITULASI PENUH PERSPEKTIF ${exportableSections.map((sec) => escapeHtml(sec.code)).join(', ')}`})</div>
-            <div class="doc-sub">Institut Teknologi Perusahaan Listrik Negara (ITPLN) • Periode ${escapeHtml(periodTag)} • ${sectionSubtitle}</div>
-          </div>
-          <div style="text-align: right; font-size: 7.6pt; color: #475569;">
-            <div><strong>Tanggal Cetak:</strong> ${dateStr}</div>
-            <div><strong>Status Dokumen:</strong> ${isUnitMode ? 'Rekapitulasi Khusus Unit Kerja' : isSpiMode ? 'Salinan Audit SPI' : 'Rekapitulasi Terpusat PRP'}</div>
-          </div>
-        </div>
-
-        <div class="summary-strip">
-${sectionSummaryHtml}
-          <div class="summary-box">
-            <div class="summary-label">${isUnitMode ? 'Total Skor Unit PIC' : 'Skor Akhir KPI Bersih'}</div>
-            <div class="summary-val">${formatIndonesianNumber(isUnitMode ? calculated.picNetScore : calculated.netTotalScore, 2)}${isUnitMode ? ' Poin' : ' / 100'}</div>
-          </div>
-        </div>
-
-        <table>
-          <thead>
-            <tr>
-              <th style="width: 24px;">NO</th>
-              <th style="width: 135px;">INDIKATOR KINERJA</th>
-              <th style="width: 165px;">FORMULA</th>
-              <th style="width: 165px;">Rumusan Mencapai Capaian</th>
-              <th style="width: 72px;">ISIAN</th>
-              <th style="width: 38px;">BOBOT</th>
-              <th style="width: 62px;">TARGET</th>
-              <th style="width: 52px;">SATUAN</th>
-              <th style="width: 78px;">PIC</th>
-              <th style="width: 54px;">CAPAIAN</th>
-              <th style="width: 48px;">SKOR</th>
-              <th style="width: 155px;">BUKTI &amp; KETERANGAN</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rowsHtml}
-          </tbody>
-        </table>
-
-        <div class="doc-footer">
-          <div>Dihasilkan otomatis melalui Sistem Performa Kinerja Terpadu ITPLN.</div>
-          <div style="text-align: center; width: 220px;">
-            <div>Jakarta, ${dateStr}</div>
-            <div style="margin-top: 40px; border-top: 1px solid #94a3b8; padding-top: 4px; font-weight: 700; color: #0f172a;">
-              Otoritas Penanggung Jawab Unit
+      printWin.document.write(`
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <title>Dokumen_Evaluasi_KPI_${isUnitMode ? `Unit_${userPicCodes.join('_')}` : 'Lengkap'}_ITPLN_${periodTag}</title>
+          <style>
+            @page { size: A4 landscape; margin: 8mm; }
+            body {
+              font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+              color: #0f172a;
+              margin: 0;
+              padding: 0;
+              font-size: 7.8pt;
+            }
+            .doc-header {
+              display: flex;
+              justify-content: space-between;
+              align-items: flex-end;
+              border-bottom: 1.5px solid #cbd5e1;
+              padding-bottom: 8px;
+              margin-bottom: 10px;
+            }
+            .doc-title {
+              font-size: 12.5pt;
+              font-weight: 800;
+              margin: 0 0 2px 0;
+              letter-spacing: -0.4px;
+              color: #0f172a;
+            }
+            .doc-sub {
+              font-size: 7.8pt;
+              color: #475569;
+              margin: 0;
+            }
+            .summary-strip {
+              display: flex;
+              gap: 10px;
+              margin-bottom: 10px;
+            }
+            .summary-box {
+              border: 1px solid #e2e8f0;
+              background: #f8fafc;
+              padding: 6px 10px;
+              border-radius: 6px;
+              flex: 1;
+            }
+            .summary-label {
+              font-size: 6.5pt;
+              text-transform: uppercase;
+              color: #475569;
+              font-weight: 700;
+              letter-spacing: 0.04em;
+            }
+            .summary-val {
+              font-size: 10.5pt;
+              font-weight: 800;
+              margin-top: 2px;
+              color: #0f172a;
+            }
+            table {
+              width: 100%;
+              border-collapse: collapse;
+            }
+            th, td {
+              border: 1px solid #cbd5e1;
+              padding: 4px 5px;
+              vertical-align: middle;
+              line-height: 1.25;
+            }
+            th {
+              background-color: #f8fafc !important;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+              font-size: 6.4pt;
+              font-weight: 800;
+              text-transform: uppercase;
+              text-align: center;
+              color: #334155;
+            }
+            .cat-row td {
+              background-color: #f1f5f9 !important;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+              font-weight: 800;
+              color: #0f172a;
+            }
+            .center { text-align: center; }
+            .right { text-align: right; }
+            .bold { font-weight: 700; }
+            .doc-footer {
+              margin-top: 14px;
+              display: flex;
+              justify-content: space-between;
+              font-size: 7.6pt;
+              color: #475569;
+              page-break-inside: avoid;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="doc-header">
+            <div>
+              <div class="doc-title">LAPORAN EVALUASI CAPAIAN KPI (${isUnitMode ? `KHUSUS UNIT PIC: ${escapeHtml(userPicCodes.join(', '))}` : `REKAPITULASI PENUH PERSPEKTIF ${exportableSections.map((sec) => escapeHtml(sec.code)).join(', ')}`})</div>
+              <div class="doc-sub">Institut Teknologi Perusahaan Listrik Negara (ITPLN) • Periode ${escapeHtml(periodTag)} • ${sectionSubtitle}</div>
+            </div>
+            <div style="text-align: right; font-size: 7.6pt; color: #475569;">
+              <div><strong>Tanggal Cetak:</strong> ${dateStr}</div>
+              <div><strong>Status Dokumen:</strong> ${isUnitMode ? 'Rekapitulasi Khusus Unit Kerja' : isSpiMode ? 'Salinan Audit SPI' : 'Rekapitulasi Terpusat PRP'}</div>
             </div>
           </div>
-        </div>
 
-        <script>
-          window.onload = function() {
-            setTimeout(function() {
-              window.print();
-            }, 250);
-          };
-        </script>
-      </body>
-      </html>
-    `);
-    printWin.document.close();
+          <div class="summary-strip">
+  ${sectionSummaryHtml}
+            <div class="summary-box">
+              <div class="summary-label">${isUnitMode ? 'Total Skor Unit PIC' : 'Skor Akhir KPI Bersih'}</div>
+              <div class="summary-val">${formatIndonesianNumber(isUnitMode ? calculated.picNetScore : calculated.netTotalScore, 2)}${isUnitMode ? ' Poin' : ' / 100'}</div>
+            </div>
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 24px;">NO</th>
+                <th style="width: 135px;">INDIKATOR KINERJA</th>
+                <th style="width: 165px;">FORMULA</th>
+                <th style="width: 165px;">Rumusan Mencapai Capaian</th>
+                <th style="width: 72px;">ISIAN</th>
+                <th style="width: 38px;">BOBOT</th>
+                <th style="width: 62px;">TARGET</th>
+                <th style="width: 52px;">SATUAN</th>
+                <th style="width: 78px;">PIC</th>
+                <th style="width: 54px;">CAPAIAN</th>
+                <th style="width: 48px;">SKOR</th>
+                <th style="width: 155px;">BUKTI &amp; KETERANGAN</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+
+          <div class="doc-footer">
+            <div>Dihasilkan otomatis melalui Sistem Performa Kinerja Terpadu ITPLN.</div>
+            <div style="text-align: center; width: 220px;">
+              <div>Jakarta, ${dateStr}</div>
+              <div style="margin-top: 40px; border-top: 1px solid #94a3b8; padding-top: 4px; font-weight: 700; color: #0f172a;">
+                Otoritas Penanggung Jawab Unit
+              </div>
+            </div>
+          </div>
+
+          <script>
+            window.onload = function() {
+              setTimeout(function() {
+                window.print();
+              }, 250);
+            };
+          </script>
+        </body>
+        </html>
+      `);
+      printWin.document.close();
+    };
+
+    const payload = resolveExportPayload(periodTag, `Laporan Evaluasi Capaian KPI ITPLN - Periode ${periodTag}`);
+    const res = await downloadKpiPdfViaBackend(payload, clientPrintFallback);
+    if (popupBlocked) return;
+    if (!res?.ok) {
+      showToast(res?.error || 'Gagal mengunduh dokumen PDF Laporan KPI.');
+      return;
+    }
+    showToast(res.mode === 'backend-pdf' ? 'Dokumen PDF Laporan KPI berhasil diunduh.' : 'Jendela cetak PDF Laporan KPI dibuka.');
   };
 
   const visibleSections = useMemo(() => {
@@ -3538,6 +3909,7 @@ ${sectionSummaryHtml}
       `}</style>
 
       <div
+        className="kpi-sheet-hero"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -3693,6 +4065,87 @@ ${sectionSummaryHtml}
         </div>
       )}
 
+      {submitValidationError && (
+        <div
+          ref={submitAlertRef}
+          role="alert"
+          aria-live="assertive"
+          tabIndex={-1}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '0.75rem',
+            padding: '0.85rem 1.1rem',
+            borderRadius: '8px',
+            background: '#FEF2F2',
+            border: '1px solid #FCA5A5',
+            color: '#B91C1C',
+            fontSize: '0.79rem',
+            fontWeight: 700,
+            lineHeight: 1.5,
+            outline: 'none',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', flex: '1 1 300px', minWidth: 0 }}>
+            <AlertTriangle size={17} color="#B91C1C" style={{ flexShrink: 0, marginTop: '2px' }} />
+            <span>{submitValidationError}</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+            {!isLocked && (calculated.firstProblemItemId || navigableKeys.length > 0) && (
+              <button
+                type="button"
+                className="clean-btn"
+                style={{ minHeight: '44px', borderColor: '#B91C1C', color: '#B91C1C', background: '#FFFFFF' }}
+                onClick={() => {
+                  if (calculated.missingInputDetails.length > 0 || calculated.invalidInputDetails.length > 0) {
+                    handleJumpToNextEmptyInput();
+                    return;
+                  }
+                  if (calculated.firstProblemItemId && containerRef.current) {
+                    if (isUnitMode && rowScopeFilter === 'CO_PIC') setRowScopeFilter('MY_PIC');
+                    if (activeSectionTab !== 'ALL') setActiveSectionTab('ALL');
+                    window.setTimeout(() => {
+                      const escapeAttr = (val) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                        ? CSS.escape(String(val ?? ''))
+                        : String(val ?? '').replace(/["\\[\]]/g, '\\$&'));
+                      const rowEl = containerRef.current?.querySelector(`[data-kpi-row-id="${escapeAttr(calculated.firstProblemItemId)}"]`);
+                      if (!rowEl) return;
+                      const inDialog = Boolean(containerRef.current?.closest('[role="dialog"], [aria-modal="true"]'));
+                      if (inDialog) {
+                        rowEl.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
+                      } else {
+                        smoothScrollTo(rowEl, { offset: -120, duration: 0.75, block: 'center' });
+                      }
+                      if (!prefersReducedMotion()) {
+                        gsap.fromTo(
+                          rowEl,
+                          { x: -6 },
+                          { x: 0, duration: 0.42, ease: 'expo.out', clearProps: 'transform' },
+                        );
+                      }
+                    }, 45);
+                  }
+                }}
+              >
+                <Clock3 size={14} />
+                <span>Lompat ke Indikator Belum Lengkap</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="clean-btn"
+              style={{ minHeight: '44px', borderColor: '#FCA5A5', color: '#B91C1C', background: '#FFFFFF' }}
+              onClick={() => setSubmitValidationError('')}
+            >
+              <X size={14} />
+              <span>Tutup</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         className="kpi-sticky-action-bar"
         style={{
@@ -3767,7 +4220,11 @@ ${sectionSummaryHtml}
                 }}
               />
               {[
-                { id: 'ALL', label: isUnitMode ? 'Indikator Unit Saya' : 'Semua Bagian', sub: isUnitMode ? `${calculated.picTotalIndicators} Butir PIC` : 'Lengkap' },
+                {
+                  id: 'ALL',
+                  label: isUnitMode ? (rowScopeFilter === 'CO_PIC' ? 'Kolaborasi Co-PIC' : 'Indikator Unit Saya') : 'Semua Bagian',
+                  sub: isUnitMode ? (rowScopeFilter === 'CO_PIC' ? `${calculated.coPicTotalIndicators} Butir Co-PIC` : `${calculated.picTotalIndicators} Butir PIC`) : 'Lengkap',
+                },
                 ...availableSectionsForTabs.map((sec) => ({
                   id: sec.code,
                   label: `Bagian ${sec.code}`,
@@ -4140,11 +4597,21 @@ ${sectionSummaryHtml}
           )}
 
           {isAdminPrp && sectionRevComposer.code === sec.code && (
-            <div style={{ padding: '0.85rem 1.4rem', background: '#FFFBEB', borderBottom: '1px solid #FCD34D', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            <div
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSectionRevComposer({ code: null, text: '', targetColumn: 'Semua Kolom Baris' });
+                }
+              }}
+              style={{ padding: '0.85rem 1.4rem', background: '#FFFBEB', borderBottom: '1px solid #FCD34D', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}
+            >
               <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#78350F' }}>
                 Kirim Catatan Revisi untuk {isAdminUnitReview ? `${adminUnitContext.unitName || adminUnitContext.email} pada ` : 'Seluruh PIC pada '}Bagian {sec.code} ({sec.title})
               </div>
               <select
+                name={`sec_rev_col_${sec.code}`}
                 className="clean-row-text-input"
                 aria-label={`Sasaran kolom revisi Bagian ${sec.code}`}
                 value={sectionRevComposer.targetColumn || 'Semua Kolom Baris'}
@@ -4156,6 +4623,8 @@ ${sectionSummaryHtml}
                 ))}
               </select>
               <textarea
+                name={`sec_rev_text_${sec.code}`}
+                aria-label={`Isi catatan revisi Bagian ${sec.code}`}
                 rows={2}
                 className="clean-row-textarea"
                 placeholder={`Tulis catatan evaluasi/revisi untuk Bagian ${sec.code}...`}
@@ -4234,48 +4703,56 @@ ${sectionSummaryHtml}
                 </tr>
               </thead>
 
-              {sec.items.map((item) => {
-                const rowCount = item.parsedSubs.length;
-                const progressPct =
-                  item.ratioPercent !== null ? Math.min(100, Math.max(0, item.ratioPercent)) : 0;
-                const capMeta = getKpiAchievementMeta(item.ratioPercent, { isPenaltySection: sec.isPenaltySection });
-                const hasSplitTargets = Array.isArray(item.subrowTargets);
-                const canEditRow = item.canEditRow;
-                const isRowInputDisabled = isLocked || ((isUnitMode || isAdminUnitReview) && !canEditRow);
-                const picRoles = resolveItemPicRoles(item);
-                const rowPics = picRoles.allPics;
-                const picDisplayLabel = formatPicDisplay(rowPics, item.picDisplay) || 'Semua Unit';
-                const isHighlightedForReview = highlightedPicsSet.size > 0
-                  && Boolean(picRoles.primaryPic)
-                  && highlightedPicsSet.has(picRoles.primaryPic.toLowerCase());
-                const isNewlySyncedRow = newlySyncedItemIds.has(item.id);
-                const contributor = contributorMapOverride?.[item.id] || integratedBoard?.contributorsByItem?.[item.id] || null;
-                const itemExcelMeta = excelRowMap.itemRowInfo.get(item.id);
-                const itemStartRow = itemExcelMeta?.startRow || null;
-                const itemExcelFormula = item.calcType === 'custom' && item.formulaExpr
-                  ? `=${toExcelFormulaExpr(item.formulaExpr, itemExcelMeta, cellDirectory.legacyToExcel)}`
-                  : `=${formatPresetExcelFormula(item.calcType, itemExcelMeta)}`;
+              {(() => {
+                const isSectionUnfiltered = !isUnitMode && rowScopeFilter !== 'MY_PIC' && rowScopeFilter !== 'CO_PIC';
 
-                return (
-                  <tbody
-                    key={item.id}
-                    data-kpi-row-id={item.id}
-                    data-kpi-section-code={sec.code}
-                    className={`kpi-indicator-tbody ${isUnitMode && !canEditRow ? 'is-readonly-pic' : ''}`}
-                    style={isNewlySyncedRow ? { boxShadow: 'inset 4px 0 0 #0E7480', backgroundColor: '#F0FDF4' } : undefined}
-                  >
-                    {item.parsedSubs.map((sub, sIdx) => {
-                      const subExcelRow = itemExcelMeta?.subRows?.[sIdx] || (itemStartRow ? itemStartRow + sIdx : null);
-                      const cellCoordE = subExcelRow ? `E${subExcelRow}` : '';
-                      const coPicValue = isUnitMode && canEditRow && !isLocked && !sub.raw
-                        ? (integratedBoard?.values?.[sub.key] || '')
-                        : '';
-                      return (
-                        <tr key={sub.key}>
-                          {sIdx === 0 && (
-                            <>
+                const renderItemRows = (item, itemIdx) => {
+                  const rowCount = item.parsedSubs.length;
+                  const effHideNo = isSectionUnfiltered && Boolean(item.hideExcelNo);
+                  const effNoSpan = isSectionUnfiltered ? (item.excelNoRowSpan || rowCount) : rowCount;
+                  const effHideInd = isSectionUnfiltered && Boolean(item.hideIndikatorCell);
+                  const effIndSpan = isSectionUnfiltered ? (item.indikatorRowSpan || rowCount) : rowCount;
+                  const progressPct =
+                    item.ratioPercent !== null ? Math.min(100, Math.max(0, item.ratioPercent)) : 0;
+                  const capMeta = getKpiAchievementMeta(item.ratioPercent, { isPenaltySection: sec.isPenaltySection });
+                  const hasSplitTargets = Array.isArray(item.subrowTargets);
+                  const canEditRow = item.canEditRow;
+                  const isRowInputDisabled = isLocked || ((isUnitMode || isAdminUnitReview) && !canEditRow);
+                  const picRoles = resolveItemPicRoles(item);
+                  const rowPics = picRoles.allPics;
+                  const picDisplayLabel = formatPicDisplay(rowPics, item.picDisplay) || 'Semua Unit';
+                  const isHighlightedForReview = highlightedPicsSet.size > 0
+                    && Boolean(picRoles.primaryPic)
+                    && highlightedPicsSet.has(picRoles.primaryPic.toLowerCase());
+                  const isNewlySyncedRow = newlySyncedItemIds.has(item.id);
+                  const contributor = contributorMapOverride?.[item.id] || integratedBoard?.contributorsByItem?.[item.id] || null;
+                  const itemExcelMeta = excelRowMap.itemRowInfo.get(item.id);
+                  const itemStartRow = itemExcelMeta?.startRow || null;
+                  const itemExcelFormula = item.calcType === 'custom' && item.formulaExpr
+                    ? `=${toExcelFormulaExpr(item.formulaExpr, itemExcelMeta, cellDirectory.legacyToExcel)}`
+                    : `=${formatPresetExcelFormula(item.calcType, itemExcelMeta)}`;
+
+                  return item.parsedSubs.map((sub, sIdx) => {
+                    const subExcelRow = itemExcelMeta?.subRows?.[sIdx] || (itemStartRow ? itemStartRow + sIdx : null);
+                    const cellCoordE = subExcelRow ? `E${subExcelRow}` : '';
+                    const coPicValue = isUnitMode && canEditRow && !isLocked && !sub.raw
+                      ? (integratedBoard?.values?.[sub.key] || '')
+                      : '';
+                    return (
+                      <tr
+                        key={sub.key}
+                        data-kpi-row-id={isSectionUnfiltered && sIdx === 0 ? item.id : undefined}
+                        data-kpi-section-code={isSectionUnfiltered && sIdx === 0 ? sec.code : undefined}
+                        style={{
+                          ...(isSectionUnfiltered && sIdx === 0 && itemIdx > 0 ? { borderTop: '1px solid #D8E4EA' } : null),
+                          ...(isSectionUnfiltered && isNewlySyncedRow ? { backgroundColor: '#F0FDF4' } : null),
+                        }}
+                      >
+                        {sIdx === 0 && (
+                          <>
+                            {!effHideNo && (
                               <td
-                                rowSpan={rowCount}
+                                rowSpan={effNoSpan}
                                 style={{
                                   textAlign: 'center',
                                   fontWeight: 700,
@@ -4285,16 +4762,18 @@ ${sectionSummaryHtml}
                                   background: isHighlightedForReview ? '#F0FDF4' : '#FFFFFF',
                                 }}
                               >
-                                <div>{item.no}</div>
+                                <div>{effNoSpan > rowCount ? (item.excelNo || item.no) : item.no}</div>
                                 {itemStartRow && (
                                   <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569', fontWeight: 700, marginTop: '2px' }}>
                                     Baris {itemStartRow}
                                   </div>
                                 )}
                               </td>
+                            )}
 
+                            {!effHideInd && (
                               <td
-                                rowSpan={rowCount}
+                                rowSpan={effIndSpan}
                                 style={{
                                   fontWeight: 600,
                                   color: '#072534',
@@ -4343,163 +4822,184 @@ ${sectionSummaryHtml}
                                   </div>
                                 )}
                               </td>
-
-                              <td
-                                rowSpan={rowCount}
-                                style={{
-                                  textAlign: 'center',
-                                  background: '#FFFFFF',
-                                }}
-                              >
-                                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.22rem', lineHeight: 1.3 }}>
-                                  {picRoles.primaryPic ? (
-                                    <>
-                                      <strong
-                                        style={{
-                                          fontSize: '0.73rem',
-                                          fontWeight: 800,
-                                          color: '#094E68',
-                                          fontFamily: 'JetBrains Mono, monospace',
-                                        }}
-                                      >
-                                        Utama: {picRoles.primaryPic}
-                                      </strong>
-                                      {picRoles.coPics.length > 0 && (
-                                        <span
-                                          style={{
-                                            fontSize: '0.65rem',
-                                            fontWeight: 600,
-                                            color: '#475569',
-                                          }}
-                                        >
-                                          Co-PIC: {picRoles.coPics.join(', ')}
-                                        </span>
-                                      )}
-                                    </>
-                                  ) : (
-                                    <span style={{ fontSize: '0.68rem', color: '#475569', fontWeight: 700 }}>
-                                      {picDisplayLabel}
-                                    </span>
-                                  )}
-
-                                  {isUnitMode && (
-                                    <span
-                                      style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '3px',
-                                        fontSize: '0.65rem',
-                                        fontWeight: 800,
-                                        color: canEditRow ? '#166534' : item.isCoPicRow ? '#094E68' : '#475569',
-                                      }}
-                                    >
-                                      {!canEditRow && <LockKeyhole size={10} />}
-                                      {canEditRow ? 'PIC Utama (Input Aktif)' : item.isCoPicRow ? 'Co-PIC (Kolaborasi Info)' : 'Hanya Lihat'}
-                                    </span>
-                                  )}
-
-                                  {!isUnitMode && isHighlightedForReview && (
-                                    <span
-                                      style={{
-                                        fontSize: '0.65rem',
-                                        fontWeight: 800,
-                                        color: '#166534',
-                                      }}
-                                    >
-                                      Tugas PIC Utama Unit Ini
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                            </>
-                          )}
-
-                          <td
-                            style={{
-                              fontSize: '0.79rem',
-                              fontWeight: sub.isDenominator ? 700 : 500,
-                              color: sub.isDenominator ? '#072534' : '#334155',
-                              background: sub.isDenominator ? '#F7FAFB' : 'transparent',
-                            }}
-                          >
-                            <div>{sub.label}</div>
-                            {cellCoordE && (
-                              <span style={{ fontSize: '0.6rem', fontFamily: 'JetBrains Mono, monospace', color: '#0E7480', fontWeight: 700 }}>
-                                Sel [{cellCoordE}]
-                              </span>
                             )}
-                          </td>
 
-                          <td
-                            className={`clean-input-cell ${sub.isDenominator ? 'is-denominator' : ''} ${focusedKey === sub.key ? 'is-focused' : ''} ${sub.isInvalid ? 'is-invalid' : ''}`}
-                          >
-                            <input
-                              ref={(el) => (inputRefs.current[sub.key] = el)}
-                              type="text"
-                              inputMode={sub.isTextInput ? 'text' : 'decimal'}
-                              aria-label={`${cellCoordE ? `[${cellCoordE}] ` : ''}${sec.code}.${item.no} ${sub.label}${isUnitMode && !canEditRow ? ' (hanya lihat)' : ''}`}
-                              aria-invalid={Boolean(sub.isInvalid)}
-                              className="clean-sheet-input"
-                              value={sub.raw}
-                              placeholder={isUnitMode && !canEditRow ? '-' : (sub.placeholder || '0')}
-                              onFocus={() => setFocusedKey(sub.key)}
-                              onBlur={() => setFocusedKey(null)}
-                              onChange={(e) => handleCellChange(sub.key, e.target.value)}
-                              onKeyDown={(e) => handleKeyDown(e, sub.key)}
-                              disabled={isRowInputDisabled}
-                            />
-                            {sub.isInvalid && (
-                              <div
-                                role="alert"
-                                style={{
-                                  marginTop: '0.25rem',
-                                  fontSize: '0.65rem',
-                                  fontWeight: 700,
-                                  color: '#991B1B',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '0.25rem',
-                                }}
-                              >
-                                <AlertTriangle size={11} style={{ flexShrink: 0 }} />
-                                <span>Format tidak valid</span>
-                              </div>
-                            )}
-                            {coPicValue && (
-                              <button
-                                type="button"
-                                className="clean-mini-btn"
-                                style={{ marginTop: '0.3rem', width: '100%', fontSize: '0.65rem' }}
-                                onClick={() => handleCellChange(sub.key, coPicValue)}
-                              >
-                                <CheckCircle2 size={11} />
-                                <span>Pakai isian rekan PIC ({coPicValue})</span>
-                              </button>
-                            )}
-                          </td>
-
-                          {sIdx === 0 && (
                             <td
                               rowSpan={rowCount}
                               style={{
                                 textAlign: 'center',
-                                fontWeight: 700,
-                                fontVariantNumeric: 'tabular-nums',
-                                color: '#072534',
                                 background: '#FFFFFF',
                               }}
                             >
-                              <div>{item.bobotDisplay}</div>
-                              {itemStartRow && (
-                                <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
-                                  [F{itemStartRow}]
-                                </div>
-                              )}
-                            </td>
-                          )}
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.22rem', lineHeight: 1.3 }}>
+                                {picRoles.primaryPic ? (
+                                  <>
+                                    <strong
+                                      style={{
+                                        fontSize: '0.73rem',
+                                        fontWeight: 800,
+                                        color: '#094E68',
+                                        fontFamily: 'JetBrains Mono, monospace',
+                                      }}
+                                    >
+                                      Utama: {picRoles.primaryPic}
+                                    </strong>
+                                    {picRoles.coPics.length > 0 && (
+                                      <span
+                                        style={{
+                                          fontSize: '0.65rem',
+                                          fontWeight: 600,
+                                          color: '#475569',
+                                        }}
+                                      >
+                                        Co-PIC: {picRoles.coPics.join(', ')}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span style={{ fontSize: '0.68rem', color: '#475569', fontWeight: 700 }}>
+                                    {picDisplayLabel}
+                                  </span>
+                                )}
 
-                          {hasSplitTargets ? (
+                                {isUnitMode && (
+                                  <span
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '3px',
+                                      fontSize: '0.65rem',
+                                      fontWeight: 800,
+                                      color: canEditRow ? '#166534' : item.isCoPicRow ? '#094E68' : '#475569',
+                                    }}
+                                  >
+                                    {!canEditRow && <LockKeyhole size={10} />}
+                                    {canEditRow ? 'PIC Utama (Input Aktif)' : item.isCoPicRow ? 'Co-PIC (Kolaborasi Info)' : 'Hanya Lihat'}
+                                  </span>
+                                )}
+
+                                {!isUnitMode && isHighlightedForReview && (
+                                  <span
+                                    style={{
+                                      fontSize: '0.65rem',
+                                      fontWeight: 800,
+                                      color: '#166534',
+                                    }}
+                                  >
+                                    Tugas PIC Utama Unit Ini
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                          </>
+                        )}
+
+                        <td
+                          style={{
+                            fontSize: '0.79rem',
+                            fontWeight: sub.isDenominator ? 700 : 500,
+                            color: sub.isDenominator ? '#072534' : '#334155',
+                            background: sub.isDenominator ? '#F7FAFB' : 'transparent',
+                          }}
+                        >
+                          <div>{sub.label}</div>
+                          {cellCoordE && (
+                            <span style={{ fontSize: '0.6rem', fontFamily: 'JetBrains Mono, monospace', color: '#0E7480', fontWeight: 700 }}>
+                              Sel [{cellCoordE}]
+                            </span>
+                          )}
+                        </td>
+
+                        <td
+                          className={`clean-input-cell ${sub.isDenominator ? 'is-denominator' : ''} ${focusedKey === sub.key ? 'is-focused' : ''} ${sub.isInvalid ? 'is-invalid' : ''}`}
+                        >
+                          <input
+                            ref={(el) => { inputRefs.current[sub.key] = el; }}
+                            name={sub.key}
+                            type="text"
+                            inputMode={sub.isTextInput ? 'text' : 'decimal'}
+                            aria-label={`${cellCoordE ? `[${cellCoordE}] ` : ''}${sec.code}.${item.no} ${sub.label}${isUnitMode && !canEditRow ? ' (hanya lihat)' : ''}`}
+                            aria-invalid={Boolean(sub.isInvalid)}
+                            className="clean-sheet-input"
+                            value={sub.raw}
+                            placeholder={isUnitMode && !canEditRow ? '-' : (sub.placeholder || '0')}
+                            onFocus={() => setFocusedKey(sub.key)}
+                            onBlur={() => setFocusedKey(null)}
+                            onChange={(e) => handleCellChange(sub.key, e.target.value)}
+                            onKeyDown={(e) => handleKeyDown(e, sub.key)}
+                            disabled={isRowInputDisabled}
+                          />
+                          {sub.isInvalid && (
+                            <div
+                              role="alert"
+                              style={{
+                                marginTop: '0.25rem',
+                                fontSize: '0.65rem',
+                                fontWeight: 700,
+                                color: '#991B1B',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.25rem',
+                              }}
+                            >
+                              <AlertTriangle size={11} style={{ flexShrink: 0 }} />
+                              <span>Format tidak valid</span>
+                            </div>
+                          )}
+                          {coPicValue && (
+                            <button
+                              type="button"
+                              className="clean-mini-btn"
+                              style={{ marginTop: '0.3rem', width: '100%', fontSize: '0.65rem' }}
+                              onClick={() => handleCellChange(sub.key, coPicValue)}
+                            >
+                              <CheckCircle2 size={11} />
+                              <span>Pakai isian rekan PIC ({coPicValue})</span>
+                            </button>
+                          )}
+                        </td>
+
+                        {sIdx === 0 && (
+                          <td
+                            rowSpan={rowCount}
+                            style={{
+                              textAlign: 'center',
+                              fontWeight: 700,
+                              fontVariantNumeric: 'tabular-nums',
+                              color: '#072534',
+                              background: '#FFFFFF',
+                            }}
+                          >
+                            <div>{item.bobotDisplay}</div>
+                            {itemStartRow && (
+                              <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
+                                [F{itemStartRow}]
+                              </div>
+                            )}
+                          </td>
+                        )}
+
+                        {hasSplitTargets ? (
+                          <td
+                            style={{
+                              textAlign: 'center',
+                              fontWeight: 600,
+                              fontVariantNumeric: 'tabular-nums',
+                              color: '#334155',
+                              background: '#FFFFFF',
+                            }}
+                          >
+                            <div>{item.subrowTargets[sIdx] || ''}</div>
+                            {subExcelRow && (
+                              <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
+                                [G{subExcelRow}]
+                              </div>
+                            )}
+                          </td>
+                        ) : (
+                          sIdx === 0 && (
                             <td
+                              rowSpan={rowCount}
                               style={{
                                 textAlign: 'center',
                                 fontWeight: 600,
@@ -4508,170 +5008,169 @@ ${sectionSummaryHtml}
                                 background: '#FFFFFF',
                               }}
                             >
-                              <div>{item.subrowTargets[sIdx] || ''}</div>
-                              {subExcelRow && (
+                              <div>{item.targetDisplay}</div>
+                              {itemStartRow && (
                                 <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
-                                  [G{subExcelRow}]
+                                  [G{itemStartRow}]
                                 </div>
                               )}
                             </td>
-                          ) : (
-                            sIdx === 0 && (
-                              <td
-                                rowSpan={rowCount}
-                                style={{
-                                  textAlign: 'center',
-                                  fontWeight: 600,
-                                  fontVariantNumeric: 'tabular-nums',
-                                  color: '#334155',
-                                  background: '#FFFFFF',
-                                }}
-                              >
-                                <div>{item.targetDisplay}</div>
-                                {itemStartRow && (
-                                  <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
-                                    [G{itemStartRow}]
-                                  </div>
-                                )}
-                              </td>
-                            )
-                          )}
+                          )
+                        )}
 
-                          {sIdx === 0 && (
-                            <>
-                              <td
-                                rowSpan={rowCount}
-                                style={{
-                                  textAlign: 'center',
-                                  fontSize: '0.75rem',
-                                  color: '#475569',
-                                  background: '#FFFFFF',
-                                }}
-                              >
-                                {item.satuan}
-                              </td>
+                        {sIdx === 0 && (
+                          <>
+                            <td
+                              rowSpan={rowCount}
+                              style={{
+                                textAlign: 'center',
+                                fontSize: '0.75rem',
+                                color: '#475569',
+                                background: '#FFFFFF',
+                              }}
+                            >
+                              {item.satuan}
+                            </td>
 
-                              <td
-                                rowSpan={rowCount}
+                            <td
+                              rowSpan={rowCount}
+                              style={{
+                                color: '#334155',
+                                fontSize: '0.76rem',
+                                background: '#FFFFFF',
+                              }}
+                            >
+                              <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '0.71rem', fontWeight: 700, color: '#094E68', marginBottom: '0.2rem' }}>
+                                {itemExcelFormula}
+                              </div>
+                              <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                                {item.formula}
+                              </div>
+                              {item.calcType === 'custom' && (
+                                <small style={{ display: 'block', marginTop: '.3rem', color: '#475569' }}>
+                                  {describeKpiFormula(item.formulaExpr, item.subrows, cellDirectory.labels)}
+                                </small>
+                              )}
+                            </td>
+
+                            <td
+                              rowSpan={rowCount}
+                              style={{
+                                textAlign: 'right',
+                                background: '#F7FAFB',
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
+                              <div
                                 style={{
-                                  color: '#334155',
-                                  fontSize: '0.76rem',
-                                  background: '#FFFFFF',
+                                  fontFamily: 'Outfit, sans-serif',
+                                  fontSize: '1.02rem',
+                                  fontWeight: 800,
+                                  color: capMeta.color,
                                 }}
                               >
-                                <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '0.71rem', fontWeight: 700, color: '#094E68', marginBottom: '0.2rem' }}>
-                                  {itemExcelFormula}
+                                {item.ratioPercent !== null
+                                  ? `${formatIndonesianNumber(Math.max(0, item.ratioPercent), 2)}%`
+                                  : '-'}
+                              </div>
+                              {item.ratioPercent !== null && (
+                                <div style={{ fontSize: '0.64rem', fontWeight: 800, color: capMeta.color, marginTop: '1px' }}>
+                                  {capMeta.label}
                                 </div>
-                                <div style={{ fontSize: '0.72rem', color: '#475569' }}>
-                                  {item.formula}
+                              )}
+                              {itemStartRow && (
+                                <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569', marginTop: '2px' }}>
+                                  [J{itemStartRow} · K{itemStartRow}]
                                 </div>
-                                {item.calcType === 'custom' && (
-                                  <small style={{ display: 'block', marginTop: '.3rem', color: '#475569' }}>
-                                    {describeKpiFormula(item.formulaExpr, item.subrows, cellDirectory.labels)}
-                                  </small>
-                                )}
-                              </td>
+                              )}
 
-                              <td
-                                rowSpan={rowCount}
+                              <div
                                 style={{
-                                  textAlign: 'right',
-                                  background: '#F7FAFB',
-                                  fontVariantNumeric: 'tabular-nums',
+                                  width: '100%',
+                                  height: '3px',
+                                  background: '#D8E4EA',
+                                  borderRadius: '2px',
+                                  overflow: 'hidden',
+                                  margin: '0.35rem 0',
                                 }}
                               >
                                 <div
                                   style={{
-                                    fontFamily: 'Outfit, sans-serif',
-                                    fontSize: '1.02rem',
-                                    fontWeight: 800,
-                                    color: capMeta.color,
+                                    width: `${progressPct}%`,
+                                    height: '100%',
+                                    background: item.ratioPercent !== null ? capMeta.color : '#0E7480',
+                                    transition: 'width 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
                                   }}
-                                >
-                                  {item.ratioPercent !== null
-                                    ? `${formatIndonesianNumber(Math.max(0, item.ratioPercent), 2)}%`
-                                    : '-'}
-                                </div>
-                                {item.ratioPercent !== null && (
-                                  <div style={{ fontSize: '0.64rem', fontWeight: 800, color: capMeta.color, marginTop: '1px' }}>
-                                    {capMeta.label}
-                                  </div>
-                                )}
-                                {itemStartRow && (
-                                  <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569', marginTop: '2px' }}>
-                                    [J{itemStartRow} · K{itemStartRow}]
-                                  </div>
-                                )}
-
-                                <div
-                                  style={{
-                                    width: '100%',
-                                    height: '3px',
-                                    background: '#D8E4EA',
-                                    borderRadius: '2px',
-                                    overflow: 'hidden',
-                                    margin: '0.35rem 0',
-                                  }}
-                                >
-                                  <div
-                                    style={{
-                                      width: `${progressPct}%`,
-                                      height: '100%',
-                                      background: item.ratioPercent !== null ? capMeta.color : '#0E7480',
-                                      transition: 'width 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
-                                    }}
-                                  />
-                                </div>
-
-                                <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
-                                  Skor:{' '}
-                                  <strong style={{ color: '#072534' }}>
-                                    {item.weightedScore !== null
-                                      ? formatIndonesianNumber(item.weightedScore, 2)
-                                      : '-'}
-                                  </strong>{' '}
-                                  / {item.bobotDisplay}
-                                </div>
-                              </td>
-
-                              <td
-                                rowSpan={rowCount}
-                                style={{
-                                  background: '#FFFFFF',
-                                  verticalAlign: 'top',
-                                }}
-                              >
-                                <RowEvidenceAndNotesCell
-                                  sectionCode={sec.code}
-                                  item={item}
-                                  canEditRow={canEditRow}
-                                  isLocked={isLocked}
-                                  isUnitMode={isUnitMode}
-                                  isAdminPrp={isAdminPrp}
-                                  isAdminUnitReview={isAdminUnitReview}
-                                  itemRevision={integratedBoard?.revisions?.items?.[item.id] || null}
-                                  onSaveItemRevision={handleSaveItemRevision}
-                                  ownEvidence={ownEvidenceByItem[item.id] || []}
-                                  sharedEvidence={integratedBoard?.evidenceByItem?.[item.id] || []}
-                                  noteValue={notes[item.id] || ''}
-                                  sharedNoteValue={integratedBoard?.notes?.[item.id] || ''}
-                                  contributor={contributor}
-                                  onNoteChange={handleNoteChange}
-                                  onAddEvidence={handleAddRowEvidence}
-                                  onUpdateEvidence={isAdminUnitReview ? handleUpdateRowEvidence : null}
-                                  onReviewEvidence={isAdminUnitReview ? handleReviewRowEvidence : null}
-                                  onRemoveEvidence={handleRemoveRowEvidence}
-                                  onPreviewEvidence={setPreviewEvidence}
                                 />
-                              </td>
-                            </>
-                          )}
-                        </tr>
-                      );
-                    })}
+                              </div>
+
+                              <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
+                                Skor:{' '}
+                                <strong style={{ color: '#072534' }}>
+                                  {item.weightedScore !== null
+                                    ? formatIndonesianNumber(item.weightedScore, 2)
+                                    : '-'}
+                                </strong>{' '}
+                                / {item.bobotDisplay}
+                              </div>
+                            </td>
+
+                            <td
+                              rowSpan={rowCount}
+                              style={{
+                                background: '#FFFFFF',
+                                verticalAlign: 'top',
+                              }}
+                            >
+                              <RowEvidenceAndNotesCell
+                                sectionCode={sec.code}
+                                item={item}
+                                canEditRow={canEditRow}
+                                isLocked={isLocked}
+                                isUnitMode={isUnitMode}
+                                isAdminPrp={isAdminPrp}
+                                isAdminUnitReview={isAdminUnitReview}
+                                itemRevision={integratedBoard?.revisions?.items?.[item.id] || null}
+                                onSaveItemRevision={handleSaveItemRevision}
+                                ownEvidence={ownEvidenceByItem[item.id] || []}
+                                sharedEvidence={integratedBoard?.evidenceByItem?.[item.id] || []}
+                                noteValue={notes[item.id] ?? ''}
+                                isNoteDirty={dirtyNoteIds.has(item.id)}
+                                sharedNoteValue={integratedBoard?.notes?.[item.id] || ''}
+                                contributor={contributor}
+                                onNoteChange={handleNoteChange}
+                                onAddEvidence={handleAddRowEvidence}
+                                onUpdateEvidence={isAdminUnitReview ? handleUpdateRowEvidence : null}
+                                onReviewEvidence={isAdminUnitReview ? handleReviewRowEvidence : null}
+                                onRemoveEvidence={handleRemoveRowEvidence}
+                                onPreviewEvidence={setPreviewEvidence}
+                              />
+                            </td>
+                          </>
+                        )}
+                      </tr>
+                    );
+                  });
+                };
+
+                return isSectionUnfiltered ? (
+                  <tbody className="kpi-indicator-tbody">
+                    {sec.items.map((item, itemIdx) => renderItemRows(item, itemIdx))}
                   </tbody>
+                ) : (
+                  sec.items.map((item, itemIdx) => (
+                    <tbody
+                      key={item.id}
+                      data-kpi-row-id={item.id}
+                      data-kpi-section-code={sec.code}
+                      className={`kpi-indicator-tbody ${isUnitMode && !item.canEditRow ? 'is-readonly-pic' : ''}`}
+                      style={newlySyncedItemIds.has(item.id) ? { boxShadow: 'inset 4px 0 0 #0E7480', backgroundColor: '#F0FDF4' } : undefined}
+                    >
+                      {renderItemRows(item, itemIdx)}
+                    </tbody>
+                  ))
                 );
-              })}
+              })()}
             </table>
           </HorizontalTableViewport>
         </div>
@@ -4679,6 +5178,7 @@ ${sectionSummaryHtml}
       })}
 
       <div
+        className="kpi-sheet-summary-card"
         style={{
           padding: '1rem 1.4rem',
           background: '#FFFFFF',
@@ -4751,78 +5251,83 @@ ${sectionSummaryHtml}
         } : null}
       />
 
-      {actionConfirmDialog && (
-        <div
-          role="alertdialog"
-          aria-modal="true"
-          aria-labelledby="kpi-action-confirm-title"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 10030,
-            background: 'rgba(7, 37, 52, 0.58)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '1rem',
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setActionConfirmDialog(null);
-          }}
-        >
+      {actionConfirmDialog && (() => {
+        const confirmDialogNode = (
           <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="kpi-action-confirm-title"
+            data-top-modal="true"
+            data-confirm-modal="true"
             style={{
-              width: 'min(440px, 100%)',
-              maxHeight: '90dvh',
-              overflowY: 'auto',
-              background: '#FFFFFF',
-              borderRadius: '10px',
-              border: '1px solid #64748B',
-              boxShadow: '0 24px 48px rgba(7, 37, 52, 0.22)',
-              padding: '1.35rem',
+              position: 'fixed',
+              inset: 0,
+              zIndex: 10050,
+              background: 'rgba(7, 37, 52, 0.58)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '1rem',
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setActionConfirmDialog(null);
             }}
           >
-            <h3
-              id="kpi-action-confirm-title"
-              style={{ margin: '0 0 0.5rem', fontSize: '1.05rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}
+            <div
+              style={{
+                width: 'min(440px, 100%)',
+                maxHeight: '90dvh',
+                overflowY: 'auto',
+                background: '#FFFFFF',
+                borderRadius: '10px',
+                border: '1px solid #64748B',
+                boxShadow: '0 24px 48px rgba(7, 37, 52, 0.22)',
+                padding: '1.35rem',
+              }}
             >
-              {actionConfirmDialog.title}
-            </h3>
-            <p style={{ margin: '0 0 1.15rem', fontSize: '0.84rem', lineHeight: 1.55, color: '#334155' }}>
-              {actionConfirmDialog.message}
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="clean-btn"
-                style={{ minHeight: '44px' }}
-                onClick={() => setActionConfirmDialog(null)}
+              <h3
+                id="kpi-action-confirm-title"
+                style={{ margin: '0 0 0.5rem', fontSize: '1.05rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}
               >
-                <X size={14} />
-                <span>Batal</span>
-              </button>
-              <button
-                type="button"
-                className="clean-btn"
-                style={{
-                  minHeight: '44px',
-                  background: actionConfirmDialog.danger ? '#991B1B' : '#094E68',
-                  borderColor: actionConfirmDialog.danger ? '#991B1B' : '#094E68',
-                  color: '#FFFFFF',
-                }}
-                onClick={() => {
-                  const fn = actionConfirmDialog.onConfirm;
-                  setActionConfirmDialog(null);
-                  fn?.();
-                }}
-              >
-                {actionConfirmDialog.danger ? <Trash2 size={14} /> : <CheckCircle2 size={14} />}
-                <span>{actionConfirmDialog.confirmLabel}</span>
-              </button>
+                {actionConfirmDialog.title}
+              </h3>
+              <p style={{ margin: '0 0 1.15rem', fontSize: '0.84rem', lineHeight: 1.55, color: '#334155' }}>
+                {actionConfirmDialog.message}
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="clean-btn"
+                  style={{ minHeight: '44px' }}
+                  onClick={() => setActionConfirmDialog(null)}
+                >
+                  <X size={14} />
+                  <span>Batal</span>
+                </button>
+                <button
+                  type="button"
+                  className="clean-btn"
+                  style={{
+                    minHeight: '44px',
+                    background: actionConfirmDialog.danger ? '#991B1B' : '#094E68',
+                    borderColor: actionConfirmDialog.danger ? '#991B1B' : '#094E68',
+                    color: '#FFFFFF',
+                  }}
+                  onClick={() => {
+                    const fn = actionConfirmDialog.onConfirm;
+                    setActionConfirmDialog(null);
+                    fn?.();
+                  }}
+                >
+                  {actionConfirmDialog.danger ? <Trash2 size={14} /> : <CheckCircle2 size={14} />}
+                  <span>{actionConfirmDialog.confirmLabel}</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(confirmDialogNode, document.body) : confirmDialogNode;
+      })()}
     </div>
   );
 }

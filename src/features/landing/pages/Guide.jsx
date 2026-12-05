@@ -1,21 +1,17 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, CheckCircle2 } from 'lucide-react';
-import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
-
-gsap.registerPlugin(ScrollTrigger);
+import { CheckCircle2, Layers, LogIn } from 'lucide-react';
+import { runArchitecturalMotion } from '../../../lib/smoothScroll';
 
 const GUIDE_SECTIONS = [
   {
     idx: '01',
     tag: 'AKUN UNIT KERJA & UNIT PRP',
     title: 'Pengisian Mandiri KPI & Bukti Eviden (Koordinat Excel)',
-    desc: 'Setiap akun unit kerja standar (termasuk akun Unit PRP yang terpisah dari Admin) memiliki 4 menu utama: Buku Panduan, Profil Unit, Inputan KPI, dan Dashboard KPI Unit.',
+    desc: 'Setiap akun unit kerja standar (termasuk akun Unit PRP yang terpisah dari Admin) memiliki 4 menu utama: Dashboard KPI Unit, Inputan KPI, Profil Unit, dan Buku Panduan.',
     checklist: [
       'Pilih periode evaluasi aktif (2025/2026) pada menu Inputan KPI.',
-      'Isi angka realisasi sesuai koordinat sel Excel (kolom F) pada baris indikator milik kode PIC unit Anda.',
+      'Isi angka realisasi sesuai koordinat sel Excel (kolom E) pada baris indikator milik kode PIC unit Anda.',
       'Unggah berkas bukti dukung (PDF/gambar) atau lampirkan tautan penyimpanan cloud berformat HTTPS yang dapat diverifikasi.',
       'Tekan tombol Kirim (Submit) agar notifikasi pengajuan tersinkronisasi otomatis ke dashboard Admin.',
     ],
@@ -35,7 +31,7 @@ const GUIDE_SECTIONS = [
     idx: '03',
     tag: 'AKUN SATUAN PENGAWASAN INTERN (SPI)',
     title: 'Input Mandiri KPI SPI & Rekapitulasi Pasca-Validasi',
-    desc: 'Akun SPI memiliki 3 menu khusus: Buku Panduan, Input Mandiri KPI SPI, serta Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit.',
+    desc: 'Akun SPI memiliki 4 menu khusus: Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit, Input Mandiri KPI SPI, Profil Unit, serta Buku Panduan.',
     checklist: [
       'Data capaian dan berkas eviden unit kerja lain disembunyikan dari SPI sebelum disahkan oleh Admin.',
       'Setelah disahkan Admin, SPI dapat melakukan pratinjau, mengunduh eviden, dan mengekspor rekapitulasi ke Excel maupun PDF.',
@@ -47,48 +43,18 @@ const GUIDE_SECTIONS = [
 export default function Guide() {
   const mainRef = useRef(null);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      return undefined;
-    }
-
-    gsap.fromTo(
-      '.reveal-init',
-      { y: 32, opacity: 0 },
-      { y: 0, opacity: 1, duration: 0.9, stagger: 0.1, ease: 'expo.out', delay: 0.08 }
-    );
-
-    gsap.utils.toArray('.guide-block').forEach((block) => {
-      const line = block.querySelector('.g-line');
-      const content = block.querySelector('.g-content');
-      if (line) {
-        gsap.fromTo(
-          line,
-          { scaleX: 0 },
-          {
-            scaleX: 1,
-            transformOrigin: 'left center',
-            duration: 0.9,
-            ease: 'expo.inOut',
-            scrollTrigger: { trigger: block, start: 'top 88%', once: true },
-          }
-        );
-      }
-      if (content) {
-        gsap.fromTo(
-          content,
-          { y: 32, opacity: 0 },
-          {
-            y: 0,
-            opacity: 1,
-            duration: 0.8,
-            ease: 'power3.out',
-            scrollTrigger: { trigger: block, start: 'top 86%', once: true },
-          }
-        );
-      }
+  // Koreografi pengungkapan tajuk panduan, garis pemisah tahapan SOP, dan blok prosedur.
+  useEffect(() => {
+    if (!mainRef.current) return undefined;
+    return runArchitecturalMotion(mainRef.current, {
+      heroSelector: '.reveal-init',
+      lineSelector: '.g-line',
+      revealGroups: [
+        { selector: '.g-content', stagger: 0.06 },
+        { selector: '.g-cta-inner', stagger: 0.06 },
+      ],
     });
-  }, { scope: mainRef });
+  }, []);
 
   return (
     <div ref={mainRef} style={{ background: '#ffffff', minHeight: '100dvh', color: '#072534' }}>
@@ -276,6 +242,7 @@ export default function Guide() {
         }}
       >
         <div
+          className="g-cta-inner"
           style={{
             maxWidth: 1400,
             margin: '0 auto',
@@ -287,7 +254,7 @@ export default function Guide() {
           }}
         >
           <div style={{ maxWidth: 620 }}>
-            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 600, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#94B8C7', marginBottom: '0.75rem' }}>
+            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 600, letterSpacing: '0.14em', textTransform: 'uppercase', color: '#C5DEE8', marginBottom: '0.75rem' }}>
               TINDAK LANJUT PELAPORAN
             </div>
             <h2 style={{ fontSize: 'clamp(1.85rem, 3.6vw, 2.85rem)', fontWeight: 800, color: '#ffffff', letterSpacing: '-0.035em', margin: '0 0 0.65rem', lineHeight: 1.1 }}>
@@ -318,7 +285,8 @@ export default function Guide() {
                 textDecoration: 'none',
               }}
             >
-              Lihat Kerangka PDCA <ArrowRight size={15} />
+              <Layers size={15} aria-hidden="true" />
+              <span>Lihat Kerangka PDCA</span>
             </Link>
 
             <Link
@@ -341,7 +309,8 @@ export default function Guide() {
                 textDecoration: 'none',
               }}
             >
-              Masuk Ruang Kerja
+              <LogIn size={15} aria-hidden="true" />
+              <span>Masuk Ruang Kerja</span>
             </Link>
           </div>
         </div>

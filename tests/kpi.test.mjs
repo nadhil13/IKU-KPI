@@ -34,12 +34,14 @@ test('validasi bobot akurat: Σ baris per bagian, total 100, tanpa noise float',
   assert.ok(issues.some((i) => i.sectionCode === 'A' && i.level === 'warn'));
   assert.ok(!issues.some((i) => i.sectionCode === 'B' && /bobot/.test(i.message)));
 });
+const apiConfigUrl = new URL('../src/lib/apiConfig.js', import.meta.url).href;
 const storeSource = (await readFile(new URL('../src/features/kpi/kpiWorkflowStore.js', import.meta.url), 'utf8'))
   .replace("import { MOCK_ACCOUNTS } from '../auth/authAccounts';", `const MOCK_ACCOUNTS = [
     {email:'one@test.id',name:'Satu',role:'kpi_only'},
     {email:'two@test.id',name:'Dua',role:'kpi_only'},
     {email:'ppa@itpln.ac.id',name:'Operator PPA',unit:'Pusat Pelayanan Akademik (PPA)',role:'kpi_only',picCodes:['PPA']},
     {email:'bakt@itpln.ac.id',name:'Operator BAKT',unit:'Biro Akuntansi (BAKT)',role:'kpi_only',picCodes:['BAKT']}];`)
+  .replace(/['"]\.\.\/\.\.\/lib\/apiConfig(?:\.js)?['"]/g, JSON.stringify(apiConfigUrl))
   .replace("'./kpiSchema'", JSON.stringify(schemaUrl));
 const store = await import(`data:text/javascript;base64,${Buffer.from(storeSource).toString('base64')}`);
 const memory = new Map();
@@ -609,6 +611,7 @@ test('Reject bukti otomatis membuka NEEDS_REVISION, kirim ulang mempertahankan V
   });
   const workflowDataUrl = toDataModule('src/features/kpi/kpiWorkflowStore.js', {
     "'../auth/authAccounts'": JSON.stringify(authUrl),
+    "'../../lib/apiConfig'": JSON.stringify(apiConfigUrl),
     "'./kpiSchema'": JSON.stringify(schemaDataUrl),
   });
   const {
@@ -1081,7 +1084,7 @@ test('capaian >100% tidak dikunci, ambang warna Hijau/Kuning/Merah, sinkronisasi
 test('Pemisahan Unit PRP vs Admin, Notifikasi Submit Otomatis, Batal Sahkan, Penyembunyian Data SPI Sebelum Validasi, Input Mandiri KPI SPI (D_6), dan Penundaan Periode 2027', async () => {
   memory.clear();
   const { KPI_SECTIONS_CONFIG } = await import('../src/features/kpi/kpiTemplateConfig.js');
-  const { normalizeKpiSections } = await import(schemaUrl);
+  const { normalizeKpiSections, computeKpiExcelRowMap } = await import(schemaUrl);
   const sections = normalizeKpiSections(KPI_SECTIONS_CONFIG);
 
   const adminActor = {
@@ -1230,4 +1233,44 @@ test('Pemisahan Unit PRP vs Admin, Notifikasi Submit Otomatis, Batal Sahkan, Pen
     { notes: { D_6: 'PKPT tuntas 100%' } },
   );
   assert.equal(spiSub.status, 'SUBMITTED');
+
+  // 7. Regresi koordinat endRow, PDF bukti 1.4 valid, penalti preset 100% = 0, dan alur REJECTED -> SUBMITTED
+  const rowMapCheck = computeKpiExcelRowMap(form.sections);
+  const itemA1aInfo = rowMapCheck.itemRowInfo.get('A_1a');
+  assert.ok(itemA1aInfo && Number.isFinite(itemA1aInfo.endRow) && itemA1aInfo.endRow >= itemA1aInfo.startRow);
+
+  const validPdfUrl = store.buildValidKpiPdfDataUrl('Bukti Uji Regresi KPI');
+  assert.match(validPdfUrl, /^data:application\/pdf;base64,/);
+  const pdfRaw = Buffer.from(validPdfUrl.split(',')[1], 'base64').toString('latin1');
+  assert.ok(pdfRaw.startsWith('%PDF-1.4') && pdfRaw.includes('xref') && pdfRaw.includes('%%EOF'));
+
+  const penaltyPreset100 = computeKpiItem(
+    {
+      id: 'D_PEN_TEST',
+      no: '99',
+      indikator: 'Kepatuhan Preset Penalti',
+      bobot: -2.5,
+      targetNum: 100,
+      calcType: 'single_target',
+      subrows: [{ key: 'pen_val', label: 'Kepatuhan' }],
+    },
+    { pen_val: '100' },
+    true,
+  );
+  assert.equal(penaltyPreset100.ratioPercent, 100);
+  assert.equal(penaltyPreset100.weightedScore, 0);
+
+  const rejectedSpi = store.reviewUnitKpi(form.id, spiSelfActor.email, 'REJECTED', 'Lengkapi lampiran halaman tanda tangan', adminActor);
+  assert.equal(rejectedSpi.status, 'REJECTED');
+  store.saveUnitKpiDraft(form.id, spiSelfActor, {
+    values: { d_6_spi_val: '100' },
+    notes: { D_6: 'Lampiran tanda tangan telah dilengkapi' },
+  });
+  const resubmittedAfterReject = store.submitUnitKpi(
+    form.id,
+    spiSelfActor,
+    { d_6_spi_val: '100' },
+    { notes: { D_6: 'Lampiran tanda tangan telah dilengkapi' } },
+  );
+  assert.equal(resubmittedAfterReject.status, 'SUBMITTED');
 });

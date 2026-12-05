@@ -1,21 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { createPortal } from 'react-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   BookOpen,
   Calendar,
   CheckCircle2,
+  Download,
+  ExternalLink,
   Eye,
   FileSpreadsheet,
   FileText,
   PenLine,
   Printer,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
 import { useAuth } from '../../auth/hooks/useAuth';
+import { runArchitecturalMotion } from '../../../lib/smoothScroll';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
 import { KPI_SECTIONS_CONFIG } from '../../kpi/kpiTemplateConfig';
 import {
@@ -45,10 +48,265 @@ import {
   downloadKpiExcelViaBackend,
   downloadKpiPdfViaBackend,
 } from '../../../lib/reportClient';
-import KPIDataEntrySheet, { EvidencePreviewModal } from '../../kpi/components/KPIDataEntrySheet';
+import KPIDataEntrySheet from '../../kpi/components/KPIDataEntrySheet';
 import SPIAuditWorkspace from '../../kpi/components/SPIAuditWorkspace';
 
-gsap.registerPlugin(ScrollTrigger);
+function formatItemExcelCoord(itemExcelMeta) {
+  const startRow = itemExcelMeta?.startRow;
+  if (!startRow) return '-';
+  const endRow =
+    itemExcelMeta?.subRows?.[itemExcelMeta.subRows.length - 1]
+    ?? itemExcelMeta?.endRow
+    ?? startRow;
+  return endRow > startRow ? `E${startRow}:E${endRow}` : `E${startRow}`;
+}
+
+function resolveMatchingPeriodYear(rawPeriod, periodList) {
+  if (!rawPeriod) return '';
+  const trimmed = String(rawPeriod).trim();
+  if (!trimmed) return '';
+  const exact = periodList.find(
+    (p) => String(p.year || '') === trimmed || String(p.id || '') === trimmed,
+  );
+  if (exact) return String(exact.year || exact.id);
+  const slashSuffix = periodList.find(
+    (p) => String(p.year || '').endsWith(`/${trimmed}`) || String(p.id || '').endsWith(`/${trimmed}`),
+  );
+  return slashSuffix ? String(slashSuffix.year || slashSuffix.id) : trimmed;
+}
+
+function DashboardEvidencePreviewModal({ evidence, onClose }) {
+  const dialogRef = useRef(null);
+  const iframeRef = useRef(null);
+
+  const rawSrc = evidence?.dataUrl || evidence?.fileDataUrl || evidence?.url || evidence?.href || '';
+  const nameHint = `${evidence?.fileName || ''} ${evidence?.label || ''} ${rawSrc}`;
+  const isPdf = Boolean(
+    evidence
+    && (
+      evidence.mimeType === 'application/pdf'
+      || /^data:application\/pdf/i.test(rawSrc)
+      || /\.pdf(\?|#|$)/i.test(nameHint)
+    ),
+  );
+  const isImage = Boolean(
+    evidence
+    && !isPdf
+    && (
+      (typeof evidence.mimeType === 'string' && evidence.mimeType.startsWith('image/'))
+      || /^data:image\//i.test(rawSrc)
+      || /\.(png|jpe?g|webp|gif|svg)(\?|#|$)/i.test(nameHint)
+    ),
+  );
+
+  const resolvedSrc = useMemo(() => {
+    if (!evidence || !rawSrc) return '';
+    if (isPdf && /^data:application\/pdf;base64,/i.test(rawSrc)) {
+      try {
+        const base64Part = rawSrc.split(',')[1] || '';
+        const binary = window.atob(base64Part);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: 'application/pdf' });
+        return URL.createObjectURL(blob);
+      } catch {
+        return rawSrc;
+      }
+    }
+    return rawSrc;
+  }, [evidence, rawSrc, isPdf]);
+
+  useEffect(() => {
+    if (!resolvedSrc || !resolvedSrc.startsWith('blob:')) return undefined;
+    return () => {
+      URL.revokeObjectURL(resolvedSrc);
+    };
+  }, [resolvedSrc]);
+
+  useEffect(() => {
+    if (!evidence) return undefined;
+    const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusDialog = () => {
+      dialogRef.current?.focus({ preventScroll: true });
+    };
+    const raf = requestAnimationFrame(focusDialog);
+
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (prevActive && typeof prevActive.focus === 'function') {
+        prevActive.focus({ preventScroll: true });
+      }
+    };
+  }, [evidence, onClose]);
+
+  if (!evidence || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 1600,
+        background: 'rgba(6, 44, 61, 0.56)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '1rem',
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dash-ev-preview-title"
+        tabIndex={-1}
+        style={{
+          width: 'min(920px, 100%)',
+          maxHeight: '90dvh',
+          background: '#FFFFFF',
+          border: '1px solid #094E68',
+          borderRadius: '8px',
+          boxShadow: '0 24px 48px rgba(7, 37, 52, 0.24)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          color: '#072534',
+        }}
+      >
+        <div
+          style={{
+            padding: '0.95rem 1.2rem',
+            borderBottom: '1px solid #CBD5E1',
+            background: '#F7FAFB',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ minWidth: 0, flex: '1 1 240px' }}>
+            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 800, color: '#094E68', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+              PRATINJAU BUKTI CAPAIAN KPI · {evidence.status === 'VERIFIED' ? 'TERVERIFIKASI' : 'DOKUMEN EVIDEN'}
+            </div>
+            <h2
+              id="dash-ev-preview-title"
+              style={{
+                margin: '0.2rem 0 0',
+                fontFamily: 'Outfit, sans-serif',
+                fontSize: '1.02rem',
+                fontWeight: 800,
+                color: '#072534',
+                overflowWrap: 'anywhere',
+              }}
+            >
+              {evidence.label || evidence.fileName || 'Dokumen Bukti Eviden'}
+            </h2>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+            {rawSrc && (
+              <a
+                href={resolvedSrc || rawSrc}
+                download={evidence.kind === 'file' ? (evidence.fileName || evidence.label || 'bukti-kpi') : undefined}
+                target={evidence.kind === 'file' ? undefined : '_blank'}
+                rel={evidence.kind === 'file' ? undefined : 'noopener noreferrer'}
+                className="gov-button"
+                style={{ minHeight: '44px', textDecoration: 'none' }}
+              >
+                {evidence.kind === 'file' ? <Download size={14} /> : <ExternalLink size={14} />}
+                <span>{evidence.kind === 'file' ? 'Unduh Berkas' : 'Buka Tautan'}</span>
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="gov-button"
+              aria-label="Tutup pratinjau bukti"
+              style={{ minHeight: '44px' }}
+            >
+              <X size={15} />
+              <span>Tutup (Esc)</span>
+            </button>
+          </div>
+        </div>
+
+        <div style={{ padding: '1rem', overflowY: 'auto', flex: 1, background: '#EDF3F6', minHeight: '320px', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+          {evidence.adminComment && (
+            <div style={{ padding: '0.65rem 0.85rem', borderRadius: '6px', background: '#FFFBEB', border: '1px solid #D97706', color: '#78350F', fontSize: '0.76rem', fontWeight: 600 }}>
+              Catatan Admin: {evidence.adminComment}
+            </div>
+          )}
+
+          {isImage && resolvedSrc ? (
+            <div style={{ background: '#FFFFFF', borderRadius: '6px', border: '1px solid #CBD5E1', padding: '0.75rem', display: 'grid', placeItems: 'center' }}>
+              <img
+                src={resolvedSrc}
+                alt={evidence.label || 'Pratinjau bukti gambar'}
+                style={{ maxHeight: '66dvh', width: 'auto', maxWidth: '100%', objectFit: 'contain' }}
+              />
+            </div>
+          ) : isPdf && resolvedSrc ? (
+            <iframe
+              ref={iframeRef}
+              title={`Pratinjau PDF ${evidence.label || 'Bukti KPI'}`}
+              src={resolvedSrc}
+              tabIndex={-1}
+              onLoad={() => {
+                if (document.activeElement === iframeRef.current) {
+                  dialogRef.current?.focus({ preventScroll: true });
+                }
+              }}
+              style={{
+                width: '100%',
+                height: '66dvh',
+                border: '1px solid #CBD5E1',
+                borderRadius: '6px',
+                background: '#FFFFFF',
+              }}
+            />
+          ) : rawSrc ? (
+            <div style={{ padding: '2rem 1.25rem', background: '#FFFFFF', borderRadius: '6px', border: '1px solid #CBD5E1', textAlign: 'center' }}>
+              <p style={{ margin: '0 0 0.85rem', fontSize: '0.84rem', color: '#334155', overflowWrap: 'anywhere' }}>
+                Tautan bukti eksternal: <strong>{rawSrc}</strong>
+              </p>
+              <a
+                href={rawSrc}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ent-btn ent-btn-primary"
+                style={{ minHeight: '44px', textDecoration: 'none' }}
+              >
+                <ExternalLink size={14} />
+                <span>Buka Dokumen di Tab Baru</span>
+              </a>
+            </div>
+          ) : (
+            <div style={{ padding: '2rem 1.25rem', background: '#FFFFFF', borderRadius: '6px', border: '1px solid #CBD5E1', textAlign: 'center', color: '#475569', fontSize: '0.84rem' }}>
+              Berkas pratinjau tidak tersedia pada rekaman ini.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
 
 const STATUS_LABELS = {
   EMPTY: 'Belum Mengirim',
@@ -62,9 +320,11 @@ const STATUS_LABELS = {
 
 export default function Dashboard({ mode = 'unit-dashboard' }) {
   const { currentUser } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlPeriod = searchParams.get('period');
   const [tick, setTick] = useState(0);
   const [previewEv, setPreviewEv] = useState(null);
-  const [exportNotice, setExportNotice] = useState('');
+  const [exportStatus, setExportStatus] = useState(null);
   const dashRef = useRef(null);
 
   const periods = useMemo(() => {
@@ -80,8 +340,27 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
     [periods],
   );
 
-  const [selectedYear, setSelectedYear] = useState(() => activePeriod?.year || activePeriod?.id || '2026');
+  const matchedUrlYear = useMemo(
+    () => resolveMatchingPeriodYear(urlPeriod, periods),
+    [urlPeriod, periods],
+  );
+  const [manualSelectedYear, setManualSelectedYear] = useState(
+    () => activePeriod?.year || activePeriod?.id || '2026',
+  );
+  const selectedYear = matchedUrlYear || manualSelectedYear;
   const [kpiLiveMetrics, setKpiLiveMetrics] = useState(null);
+
+  const handlePeriodChange = (nextPeriod) => {
+    setManualSelectedYear(nextPeriod);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set('period', nextPeriod);
+        return next;
+      },
+      { replace: true },
+    );
+  };
 
   useEffect(() => {
     ensureDefaultKpiDistribution(KPI_SECTIONS_CONFIG, '2026', { silent: true });
@@ -151,9 +430,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
           ? getKpiAchievementMeta(computed.ratioPercent, { isPenaltySection: Boolean(sec.isPenaltySection) })
           : { tier: 'empty', label: 'Belum Diisi', color: '#475569', needsEvaluation: false };
         const rowExcel = excelRowMap.itemRowInfo.get(item.id);
-        const excelCoord = rowExcel
-          ? (rowExcel.startRow === rowExcel.endRow ? `E${rowExcel.startRow}` : `E${rowExcel.startRow}:E${rowExcel.endRow}`)
-          : '-';
+        const excelCoord = formatItemExcelCoord(rowExcel);
         const picRoles = resolveItemPicRoles(item);
         const rowEv = [
           ...evidence.filter((e) => e.indicatorId === item.id),
@@ -232,14 +509,27 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
     };
   }, [currentUser, effectiveYear, resolvedMode, tick]);
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
-    gsap.fromTo(
-      '.dash-header-anim',
-      { y: 10, opacity: 0 },
-      { y: 0, opacity: 1, duration: 0.45, stagger: 0.04, ease: 'expo.out', clearProps: 'transform' },
-    );
-  }, { dependencies: [resolvedMode, effectiveYear], scope: dashRef });
+  const hasUnitAnalytics = Boolean(unitAnalytics);
+  useEffect(() => {
+    const root = dashRef.current;
+    if (!root) return undefined;
+    if (resolvedMode !== 'unit-dashboard') {
+      const heads = gsap.utils.toArray('.dash-anim-head', root);
+      if (heads.length) {
+        gsap.set(heads, { opacity: 1, clearProps: 'transform' });
+      }
+      return undefined;
+    }
+    return runArchitecturalMotion(root, {
+      maskRevealSelector: '.dash-title-line',
+      heroSelector: '.dash-anim-head',
+      revealGroups: [
+        { selector: '.dash-anim-card', stagger: 0.055 },
+        { selector: '.dash-anim-section', stagger: 0.06 },
+      ],
+      odometerSelector: '.dash-unit-odometer',
+    });
+  }, [resolvedMode, effectiveYear, hasUnitAnalytics]);
 
   const picLabel = (currentUser?.picCodes || []).join(', ') || currentUser?.unit || 'KPI';
 
@@ -260,7 +550,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
   return (
     <div ref={dashRef} style={{ display: 'flex', flexDirection: 'column', paddingBottom: '3rem', color: '#072534' }}>
       <div
-        className="dash-header-anim"
+        className="dash-header-anim dash-anim-head"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -290,9 +580,10 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
             <Calendar size={14} color="#0E7480" aria-hidden="true" />
             <select
+              name="dashboard_period_filter"
               aria-label="Pilih periode evaluasi KPI"
               value={effectiveYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
+              onChange={(e) => handlePeriodChange(e.target.value)}
               style={{
                 minHeight: '44px',
                 padding: '0.35rem 0.65rem',
@@ -327,7 +618,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
       </div>
 
       <div
-        className="dash-header-anim"
+        className="dash-header-anim dash-anim-head"
         style={{
           padding: '1.5rem 0 1.35rem',
           display: 'flex',
@@ -350,8 +641,8 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               color: '#072534',
             }}
           >
-            <span style={{ display: 'block' }}>{titlePrimary}</span>
-            <span style={{ display: 'block', color: '#094E68' }}>{titleSecondary}</span>
+            <span className="dash-title-line" style={{ display: 'block' }}>{titlePrimary}</span>
+            <span className="dash-title-line" style={{ display: 'block', color: '#094E68' }}>{titleSecondary}</span>
           </h1>
           <p style={{ margin: '0.65rem 0 0', fontSize: '0.88rem', color: '#334155', maxWidth: '680px', lineHeight: 1.6 }}>
             {resolvedMode === 'spi-rekap'
@@ -378,13 +669,13 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
             </>
           )}
           {resolvedMode === 'unit-input' && !isSpi && (
-            <Link to="/internal/dashboard" className="ent-btn" style={{ minHeight: '44px', textDecoration: 'none' }}>
+            <Link to={`/internal/dashboard?period=${encodeURIComponent(effectiveYear)}`} className="ent-btn" style={{ minHeight: '44px', textDecoration: 'none' }}>
               <ShieldCheck size={15} />
               <span>Dashboard KPI Unit</span>
             </Link>
           )}
           {resolvedMode === 'spi-input' && (
-            <Link to="/internal/spi-rekap" className="ent-btn" style={{ minHeight: '44px', textDecoration: 'none' }}>
+            <Link to={`/internal/spi-rekap?period=${encodeURIComponent(effectiveYear)}`} className="ent-btn" style={{ minHeight: '44px', textDecoration: 'none' }}>
               <FileText size={15} />
               <span>Rekapitulasi Seluruh Unit</span>
             </Link>
@@ -397,7 +688,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
           <SPIAuditWorkspace
             period={effectiveYear}
             isPeriodOpen={isPeriodOpen}
-            onPeriodChange={setSelectedYear}
+            onPeriodChange={handlePeriodChange}
           />
         </div>
       ) : resolvedMode === 'spi-input' || resolvedMode === 'unit-input' ? (
@@ -452,6 +743,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
           {(unitAnalytics.effectiveStatus === 'NEEDS_REVISION' || unitAnalytics.activeRevisions.length > 0) && (
             <div
               role="alert"
+              className="dash-anim-section"
               style={{
                 padding: '1rem 1.2rem',
                 borderRadius: '8px',
@@ -487,9 +779,20 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
             </div>
           )}
 
-          {exportNotice && (
-            <div role="status" style={{ padding: '0.7rem 1rem', borderRadius: '6px', background: '#F0FDF4', border: '1px solid #86EFAC', color: '#14532D', fontSize: '0.78rem', fontWeight: 700 }}>
-              {exportNotice}
+          {exportStatus && (
+            <div
+              role={exportStatus.ok ? 'status' : 'alert'}
+              style={{
+                padding: '0.7rem 1rem',
+                borderRadius: '6px',
+                background: exportStatus.ok ? '#F0FDF4' : '#FEF2F2',
+                border: `1px solid ${exportStatus.ok ? '#166534' : '#B91C1C'}`,
+                color: exportStatus.ok ? '#14532D' : '#7F1D1D',
+                fontSize: '0.78rem',
+                fontWeight: 700,
+              }}
+            >
+              {exportStatus.message}
             </div>
           )}
 
@@ -503,7 +806,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               overflow: 'hidden',
             }}
           >
-            <div style={{ padding: '1.1rem 1.2rem', borderRight: '1px solid #D8E4EA' }}>
+            <div className="dash-anim-card" style={{ padding: '1.1rem 1.2rem', borderRight: '1px solid #D8E4EA' }}>
               <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: '#0E7480' }}>
                 STATUS PENGAJUAN UNIT
               </span>
@@ -515,11 +818,16 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               </div>
             </div>
 
-            <div style={{ padding: '1.1rem 1.2rem', borderRight: '1px solid #D8E4EA' }}>
+            <div className="dash-anim-card" style={{ padding: '1.1rem 1.2rem', borderRight: '1px solid #D8E4EA' }}>
               <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: '#0E7480' }}>
                 SKOR CAPAIAN INTERNAL UNIT
               </span>
-              <div style={{ fontFamily: 'Outfit, sans-serif', fontSize: '1.9rem', fontWeight: 800, color: '#094E68', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}>
+              <div
+                className="dash-unit-odometer"
+                data-target={Number(unitAnalytics.totalScore || 0)}
+                data-decimals="2"
+                style={{ fontFamily: 'Outfit, sans-serif', fontSize: '1.9rem', fontWeight: 800, color: '#094E68', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}
+              >
                 {formatIndonesianNumber(unitAnalytics.totalScore, 2)}
               </div>
               <div style={{ fontSize: '0.73rem', color: '#475569' }}>
@@ -527,7 +835,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               </div>
             </div>
 
-            <div style={{ padding: '1.1rem 1.2rem', borderRight: '1px solid #D8E4EA' }}>
+            <div className="dash-anim-card" style={{ padding: '1.1rem 1.2rem', borderRight: '1px solid #D8E4EA' }}>
               <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: '#166534' }}>
                 MEMENUHI TARGET (&gt;=100%)
               </span>
@@ -539,7 +847,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               </div>
             </div>
 
-            <div style={{ padding: '1.1rem 1.2rem' }}>
+            <div className="dash-anim-card" style={{ padding: '1.1rem 1.2rem' }}>
               <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: '#B91C1C' }}>
                 PERLU EVALUASI (&lt;100%)
               </span>
@@ -552,7 +860,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
             </div>
           </div>
 
-          <section className="gov-table" aria-label="Ringkasan Indikator KPI Unit">
+          <section className="gov-table dash-anim-section" aria-label="Ringkasan Indikator KPI Unit">
             <div className="gov-table-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
               <div>
                 <h2>Matriks Pemantauan Indikator KPI Unit ({picLabel})</h2>
@@ -564,16 +872,35 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                   className="ent-btn"
                   style={{ minHeight: '44px' }}
                   onClick={async () => {
-                    await downloadKpiExcelViaBackend({
-                      period: effectiveYear,
-                      title: `Laporan KPI Unit ${currentUser?.unit || picLabel} Periode ${effectiveYear}`,
-                      unitLabel: currentUser?.unit || picLabel,
-                      sections: unitAnalytics.sections,
-                      values: unitAnalytics.mergedValues,
-                      notes: unitAnalytics.mergedNotes,
-                      evidence: unitAnalytics.evidence,
-                    });
-                    setExportNotice('Berkas Excel KPI Unit berhasil diunduh.');
+                    try {
+                      const scope = currentUser?.unit || picLabel;
+                      const res = await downloadKpiExcelViaBackend({
+                        period: effectiveYear,
+                        title: `Laporan KPI Unit ${scope} Periode ${effectiveYear}`,
+                        unitLabel: scope,
+                        scopeLabel: scope,
+                        sections: unitAnalytics.sections,
+                        values: unitAnalytics.mergedValues,
+                        notes: unitAnalytics.mergedNotes,
+                        evidence: unitAnalytics.evidence,
+                      });
+                      if (res?.ok) {
+                        setExportStatus({
+                          ok: true,
+                          message: 'Berkas Excel KPI Unit berhasil diunduh.',
+                        });
+                      } else {
+                        setExportStatus({
+                          ok: false,
+                          message: res?.error || 'Gagal mengunduh berkas laporan Excel.',
+                        });
+                      }
+                    } catch (err) {
+                      setExportStatus({
+                        ok: false,
+                        message: err?.message || 'Gagal mengunduh berkas laporan Excel.',
+                      });
+                    }
                   }}
                 >
                   <FileSpreadsheet size={14} />
@@ -584,16 +911,41 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                   className="ent-btn ent-btn-primary"
                   style={{ minHeight: '44px' }}
                   onClick={async () => {
-                    await downloadKpiPdfViaBackend({
-                      period: effectiveYear,
-                      title: `Laporan Evaluasi KPI Unit ${currentUser?.unit || picLabel} - Periode ${effectiveYear}`,
-                      unitLabel: currentUser?.unit || picLabel,
-                      sections: unitAnalytics.sections,
-                      values: unitAnalytics.mergedValues,
-                      notes: unitAnalytics.mergedNotes,
-                      evidence: unitAnalytics.evidence,
-                    });
-                    setExportNotice('Dokumen PDF Laporan KPI Unit berhasil diunduh.');
+                    try {
+                      const scope = currentUser?.unit || picLabel;
+                      const res = await downloadKpiPdfViaBackend({
+                        period: effectiveYear,
+                        title: `Laporan Evaluasi KPI Unit ${scope} - Periode ${effectiveYear}`,
+                        unitLabel: scope,
+                        scopeLabel: scope,
+                        sections: unitAnalytics.sections,
+                        values: unitAnalytics.mergedValues,
+                        notes: unitAnalytics.mergedNotes,
+                        evidence: unitAnalytics.evidence,
+                      });
+                      if (res?.ok) {
+                        setExportStatus({
+                          ok: true,
+                          message: 'Dokumen PDF Laporan KPI Unit berhasil diunduh.',
+                        });
+                      } else {
+                        setExportStatus({
+                          ok: false,
+                          message: `${res?.error || 'Gagal mengunduh berkas laporan PDF.'} Membuka dialog cetak peramban sebagai cadangan.`,
+                        });
+                        if (typeof window !== 'undefined' && typeof window.print === 'function') {
+                          window.print();
+                        }
+                      }
+                    } catch (err) {
+                      setExportStatus({
+                        ok: false,
+                        message: `${err?.message || 'Gagal mengunduh berkas laporan PDF.'} Membuka dialog cetak peramban sebagai cadangan.`,
+                      });
+                      if (typeof window !== 'undefined' && typeof window.print === 'function') {
+                        window.print();
+                      }
+                    }
                   }}
                 >
                   <Printer size={14} />
@@ -628,7 +980,9 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                       <tr key={row.id} style={{ borderTop: '1px solid #D8E4EA', background: row.revComment ? '#FFFBEB' : '#FFFFFF' }}>
                         <td style={{ padding: '0.7rem 0.8rem', fontFamily: 'var(--ent-mono)', whiteSpace: 'nowrap' }}>
                           <strong style={{ color: '#094E68', display: 'block' }}>{row.code}</strong>
-                          <span style={{ fontSize: '0.65rem', color: '#475569', fontWeight: 700 }}>[{row.excelCoord}]</span>
+                          <span style={{ fontSize: '0.65rem', color: '#475569', fontWeight: 700 }}>
+                            {row.excelCoord === '-' ? '-' : `[${row.excelCoord}]`}
+                          </span>
                         </td>
                         <td style={{ padding: '0.7rem 0.8rem', minWidth: '220px' }}>
                           <div style={{ fontWeight: 700, color: '#072534', lineHeight: 1.45 }}>{row.indikator}</div>
@@ -695,10 +1049,9 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
         </div>
       ) : null}
 
-      <EvidencePreviewModal
+      <DashboardEvidencePreviewModal
         evidence={previewEv}
         onClose={() => setPreviewEv(null)}
-        adminActions={null}
       />
     </div>
   );

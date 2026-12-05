@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   BookOpen,
@@ -11,6 +12,8 @@ import {
   Undo2,
 } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
+import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
+import { runArchitecturalMotion } from '../../../lib/smoothScroll';
 
 const EXCEL_COORD_GUIDE = [
   { col: 'A', name: 'Nomor Indikator', example: 'A3 = 1a', desc: 'Kode urut indikator pada perspektif A, B, C, atau D.' },
@@ -28,6 +31,7 @@ const EXCEL_COORD_GUIDE = [
 
 export default function UserManual() {
   const { currentUser } = useAuth();
+  const pageRef = useRef(null);
   const isAdmin = currentUser?.role === 'superadmin_prp';
   const isSpi = currentUser?.role === 'spi';
   const roleLabel = isAdmin
@@ -36,8 +40,19 @@ export default function UserManual() {
       ? 'Satuan Pengawasan Intern (SPI)'
       : `Unit Kerja (${(currentUser?.picCodes || []).join(', ') || currentUser?.unit || 'PIC'})`;
 
+  useEffect(() => {
+    if (!pageRef.current) return undefined;
+    return runArchitecturalMotion(pageRef.current, {
+      heroSelector: '.manual-hero-item',
+      revealGroups: [
+        { selector: '.manual-card', stagger: 0.055 },
+        { selector: '.manual-section', stagger: 0.06 },
+      ],
+    });
+  }, []);
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', paddingBottom: '2.5rem', color: '#072534' }}>
+    <div ref={pageRef} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', paddingBottom: '2.5rem', color: '#072534' }}>
       <header
         style={{
           paddingBottom: '1.25rem',
@@ -49,7 +64,7 @@ export default function UserManual() {
           gap: '1rem',
         }}
       >
-        <div>
+        <div className="manual-hero-item">
           <div
             style={{
               display: 'inline-flex',
@@ -83,7 +98,7 @@ export default function UserManual() {
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <div className="manual-hero-item" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {isAdmin ? (
             <Link to="/internal/admin/governance?tab=submissions" className="ent-btn ent-btn-primary" style={{ minHeight: '44px', textDecoration: 'none' }}>
               <ShieldCheck size={15} />
@@ -124,6 +139,7 @@ export default function UserManual() {
         }}
       >
         <article
+          className="manual-card"
           style={{
             padding: '1.2rem',
             borderRadius: '8px',
@@ -141,7 +157,7 @@ export default function UserManual() {
             Penginputan Mandiri &amp; Bukti Eviden
           </h2>
           <ul style={{ margin: 0, paddingLeft: '1.15rem', fontSize: '0.8rem', color: '#334155', lineHeight: 1.6 }}>
-            <li>Memiliki 4 menu standar: <strong>Buku Panduan</strong>, <strong>Profil Unit</strong>, <strong>Inputan KPI</strong>, dan <strong>Dashboard KPI Unit</strong>.</li>
+            <li>Memiliki 4 menu terurut pada bilah sisi: <strong>1. Dashboard KPI Unit</strong>, <strong>2. Inputan KPI</strong>, <strong>3. Profil Unit</strong>, dan <strong>4. Buku Panduan</strong>.</li>
             <li>Isi angka realisasi pada kolom <strong>[E] Isian</strong> khusus indikator yang ditugaskan ke kode PIC Utama unit Anda.</li>
             <li>Wajib melampirkan dokumen bukti dukung (PDF/PNG/JPG/WEBP maks. 2,5 MB atau tautan HTTPS cloud) sebelum menekan tombol <strong>Submit ke Sistem Pusat</strong>.</li>
             <li>Jika Admin mengirim catatan revisi bukti atau baris, notifikasi muncul seketika dan draf terbuka kembali untuk diperbaiki.</li>
@@ -149,6 +165,7 @@ export default function UserManual() {
         </article>
 
         <article
+          className="manual-card"
           style={{
             padding: '1.2rem',
             borderRadius: '8px',
@@ -174,6 +191,7 @@ export default function UserManual() {
         </article>
 
         <article
+          className="manual-card"
           style={{
             padding: '1.2rem',
             borderRadius: '8px',
@@ -191,7 +209,7 @@ export default function UserManual() {
             Rekap Tervalidasi &amp; Input Mandiri KPI SPI
           </h2>
           <ul style={{ margin: 0, paddingLeft: '1.15rem', fontSize: '0.8rem', color: '#334155', lineHeight: 1.6 }}>
-            <li>Memiliki 3 menu khusus: <strong>Buku Panduan</strong>, <strong>Input Mandiri KPI SPI</strong>, dan <strong>Dashboard Rekapitulasi Capaian &amp; Eviden Seluruh Unit</strong>.</li>
+            <li>Memiliki 4 menu terurut pada bilah sisi: <strong>1. Dashboard Rekapitulasi Capaian &amp; Eviden Seluruh Unit</strong>, <strong>2. Input Mandiri KPI SPI</strong>, <strong>3. Profil Unit</strong>, dan <strong>4. Buku Panduan</strong>.</li>
             <li>Data capaian dan berkas eviden unit lain <strong>disembunyikan sepenuhnya</strong> sebelum disahkan oleh Admin.</li>
             <li>Setelah disahkan Admin, SPI dapat melakukan pratinjau eviden, mengunduh berkas, serta mengekspor rekapitulasi ke format <strong>Excel (.xls)</strong> dan <strong>PDF (.pdf)</strong>.</li>
             <li>Melalui <strong>Input Mandiri KPI SPI</strong>, SPI melaporkan target indikator kinerja unit SPI sendiri.</li>
@@ -200,6 +218,7 @@ export default function UserManual() {
       </section>
 
       <section
+        className="manual-section"
         aria-label="Standar Evaluasi Capaian dan Eviden"
         style={{
           display: 'grid',
@@ -242,23 +261,24 @@ export default function UserManual() {
         </div>
       </section>
 
-      <section className="gov-table" aria-label="Referensi Koordinat Sel Excel Tabel Dinamis">
+      <section className="gov-table manual-section" aria-label="Referensi Koordinat Sel Excel Tabel Dinamis">
         <div className="gov-table-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
           <div>
             <h2>Referensi Koordinat Kolom &amp; Baris Excel (A s.d. L)</h2>
             <span>Struktur sel pada Desainer Tabel KPI dan Lembar Input disinkronkan dengan koordinat Excel (Baris 1 = Header Tabel, Baris 2 = Header Bagian A, Baris 3 = Indikator pertama E3)</span>
           </div>
-          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', fontSize: '0.72rem', fontWeight: 700, color: '#094E68' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.35rem 0.65rem', borderRadius: '6px', background: '#EDF3F6', border: '1px solid #B8CAD4' }}>
-              <FileSpreadsheet size={13} /> Ekspor Excel (.xls)
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.35rem 0.65rem', borderRadius: '6px', background: '#EDF3F6', border: '1px solid #B8CAD4' }}>
-              <Printer size={13} /> Ekspor PDF Backend (.pdf)
-            </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap', fontSize: '0.73rem', fontWeight: 800, color: '#094E68', fontFamily: 'var(--ent-mono)' }}>
+            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }}>
+              <FileSpreadsheet size={14} aria-hidden="true" /> FORMAT EKSPOR: EXCEL (.XLS)
+            </strong>
+            <span aria-hidden="true" style={{ color: '#64748B' }}>·</span>
+            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }}>
+              <Printer size={14} aria-hidden="true" /> PDF LAPORAN (.PDF)
+            </strong>
           </div>
         </div>
 
-        <div style={{ overflowX: 'auto' }}>
+        <HorizontalTableViewport panLabel="Geser tabel referensi koordinat kolom Excel">
           <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', fontSize: '0.77rem' }}>
             <thead>
               <tr style={{ background: '#EDF3F6', borderBottom: '1px solid #64748B', textAlign: 'left', color: '#072534' }}>
@@ -287,7 +307,7 @@ export default function UserManual() {
               ))}
             </tbody>
           </table>
-        </div>
+        </HorizontalTableViewport>
       </section>
     </div>
   );

@@ -1,80 +1,74 @@
-import { useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowUpRight, BookOpen } from 'lucide-react';
-import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { useGSAP } from '@gsap/react';
-
-gsap.registerPlugin(ScrollTrigger);
-
-const KPI_DOCUMENTS = [
-  {
-    id: '01',
-    name: 'Buku Panduan Operasional Portal KPI ITPLN (Periode 2025/2026)',
-    desc: 'Pedoman penggunaan terstruktur bagi Akun Unit Kerja (4 menu standar), Akun SPI (input mandiri & rekapitulasi pasca-validasi), serta Akun Admin (review, sahkan, & batal sahkan).',
-    to: '/guide',
-    cta: 'Buka SOP KPI',
-    type: 'PANDUAN RESMI',
-    scope: 'Unit · SPI · Admin',
-    edition: 'Periode 2025/2026',
-  },
-  {
-    id: '02',
-    name: 'Spesifikasi Koordinat Sel Excel (A s.d. L) & Ekspor Laporan PDF/Excel',
-    desc: 'Standar pemetaan kolom Excel (E = Target, F = Realisasi, G = Capaian %, I = Skor, J/K = Eviden) beserta generator ekspor lembar laporan PDF A4 Landscape dan Excel resmi dari ruang kerja.',
-    to: '/login',
-    cta: 'Masuk & Ekspor PDF',
-    type: 'INSTRUMEN KPI',
-    scope: 'PDF A4 & Excel (.xls)',
-    edition: 'Standar Target 100%',
-  },
-  {
-    id: '03',
-    name: 'Protokol Verifikasi Bukti Dukung (Eviden) & Audit Trail Sistem',
-    desc: 'Ketentuan unggah dokumen pendukung (sertifikat, laporan, atau tautan penyimpanan cloud HTTPS) yang diverifikasi langsung pada sistem serta pencatatan riwayat waktu login pengguna.',
-    to: '/framework',
-    cta: 'Lihat Siklus PDCA',
-    type: 'TATA KELOLA MUTU',
-    scope: 'SHA-256 Audit Trail',
-    edition: 'SPMI ITPLN',
-  },
-];
+import { BookOpen, FileSpreadsheet, ShieldCheck } from 'lucide-react';
+import { useAuth } from '../../auth/hooks/useAuth';
+import { runArchitecturalMotion } from '../../../lib/smoothScroll';
 
 export default function Documents({ embedded = false }) {
   const mainRef = useRef(null);
   const location = useLocation();
+  const { currentUser } = useAuth();
   const isEmbedded = embedded || location.pathname.startsWith('/internal');
 
-  useGSAP(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      return undefined;
-    }
+  const kpiDocuments = useMemo(() => {
+    const internalWorkspaceUrl =
+      currentUser?.role === 'superadmin_prp'
+        ? '/internal/admin'
+        : currentUser?.role === 'spi'
+          ? '/internal/spi-rekap'
+          : '/internal/dashboard';
 
-    const tl = gsap.timeline({ delay: 0.06, defaults: { ease: 'expo.out' } });
-    tl.fromTo('.doc-badge', { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.65 })
-      .fromTo('.doc-title', { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.85 }, '-=0.45')
-      .fromTo('.doc-desc', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.7 }, '-=0.5');
+    const internalProtocolUrl =
+      currentUser?.role === 'superadmin_prp'
+        ? '/internal/admin/governance?tab=audit'
+        : '/internal/guide';
 
-    const scrollerEl = mainRef.current?.closest('.internal-main-scroll') || undefined;
-    gsap.utils.toArray('.doc-row-container').forEach((row) => {
-      gsap.fromTo(
-        row,
-        { opacity: 0, y: 24 },
-        {
-          opacity: 1,
-          y: 0,
-          duration: 0.7,
-          ease: 'power3.out',
-          scrollTrigger: {
-            trigger: row,
-            start: 'top 90%',
-            once: true,
-            ...(scrollerEl ? { scroller: scrollerEl } : {}),
-          },
-        }
-      );
+    return [
+      {
+        id: '01',
+        name: 'Buku Panduan Operasional Portal KPI ITPLN (Periode 2025/2026)',
+        desc: 'Pedoman penggunaan terstruktur bagi Akun Unit Kerja (4 menu utama), Akun SPI (input mandiri & rekapitulasi pasca-validasi), serta Akun Admin (review, sahkan, & batal sahkan).',
+        to: isEmbedded ? '/internal/guide' : '/guide',
+        cta: isEmbedded ? 'Buka Buku Panduan' : 'Buka SOP KPI',
+        icon: BookOpen,
+        type: 'PANDUAN RESMI',
+        scope: 'Unit · SPI · Admin',
+        edition: 'Periode 2025/2026',
+      },
+      {
+        id: '02',
+        name: 'Spesifikasi Koordinat Sel Excel (A s.d. L) & Ekspor Laporan PDF/Excel',
+        desc: 'Standar pemetaan kolom Excel (E = Isian Realisasi, F = Bobot Poin, G = Target 100%, H = Satuan, I = Formula Excel, J = Capaian %, K = Skor, L = Bukti Eviden & Catatan) beserta generator ekspor laporan PDF A4 Landscape dan Excel resmi.',
+        to: isEmbedded ? internalWorkspaceUrl : '/login',
+        cta: isEmbedded ? 'Buka & Ekspor Laporan' : 'Masuk & Ekspor Laporan',
+        icon: FileSpreadsheet,
+        type: 'INSTRUMEN KPI',
+        scope: 'PDF A4 & Excel (.xls)',
+        edition: 'Standar Target 100%',
+      },
+      {
+        id: '03',
+        name: 'Protokol Verifikasi Bukti Dukung (Eviden) & Audit Trail Sistem',
+        desc: 'Ketentuan unggah dokumen pendukung (sertifikat, laporan, atau tautan penyimpanan cloud HTTPS) yang diverifikasi langsung pada sistem serta pencatatan riwayat waktu login pengguna.',
+        to: isEmbedded ? internalProtocolUrl : '/framework',
+        cta: isEmbedded ? (currentUser?.role === 'superadmin_prp' ? 'Buka Audit Trail' : 'Buka Panduan Mutu') : 'Lihat Siklus PDCA',
+        icon: ShieldCheck,
+        type: 'TATA KELOLA MUTU',
+        scope: 'SHA-256 Audit Trail',
+        edition: 'SPMI ITPLN',
+      },
+    ];
+  }, [currentUser?.role, isEmbedded]);
+
+  // Koreografi pengungkapan tajuk katalog spesifikasi, garis kepala tabel, dan baris dokumen KPI.
+  useEffect(() => {
+    if (!mainRef.current) return undefined;
+    return runArchitecturalMotion(mainRef.current, {
+      heroSelector: '.doc-badge, .doc-title, .doc-desc',
+      lineSelector: '.doc-head-rule',
+      revealGroups: [{ selector: '.doc-row-container', stagger: 0.055 }],
     });
-  }, { scope: mainRef });
+  }, []);
 
   return (
     <div
@@ -92,7 +86,6 @@ export default function Documents({ embedded = false }) {
           grid-template-columns: 84px 1fr 200px;
           gap: 1.5rem;
           padding-bottom: 1rem;
-          border-bottom: 2px solid #094E68;
         }
         .doc-row-link {
           display: grid;
@@ -205,60 +198,63 @@ export default function Documents({ embedded = false }) {
               Akses
             </div>
           </div>
+          <div className="doc-head-rule" style={{ height: 2, background: '#094E68', width: '100%' }} />
 
           <div style={{ display: 'flex', flexDirection: 'column' }}>
-            {KPI_DOCUMENTS.map((doc) => (
-              <div key={doc.id} className="doc-row-container">
-                <Link to={isEmbedded && doc.to === '/guide' ? '/internal/guide' : doc.to} className="doc-row-link">
-                  <div
-                    style={{
-                      fontFamily: 'var(--ent-mono)',
-                      fontSize: '1.35rem',
-                      fontWeight: 700,
-                      color: '#0E7480',
-                      lineHeight: 1,
-                    }}
-                  >
-                    {doc.id}.
-                  </div>
-
-                  <div>
-                    <h2
+            {kpiDocuments.map((doc) => {
+              const DocIcon = doc.icon;
+              return (
+                <div key={doc.id} className="doc-row-container">
+                  <Link to={doc.to} className="doc-row-link">
+                    <div
                       style={{
-                        fontSize: 'clamp(1.25rem, 2.4vw, 1.75rem)',
-                        fontWeight: 800,
-                        letterSpacing: '-0.025em',
-                        margin: '0 0 0.55rem',
-                        lineHeight: 1.2,
-                        color: '#072534',
+                        fontFamily: 'var(--ent-mono)',
+                        fontSize: '1.35rem',
+                        fontWeight: 700,
+                        color: '#0E7480',
+                        lineHeight: 1,
                       }}
                     >
-                      {doc.name}
-                    </h2>
-                    <p style={{ fontSize: '0.94rem', color: '#334155', lineHeight: 1.68, margin: '0 0 1rem', maxWidth: 760 }}>
-                      {doc.desc}
-                    </p>
-                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                      <span className="ent-badge ent-badge-info">{doc.type}</span>
-                      <span aria-hidden="true" style={{ color: '#94A3B8', fontWeight: 700 }}>·</span>
-                      <span className="ent-badge">{doc.scope}</span>
-                      <span aria-hidden="true" style={{ color: '#94A3B8', fontWeight: 700 }}>·</span>
-                      <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 600, color: '#475569', letterSpacing: '0.04em' }}>
-                        {doc.edition}
+                      {doc.id}.
+                    </div>
+
+                    <div>
+                      <h2
+                        style={{
+                          fontSize: 'clamp(1.25rem, 2.4vw, 1.75rem)',
+                          fontWeight: 800,
+                          letterSpacing: '-0.025em',
+                          margin: '0 0 0.55rem',
+                          lineHeight: 1.2,
+                          color: '#072534',
+                        }}
+                      >
+                        {doc.name}
+                      </h2>
+                      <p style={{ fontSize: '0.94rem', color: '#334155', lineHeight: 1.68, margin: '0 0 1rem', maxWidth: 760 }}>
+                        {doc.desc}
+                      </p>
+                      <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span className="ent-badge ent-badge-info">{doc.type}</span>
+                        <span aria-hidden="true" style={{ color: '#94A3B8', fontWeight: 700 }}>·</span>
+                        <span className="ent-badge">{doc.scope}</span>
+                        <span aria-hidden="true" style={{ color: '#94A3B8', fontWeight: 700 }}>·</span>
+                        <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 600, color: '#475569', letterSpacing: '0.04em' }}>
+                          {doc.edition}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="doc-dl-wrap" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <span className="doc-dl-btn">
+                        <DocIcon size={14} strokeWidth={2} aria-hidden="true" />
+                        <span>{doc.cta}</span>
                       </span>
                     </div>
-                  </div>
-
-                  <div className="doc-dl-wrap" style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    <span className="doc-dl-btn">
-                      <BookOpen size={15} strokeWidth={2} />
-                      {doc.cta}
-                      <ArrowUpRight size={14} strokeWidth={2} />
-                    </span>
-                  </div>
-                </Link>
-              </div>
-            ))}
+                  </Link>
+                </div>
+              );
+            })}
           </div>
         </div>
       </section>

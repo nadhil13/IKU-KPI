@@ -181,7 +181,7 @@ export function applySecurityHeaders(req, res) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id, X-CSRF-Token');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id, X-CSRF-Token, X-Tab-Isolated');
       res.setHeader('Vary', 'Origin');
     }
   }
@@ -223,9 +223,12 @@ export function extractTokenFromRequest(req, urlObj = null) {
 }
 
 export function getClientIp(req) {
-  const forwarded = req.headers?.['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
+  const trustProxy = process.env.TRUST_PROXY === '1' || Boolean(process.env.VERCEL);
+  if (trustProxy) {
+    const forwarded = req.headers?.['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+      return forwarded.split(',')[0].trim();
+    }
   }
   return req.socket?.remoteAddress || '127.0.0.1';
 }

@@ -1,5 +1,8 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import {
   hashPassword,
@@ -15,6 +18,7 @@ import {
 } from '../backend/src/middleware/rateLimiter.js';
 import {
   getDatabase,
+  closeDatabase,
   verifyAuditChain,
   doesBroadcastMatchUser,
 } from '../backend/src/services/database.js';
@@ -24,7 +28,7 @@ import {
   notifyMatchingRemoteNotifications,
 } from '../src/lib/realtimeSync.js';
 
-function invokeApi(method, url, { body = null, token = '', ip = '127.0.0.1' } = {}) {
+function invokeApi(method, url, { body = null, token = '', ip = '127.0.0.1', headers: extraHeaders = {} } = {}) {
   return new Promise((resolve, reject) => {
     const bodyBuf = body !== null ? Buffer.from(JSON.stringify(body), 'utf8') : null;
     const req = new Readable({
@@ -35,11 +39,15 @@ function invokeApi(method, url, { body = null, token = '', ip = '127.0.0.1' } = 
     });
     req.method = method;
     req.url = url;
+    const normalizedExtra = Object.fromEntries(
+      Object.entries(extraHeaders).map(([k, v]) => [k.toLowerCase(), v]),
+    );
     req.headers = {
       host: 'localhost:8000',
       'content-type': 'application/json',
       'x-forwarded-for': ip,
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...normalizedExtra,
     };
     req.socket = { remoteAddress: ip };
 
@@ -1264,4 +1272,126 @@ test('Deteksi Login Sesi Ganda Realtime, Pemutusan Sesi Lain (revoke-others), Ek
   });
   assert.equal(inlinePdfVerify.status, 200);
   assert.equal(inlinePdfVerify.json.valid, true);
+
+  // 6. Regresi keamanan token logout tidak hidup kembali setelah login berikutnya, CORS X-Tab-Isolated, & confirmedOnly pada ekspor Admin
+  const corsCheck = await invokeApi('OPTIONS', '/api/v1/reports/kpi/pdf', {
+    headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'POST' },
+  });
+  assert.match(corsCheck.headers['access-control-allow-headers'] || '', /X-Tab-Isolated/i);
+
+  const confirmedExcelAdmin = await invokeApi('POST', '/api/v1/reports/kpi/excel', {
+    token: adminToken,
+    body: { period: '2026', confirmedOnly: true, scopeLabel: 'Final Terkonfirmasi' },
+  });
+  assert.equal(confirmedExcelAdmin.status, 200);
+  assert.ok(confirmedExcelAdmin.raw.includes('https://drive.itpln.ac.id/sk-ppa-2026'));
+  assert.equal(confirmedExcelAdmin.raw.includes('https://drive.itpln.ac.id/uptime-bpti-2026'), false);
+  assert.equal(confirmedExcelAdmin.raw.includes("'-"), false);
+
+  const tempLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'bag@itpln.ac.id', password: 'password' },
+  });
+  const revokedToken = tempLogin.json.accessToken;
+  await invokeApi('POST', '/api/v1/auth/logout', { token: revokedToken });
+  // Login akun lain tidak boleh menghapus catatan pencabutan token yang belum kedaluwarsa
+  await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'ppa@itpln.ac.id', password: 'password' },
+  });
+  const useRevokedAfterLogin = await invokeApi('GET', '/api/v1/bootstrap', { token: revokedToken });
+  assert.equal(useRevokedAfterLogin.status, 401);
+
+  // 7. Realtime PWA auto-update version metadata pada /api/v1/health dan /api/v1/realtime/digest
+  const healthRes = await invokeApi('GET', '/api/v1/health');
+  assert.equal(healthRes.status, 200);
+  assert.match(healthRes.headers['cache-control'] || '', /no-store/i);
+  assert.ok(healthRes.json.appVersion && typeof healthRes.json.appVersion.buildId === 'string' && healthRes.json.appVersion.buildId.length > 0);
+
+  const digestRes = await invokeApi('GET', '/api/v1/realtime/digest', { token: adminToken });
+  assert.equal(digestRes.status, 200);
+  assert.match(digestRes.headers['cache-control'] || '', /no-store/i);
+  assert.equal(digestRes.json.appVersion?.buildId, healthRes.json.appVersion.buildId);
+  assert.equal(healthRes.json.database?.integrityOk, true);
+  assert.ok(healthRes.json.database?.tables?.users >= 18);
+
+  // 8. Endpoint publik /api/v1/public/meta, diagnostik Admin /api/v1/system/status & checkpoint, dan persistensi lintas restart DB
+  const publicMetaRes = await invokeApi('GET', '/api/v1/public/meta');
+  assert.equal(publicMetaRes.status, 200);
+  assert.equal(publicMetaRes.json.ok, true);
+  assert.ok(publicMetaRes.json.accountCount >= 18);
+  assert.ok(Array.isArray(publicMetaRes.json.units) && publicMetaRes.json.units.length >= 18);
+  assert.equal(publicMetaRes.json.units.some((u) => 'password' in u || 'password_hash' in u), false);
+  assert.equal(publicMetaRes.json.database?.ready, true);
+
+  const unauthStatus = await invokeApi('GET', '/api/v1/system/status');
+  assert.equal(unauthStatus.status, 401);
+
+  const spiStatus = await invokeApi('GET', '/api/v1/system/status', { token: spiToken });
+  assert.equal(spiStatus.status, 403);
+
+  const adminStatus = await invokeApi('GET', '/api/v1/system/status', { token: adminToken });
+  assert.equal(adminStatus.status, 200);
+  assert.equal(adminStatus.json.ok, true);
+  assert.equal(adminStatus.json.database?.integrityOk, true);
+  assert.equal(adminStatus.json.auditChain?.valid, true);
+
+  const checkpointRes = await invokeApi('POST', '/api/v1/system/checkpoint', { token: adminToken });
+  assert.equal(checkpointRes.status, 200);
+  assert.equal(checkpointRes.json.ok, true);
+  assert.equal(checkpointRes.json.integrity, 'ok');
+  assert.equal(checkpointRes.json.auditChain?.valid, true);
+});
+
+test('Fullstack Alpha Readiness: Persistensi SQLite WAL di Disk Lintas Restart Server & Hydrasi /api/v1/public/meta', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-alpha-db-'));
+  const diskDbPath = path.join(tmpDir, 'performa_alpha.sqlite');
+  try {
+    closeDatabase();
+    getDatabase(diskDbPath);
+
+    const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'admin@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.json.accessToken;
+
+    const persistMarker = `ALPHA_DISK_${Date.now()}`;
+    const pushRes = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        stores: {
+          prp_system_config: {
+            institutionName: `Institut Teknologi PLN (${persistMarker})`,
+            evidenceRequired: true,
+            maintenanceMode: false,
+            minimumPasswordLength: 8,
+          },
+        },
+      },
+    });
+    assert.equal(pushRes.status, 200);
+
+    const cp = await invokeApi('POST', '/api/v1/system/checkpoint', { token: adminToken });
+    assert.equal(cp.status, 200);
+    assert.equal(cp.json.database?.integrityOk, true);
+
+    // Simulasikan restart penuh server Node.js: tutup database dan buka kembali file SQLite yang sama dari disk
+    closeDatabase();
+    getDatabase(diskDbPath);
+
+    const metaAfterRestart = await invokeApi('GET', '/api/v1/public/meta');
+    assert.equal(metaAfterRestart.status, 200);
+    assert.equal(metaAfterRestart.json.ok, true);
+    assert.ok(metaAfterRestart.json.institutionName.includes(persistMarker));
+    assert.ok(metaAfterRestart.json.accountCount >= 18);
+    assert.equal(metaAfterRestart.json.activePeriod?.status, 'Active');
+    assert.equal(verifyAuditChain().valid, true);
+  } finally {
+    closeDatabase();
+    getDatabase(':memory:');
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Abaikan file lock sementara di Windows
+    }
+  }
 });

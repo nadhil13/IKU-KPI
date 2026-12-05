@@ -6,7 +6,10 @@ import { MOCK_ACCOUNTS } from '../src/features/auth/authAccounts.js';
 const moduleUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
 const adminUrl = moduleUrl(await readFile(new URL('../src/features/internal/adminStore.js', import.meta.url), 'utf8'));
 const admin = await import(adminUrl);
-const sessionIsoUrl = moduleUrl(await readFile(new URL('../src/lib/sessionIsolation.js', import.meta.url), 'utf8'));
+const apiConfigUrl = new URL('../src/lib/apiConfig.js', import.meta.url).href;
+const sessionIsoSource = (await readFile(new URL('../src/lib/sessionIsolation.js', import.meta.url), 'utf8'))
+  .replace(/['"]\.\/apiConfig(?:\.js)?['"]/g, JSON.stringify(apiConfigUrl));
+const sessionIsoUrl = moduleUrl(sessionIsoSource);
 const sessionIso = await import(sessionIsoUrl);
 
 const localMemory = new Map();
