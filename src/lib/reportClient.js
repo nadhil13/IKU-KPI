@@ -190,18 +190,22 @@ function normalizeVerifyArgs(rawUrl, kindOrOpts, fileName) {
 export function verifyEvidenceLinkLocally(rawUrl = '', kindOrOpts = 'link', fileName = '') {
   const { url: trimmed, kind, fileName: resolvedFileName } = normalizeVerifyArgs(rawUrl, kindOrOpts, fileName);
 
-  if ((kind === 'file' && (resolvedFileName || trimmed.startsWith('data:'))) || trimmed.startsWith('data:')) {
+  if (
+    (kind === 'file' && (resolvedFileName || trimmed.startsWith('data:') || trimmed.startsWith('/api/v1/evidence/file/')))
+    || trimmed.startsWith('data:')
+    || trimmed.startsWith('/api/v1/evidence/file/')
+  ) {
     return {
       ok: true,
       valid: true,
       https: true,
-      category: 'Berkas Unggahan Sistem',
-      provider: 'Berkas Unggahan Sistem',
+      category: 'Berkas Unggahan Server Terenkripsi',
+      provider: 'Berkas Unggahan Server',
       domain: 'internal.performa.itpln',
-      statusLabel: 'Berkas Terverifikasi',
+      statusLabel: 'Berkas Terverifikasi Server',
       reachable: true,
-      probeNote: 'Berkas bukti tersimpan langsung dan siap ditinjau.',
-      normalizedUrl: '',
+      probeNote: 'Berkas bukti tersimpan terstruktur pada penyimpanan privat server dengan verifikasi SHA-256.',
+      normalizedUrl: trimmed.startsWith('/api/v1/evidence/file/') ? trimmed : '',
       canOpenDirectly: true,
     };
   }

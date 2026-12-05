@@ -6,4 +6,6 @@ node_modules/
 storage/logs/
 storage/private/
 storage/app/private/*.sqlite*
+storage/app/private/uploads/*
+!storage/app/private/uploads/.gitkeep
 coverage/

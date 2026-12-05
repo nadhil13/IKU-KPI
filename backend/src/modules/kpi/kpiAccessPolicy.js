@@ -229,6 +229,8 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
             && prevEv.indicatorId === ev.indicatorId
             && String(prevEv.url || '') === String(ev.url || '')
             && String(prevEv.dataUrl || '') === String(ev.dataUrl || '')
+            && String(prevEv.fileId || '') === String(ev.fileId || '')
+            && String(prevEv.sha256 || '') === String(ev.sha256 || '')
             && String(prevEv.fileName || '') === String(ev.fileName || '');
           const preservedStatus = isUnchangedEvidence && (prevEv.status === 'VERIFIED' || prevEv.status === 'REJECTED')
             ? prevEv.status

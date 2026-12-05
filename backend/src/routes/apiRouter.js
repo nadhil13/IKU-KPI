@@ -48,7 +48,18 @@ import {
   getDatabaseTelemetry,
   runDatabaseCheckpoint,
   getPublicPortalMetadata,
+  getEvidenceFileById,
+  listEvidenceFiles,
 } from '../services/database.js';
+import {
+  saveEvidenceBinaryToDisk,
+  readEvidenceBinaryFromDisk,
+  resolvePublicOrigin,
+  buildSignedEvidenceUrl,
+  verifySignedEvidenceQuery,
+  getUploadsRootDir,
+  sanitizeFolderSegment,
+} from '../services/evidenceStorage.js';
 import {
   registerSseClient,
   publishRealtimeEvent,
@@ -62,6 +73,7 @@ import {
   validateAndMergeKpiWorkflowForUnit,
   syncActiveFormWithPublishedSections,
   filterKpiWorkflowForCaller,
+  canCallerEditKpiRow,
 } from '../modules/kpi/kpiAccessPolicy.js';
 import {
   generateKpiPdfBuffer,
@@ -165,7 +177,228 @@ function shortenSubrowLabel(label = '', maxLen = 22) {
   return clean.length <= maxLen ? clean : `${clean.slice(0, maxLen - 2).trimEnd()}..`;
 }
 
-function buildServerKpiReportPayload(caller, params = {}) {
+function resolveUnitCodeForEmail(email, fallback = 'UNIT') {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const account = cleanEmail ? findUserByEmail(cleanEmail) : null;
+  const rawCode = account?.picCodes?.[0]
+    || account?.code
+    || account?.shortName
+    || account?.unit
+    || (cleanEmail ? cleanEmail.split('@')[0] : fallback);
+  return sanitizeFolderSegment(rawCode, fallback, { uppercase: true, maxLen: 24 });
+}
+
+function isEvidenceOwnerApprovedForSpi(record) {
+  if (!record?.ownerEmail) return false;
+  const ownerLower = String(record.ownerEmail).trim().toLowerCase();
+  const wf = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {} }).value || {};
+  const forms = Array.isArray(wf.forms) ? wf.forms : [];
+  const subs = wf.submissions || {};
+  const recPeriod = sanitizeFolderSegment(record.period || '', '', { uppercase: false, maxLen: 24 });
+  for (const [entryKey, subVal] of Object.entries(subs)) {
+    if (!subVal || !['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
+    const idx = entryKey.lastIndexOf(':');
+    if (idx === -1) continue;
+    const formId = entryKey.slice(0, idx);
+    const keyEmail = entryKey.slice(idx + 1).trim().toLowerCase();
+    if (keyEmail !== ownerLower) continue;
+    const matchedForm = forms.find((f) => String(f?.id) === formId);
+    if (matchedForm?.renbangExplicitlyLocked) continue;
+    const formPeriod = sanitizeFolderSegment(matchedForm?.period || '', '', { uppercase: false, maxLen: 24 });
+    if (!recPeriod || !formPeriod || formPeriod === recPeriod) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function enforceAndMigrateEvidenceFilesInWorkflow(workflow, caller, ip) {
+  if (!workflow || typeof workflow !== 'object' || !workflow.evidence || typeof workflow.evidence !== 'object') {
+    return workflow;
+  }
+  const forms = Array.isArray(workflow.forms) ? workflow.forms : [];
+  const formPeriodById = new Map(forms.map((f) => [String(f?.id || ''), String(f?.period || '2026')]));
+  const callerLower = String(caller?.email || '').trim().toLowerCase();
+  const isSuperadmin = caller?.role === 'superadmin_prp';
+
+  let mutated = false;
+  const nextEvidence = {};
+
+  for (const [entryKey, rawList] of Object.entries(workflow.evidence)) {
+    if (!Array.isArray(rawList)) {
+      nextEvidence[entryKey] = rawList;
+      continue;
+    }
+    const colonIdx = entryKey.lastIndexOf(':');
+    const formId = colonIdx === -1 ? '' : entryKey.slice(0, colonIdx);
+    const ownerEmail = (colonIdx === -1 ? callerLower : entryKey.slice(colonIdx + 1)).trim().toLowerCase();
+    const period = formPeriodById.get(formId) || forms[forms.length - 1]?.period || '2026';
+    const unitCode = resolveUnitCodeForEmail(ownerEmail, 'UNIT');
+
+    const processedList = rawList.map((ev) => {
+      if (!ev || typeof ev !== 'object') return ev;
+
+      // Cegah pencurian/penautan fileId milik unit lain oleh non-superadmin
+      if (ev.fileId && !isSuperadmin) {
+        const rec = getEvidenceFileById(String(ev.fileId));
+        if (!rec || rec.deletedAt || String(rec.ownerEmail || '').toLowerCase() !== callerLower) {
+          appendAuditLog(
+            'SECURITY_VIOLATION',
+            `Percobaan penautan fileId lintas unit (${String(ev.fileId).slice(0, 48)}) oleh ${callerLower} ditolak.`,
+            callerLower,
+            ip,
+          );
+          throw Object.assign(
+            new Error('Pelanggaran keamanan: Berkas bukti yang ditautkan bukan milik akun unit Anda.'),
+            { status: 403 },
+          );
+        }
+      }
+
+      // Migrasi otomatis bukti berkas Base64 lama ke penyimpanan folder privat terstruktur di disk
+      if (!ev.fileId && typeof ev.dataUrl === 'string' && /^data:(application\/pdf|image\/(png|jpeg|jpg|webp));base64,/i.test(ev.dataUrl.trim())) {
+        const saved = saveEvidenceBinaryToDisk({
+          dataUrl: ev.dataUrl,
+          fileName: ev.fileName || `${ev.indicatorId || 'bukti'}.bin`,
+          period,
+          unitCode,
+          ownerEmail: ownerEmail || callerLower,
+          indicatorId: ev.indicatorId || 'UMUM',
+          uploadedBy: callerLower,
+          ip,
+        });
+        mutated = true;
+        return {
+          ...ev,
+          kind: 'file',
+          fileId: saved.fileId,
+          fileUrl: saved.fileUrl,
+          folderPath: saved.folderPath,
+          sha256: saved.sha256Hash,
+          mimeType: saved.mimeType,
+          fileSize: saved.fileSize,
+          storageMode: 'server-file',
+          dataUrl: '',
+        };
+      }
+
+      return ev;
+    });
+
+    nextEvidence[entryKey] = processedList;
+  }
+
+  return mutated ? { ...workflow, evidence: nextEvidence } : workflow;
+}
+
+function enrichSingleEvidenceWithSignedUrl(ev, { reqOrigin = '', caller = null, period = '2026', ownerEmail = '', indicatorId = 'UMUM', ip = '127.0.0.1' } = {}) {
+  if (!ev || typeof ev !== 'object') return ev;
+  const scopeRole = caller?.role || 'report';
+
+  if (ev.fileId) {
+    const rec = getEvidenceFileById(String(ev.fileId));
+    if (rec && !rec.deletedAt) {
+      const canSign = caller?.role === 'superadmin_prp'
+        || String(rec.ownerEmail || '').toLowerCase() === String(caller?.email || '').toLowerCase()
+        || (caller?.role === 'spi' && isEvidenceOwnerApprovedForSpi(rec));
+      const folderPath = rec.relativePath.split('/').slice(0, -1).join('/');
+      const signedUrl = canSign && reqOrigin
+        ? buildSignedEvidenceUrl(reqOrigin, rec, scopeRole)
+        : '';
+      return {
+        ...ev,
+        fileName: ev.fileName || rec.originalName,
+        mimeType: ev.mimeType || rec.mimeType,
+        fileSize: ev.fileSize || rec.fileSize,
+        fileUrl: `/api/v1/evidence/file/${rec.fileId}`,
+        folderPath,
+        sha256: rec.sha256Hash,
+        signedUrl,
+        dataUrl: '',
+      };
+    }
+  }
+
+  // Migrasi fallback otomatis bila ada bukti legacy Base64 yang belum pernah disimpan ke disk
+  if (!ev.fileId && typeof ev.dataUrl === 'string' && /^data:(application\/pdf|image\/(png|jpeg|jpg|webp));base64,/i.test(ev.dataUrl.trim())) {
+    try {
+      const resolvedOwner = String(ownerEmail || ev.owner || caller?.email || '').trim().toLowerCase();
+      const saved = saveEvidenceBinaryToDisk({
+        dataUrl: ev.dataUrl,
+        fileName: ev.fileName || `${indicatorId || 'bukti'}.bin`,
+        period,
+        unitCode: resolveUnitCodeForEmail(resolvedOwner, 'UNIT'),
+        ownerEmail: resolvedOwner,
+        indicatorId: ev.indicatorId || indicatorId || 'UMUM',
+        uploadedBy: caller?.email || 'system',
+        ip,
+      });
+      const signedUrl = reqOrigin ? buildSignedEvidenceUrl(reqOrigin, saved, scopeRole) : '';
+      return {
+        ...ev,
+        fileId: saved.fileId,
+        fileUrl: saved.fileUrl,
+        folderPath: saved.folderPath,
+        sha256: saved.sha256Hash,
+        mimeType: saved.mimeType,
+        fileSize: saved.fileSize,
+        signedUrl,
+        dataUrl: '',
+      };
+    } catch {
+      return { ...ev, dataUrl: '' };
+    }
+  }
+
+  const { dataUrl: _omitDataUrl, ...rest } = ev;
+  return rest;
+}
+
+function enrichReportRowsWithServerEvidence(customRows, serverRows, ctx) {
+  const serverByCode = new Map();
+  const serverByCoord = new Map();
+  (Array.isArray(serverRows) ? serverRows : []).forEach((sRow) => {
+    if (sRow?.code) serverByCode.set(String(sRow.code), sRow);
+    if (sRow?.excelCoord) serverByCoord.set(String(sRow.excelCoord), sRow);
+  });
+
+  return (Array.isArray(customRows) ? customRows : []).map((row) => {
+    const matchedServer = serverByCode.get(String(row?.code || ''))
+      || serverByCoord.get(String(row?.excelCoord || ''))
+      || null;
+    const rawEvidences = Array.isArray(row?.evidences) ? row.evidences : [];
+    const serverEvs = Array.isArray(matchedServer?.evidences) ? matchedServer.evidences : [];
+    const serverEvById = new Map(serverEvs.filter((e) => e?.id).map((e) => [String(e.id), e]));
+
+    const sourceList = rawEvidences.length > 0 ? rawEvidences : serverEvs;
+    const enriched = sourceList.map((ev) => {
+      const serverMatch = ev?.id ? serverEvById.get(String(ev.id)) : null;
+      const mergedEv = serverMatch
+        ? {
+            ...ev,
+            fileId: ev.fileId || serverMatch.fileId,
+            fileUrl: ev.fileUrl || serverMatch.fileUrl,
+            folderPath: ev.folderPath || serverMatch.folderPath,
+            signedUrl: ev.signedUrl || serverMatch.signedUrl,
+            mimeType: ev.mimeType || serverMatch.mimeType,
+          }
+        : ev;
+      if (mergedEv.signedUrl) return mergedEv;
+      return enrichSingleEvidenceWithSignedUrl(mergedEv, {
+        ...ctx,
+        ownerEmail: mergedEv.owner || '',
+        indicatorId: mergedEv.indicatorId || row?.code || 'UMUM',
+      });
+    });
+
+    return {
+      ...row,
+      evidences: enriched,
+    };
+  });
+}
+
+function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '127.0.0.1') {
   const rawWorkflow = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {}, evidence: {}, drafts: {} }).value || {};
   const filteredWorkflow = filterKpiWorkflowForCaller(rawWorkflow, caller);
   const forms = Array.isArray(filteredWorkflow?.forms) ? filteredWorkflow.forms : [];
@@ -342,6 +575,15 @@ function buildServerKpiReportPayload(caller, params = {}) {
       if (sec.isPenaltySection) penaltyScore += score;
       else positiveScore += score;
 
+      const enrichedEvidences = (evidenceByItem[item.id] || []).map((ev) => enrichSingleEvidenceWithSignedUrl(ev, {
+        reqOrigin,
+        caller,
+        period: targetForm?.period || requestedPeriod,
+        ownerEmail: ev.owner || requestedUnitEmail || caller.email,
+        indicatorId: item.id,
+        ip,
+      }));
+
       reportRows.push({
         excelCoord: `E${startRow}`,
         sectionCode: sec.code,
@@ -357,7 +599,7 @@ function buildServerKpiReportPayload(caller, params = {}) {
         ratioPercent: hasFilled ? computed.ratioPercent : null,
         weightedScore: score,
         note: mergedNotes[item.id] || '',
-        evidences: evidenceByItem[item.id] || [],
+        evidences: enrichedEvidences,
       });
     });
   });
@@ -422,7 +664,7 @@ function readJsonBody(req) {
       if (size > MAX_JSON_BODY_BYTES) {
         tooLarge = true;
         chunks.length = 0;
-        reject(Object.assign(new Error('Ukuran payload melebihi batas maksimum keamanan (6 MB).'), { status: 413 }));
+        reject(Object.assign(new Error('Ukuran payload melebihi batas maksimum keamanan (8 MB).'), { status: 413 }));
         return;
       }
       chunks.push(chunk);
@@ -521,6 +763,10 @@ export async function handleApiRequest(req, res) {
           version: '1.0.0',
           appVersion: getAppVersionInfo(),
           database: dbTelemetry,
+          storage: {
+            uploadsDir: getUploadsRootDir(),
+            totalEvidenceFiles: dbTelemetry.tables?.evidenceFiles ?? 0,
+          },
           auditChain: chain,
           realtime: getRealtimeStats(),
           rateLimiter: getRateLimiterTelemetry(),
@@ -570,6 +816,10 @@ export async function handleApiRequest(req, res) {
           uptimeSec: Math.floor(process.uptime()),
           appVersion: getAppVersionInfo(),
           database: dbTelemetry,
+          storage: {
+            uploadsDir: getUploadsRootDir(),
+            totalEvidenceFiles: dbTelemetry.tables?.evidenceFiles ?? 0,
+          },
           auditChain: chain,
           realtime: getRealtimeStats(),
           rateLimiter: getRateLimiterTelemetry(),
@@ -1041,14 +1291,287 @@ export async function handleApiRequest(req, res) {
         return true;
       }
       const body = await readJsonBody(req);
-      const rawRef = body?.url || body?.dataUrl || '';
-      const rawKind = body?.kind || (body?.dataUrl ? 'file' : 'link');
+      const rawRef = body?.fileUrl || body?.url || body?.dataUrl || '';
+      const rawKind = body?.kind || (body?.fileId || body?.fileUrl || body?.dataUrl ? 'file' : 'link');
       const check = classifyEvidenceLink(rawRef, rawKind, body?.fileName || '');
       sendJson(res, check.valid ? 200 : 400, {
         ok: check.valid,
         ...check,
         verifiedAt: new Date().toISOString(),
       });
+      return true;
+    }
+
+    if (pathname === '/api/v1/evidence/upload' && req.method === 'POST') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mengunggah berkas bukti.' });
+        return true;
+      }
+      const sysCfgOnUpload = readKvStore('prp_system_config', {}).value || {};
+      if (sysCfgOnUpload.maintenanceMode && caller.role !== 'superadmin_prp') {
+        sendJson(res, 503, { ok: false, error: 'Sistem sedang dalam pemeliharaan; unggah berkas bukti dinonaktifkan sementara.' });
+        return true;
+      }
+      if (!['superadmin_prp', 'kpi_only', 'dual', 'spi'].includes(caller.role)) {
+        appendAuditLog('SECURITY_VIOLATION', `Percobaan unggah berkas oleh peran tidak berwenang (${caller.role})`, caller.email, ip);
+        sendJson(res, 403, { ok: false, error: 'Akun Anda tidak memiliki wewenang mengunggah berkas bukti KPI.' });
+        return true;
+      }
+
+      const body = await readJsonBody(req);
+      const dataUrl = String(body?.dataUrl || '').trim();
+      const fileName = String(body?.fileName || 'dokumen-bukti').trim();
+      const indicatorId = String(body?.indicatorId || 'UMUM').trim();
+      const requestedPeriod = String(body?.period || '').trim();
+      const callerLower = caller.email.toLowerCase();
+
+      const wf = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {} }).value || {};
+      const forms = Array.isArray(wf.forms) ? wf.forms : [];
+      const targetForm = forms.find((f) => String(f?.period || '') === requestedPeriod || String(f?.id || '') === requestedPeriod)
+        || forms[forms.length - 1]
+        || null;
+      const effectivePeriod = requestedPeriod || targetForm?.period || '2026';
+
+      let targetOwnerEmail = callerLower;
+      let targetUnitCode = resolveUnitCodeForEmail(callerLower, caller.role === 'spi' ? 'SPI' : 'UNIT');
+
+      if (caller.role === 'superadmin_prp') {
+        const reqOwner = String(body?.ownerEmail || '').trim().toLowerCase();
+        targetOwnerEmail = reqOwner || callerLower;
+        targetUnitCode = body?.unitCode
+          ? sanitizeFolderSegment(body.unitCode, 'PRP', { uppercase: true, maxLen: 24 })
+          : resolveUnitCodeForEmail(targetOwnerEmail, 'PRP');
+      } else {
+        const reqOwner = String(body?.ownerEmail || '').trim().toLowerCase();
+        if (reqOwner && reqOwner !== callerLower) {
+          appendAuditLog(
+            'SECURITY_VIOLATION',
+            `Percobaan unggah berkas mengatasnamakan unit lain (${reqOwner}) oleh ${callerLower}`,
+            callerLower,
+            ip,
+          );
+          sendJson(res, 403, { ok: false, error: 'Akses ditolak: Unit hanya dapat mengunggah berkas bukti atas nama unitnya sendiri.' });
+          return true;
+        }
+        if (targetForm) {
+          const unitSub = wf.submissions?.[`${targetForm.id}:${callerLower}`];
+          if (unitSub && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(unitSub.status)) {
+            sendJson(res, 403, { ok: false, error: 'Pengajuan KPI unit sudah diajukan atau disahkan sehingga berkas bukti tidak dapat diubah.' });
+            return true;
+          }
+          const matchedItem = (targetForm.sections || [])
+            .flatMap((sec) => sec.items || [])
+            .find((it) => String(it?.id || '') === indicatorId);
+          if (matchedItem && !canCallerEditKpiRow(matchedItem, caller)) {
+            appendAuditLog(
+              'SECURITY_VIOLATION',
+              `Percobaan unggah berkas pada indikator ${indicatorId} di luar otoritas PIC oleh ${callerLower}`,
+              callerLower,
+              ip,
+            );
+            sendJson(res, 403, { ok: false, error: `Akses ditolak: Indikator ${indicatorId} bukan tanggung jawab PIC akun Anda.` });
+            return true;
+          }
+          if (caller.role === 'spi' && !matchedItem) {
+            appendAuditLog(
+              'SECURITY_VIOLATION',
+              `Percobaan unggah berkas SPI pada indikator tidak dikenali (${indicatorId}) oleh ${callerLower}`,
+              callerLower,
+              ip,
+            );
+            sendJson(res, 403, { ok: false, error: 'Akun SPI hanya dapat mengunggah bukti untuk indikator KPI mandiri SPI.' });
+            return true;
+          }
+        }
+      }
+
+      const saved = saveEvidenceBinaryToDisk({
+        dataUrl,
+        fileName,
+        period: effectivePeriod,
+        unitCode: targetUnitCode,
+        ownerEmail: targetOwnerEmail,
+        indicatorId,
+        uploadedBy: callerLower,
+        ip,
+      });
+
+      sendJson(res, 201, {
+        ok: true,
+        file: {
+          fileId: saved.fileId,
+          fileName: saved.originalName,
+          safeName: saved.safeName,
+          mimeType: saved.mimeType,
+          fileSize: saved.fileSize,
+          sha256: saved.sha256Hash,
+          period: saved.period,
+          unitCode: saved.unitCode,
+          indicatorId: saved.indicatorId,
+          folderPath: saved.folderPath,
+          fileUrl: saved.fileUrl,
+          uploadedAt: saved.uploadedAt,
+        },
+      });
+      return true;
+    }
+
+    if (pathname === '/api/v1/evidence/files' && req.method === 'GET') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk melihat indeks folder bukti.' });
+        return true;
+      }
+      const periodFilter = urlObj.searchParams.get('period') || '';
+      const unitFilter = urlObj.searchParams.get('unitCode') || '';
+      const indicatorFilter = urlObj.searchParams.get('indicatorId') || '';
+
+      let rows = [];
+      if (caller.role === 'superadmin_prp') {
+        rows = listEvidenceFiles({ period: periodFilter, unitCode: unitFilter, indicatorId: indicatorFilter });
+      } else if (caller.role === 'spi') {
+        const all = listEvidenceFiles({ period: periodFilter, unitCode: unitFilter, indicatorId: indicatorFilter });
+        const spiEmail = caller.email.toLowerCase();
+        rows = all.filter((rec) => rec.ownerEmail.toLowerCase() === spiEmail || isEvidenceOwnerApprovedForSpi(rec));
+      } else {
+        rows = listEvidenceFiles({
+          period: periodFilter,
+          ownerEmail: caller.email.toLowerCase(),
+          indicatorId: indicatorFilter,
+        });
+      }
+
+      const folderSummary = {};
+      const files = rows.map((rec) => {
+        const folderPath = rec.relativePath.split('/').slice(0, -1).join('/');
+        if (!folderSummary[rec.period]) folderSummary[rec.period] = {};
+        if (!folderSummary[rec.period][rec.unitCode]) folderSummary[rec.period][rec.unitCode] = 0;
+        folderSummary[rec.period][rec.unitCode] += 1;
+        return {
+          fileId: rec.fileId,
+          period: rec.period,
+          unitCode: rec.unitCode,
+          ownerEmail: rec.ownerEmail,
+          indicatorId: rec.indicatorId,
+          fileName: rec.originalName,
+          safeName: rec.safeName,
+          folderPath,
+          mimeType: rec.mimeType,
+          fileSize: rec.fileSize,
+          sha256: rec.sha256Hash,
+          uploadedBy: rec.uploadedBy,
+          uploadedAt: rec.uploadedAt,
+          fileUrl: `/api/v1/evidence/file/${rec.fileId}`,
+        };
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        total: files.length,
+        folderSummary,
+        files,
+      });
+      return true;
+    }
+
+    const evidenceFileMatch = pathname.match(/^\/api\/v1\/evidence\/file\/([^/]+)$/);
+    if (evidenceFileMatch && req.method === 'GET') {
+      const fileId = safeDecodeURIComponent(evidenceFileMatch[1]).trim();
+      if (!/^evf_[a-f0-9]{16,64}$/i.test(fileId)) {
+        sendJson(res, 400, { ok: false, error: 'Format identitas berkas bukti tidak valid.' });
+        return true;
+      }
+      const record = getEvidenceFileById(fileId);
+      if (!record || record.deletedAt) {
+        sendJson(res, 404, { ok: false, error: 'Berkas bukti tidak ditemukan pada penyimpanan server.' });
+        return true;
+      }
+
+      const hasSignedParams = urlObj.searchParams.has('sig') || urlObj.searchParams.has('exp');
+      let authorized = false;
+
+      if (hasSignedParams) {
+        const sigCheck = verifySignedEvidenceQuery(record, urlObj);
+        if (!sigCheck.valid) {
+          appendAuditLog(
+            'SECURITY_VIOLATION',
+            `Akses tautan bukti bertanda tangan ditolak (${sigCheck.reason}) untuk ${fileId}`,
+            'signed-link',
+            ip,
+          );
+          sendJson(res, 403, {
+            ok: false,
+            error: sigCheck.reason === 'expired'
+              ? 'Tautan aman berkas bukti telah kedaluwarsa. Unduh ulang laporan terbaru dari PERFORMA ITPLN.'
+              : 'Akses ditolak: Tanda tangan kriptografi tautan bukti tidak sah atau telah dimodifikasi.',
+          });
+          return true;
+        }
+        authorized = true;
+      } else {
+        const caller = resolveAuthenticatedUser(req, urlObj);
+        if (!caller) {
+          sendJson(res, 401, { ok: false, error: 'Autentikasi atau tautan bertanda tangan resmi diperlukan untuk membuka berkas bukti.' });
+          return true;
+        }
+        if (caller.role === 'superadmin_prp') {
+          authorized = true;
+        } else if (caller.role === 'kpi_only' || caller.role === 'dual') {
+          authorized = record.ownerEmail.toLowerCase() === caller.email.toLowerCase();
+        } else if (caller.role === 'spi') {
+          authorized = record.ownerEmail.toLowerCase() === caller.email.toLowerCase() || isEvidenceOwnerApprovedForSpi(record);
+        }
+        if (!authorized) {
+          appendAuditLog(
+            'SECURITY_VIOLATION',
+            `Percobaan unduh berkas bukti lintas unit (${fileId}, pemilik ${record.ownerEmail}) oleh ${caller.email} ditolak.`,
+            caller.email,
+            ip,
+          );
+          sendJson(res, 403, { ok: false, error: 'Akses ditolak: Anda tidak berwenang membuka berkas bukti milik unit lain.' });
+          return true;
+        }
+      }
+
+      let fileData;
+      try {
+        fileData = readEvidenceBinaryFromDisk(fileId);
+      } catch (integrityErr) {
+        if (integrityErr?.integrityMismatch) {
+          appendAuditLog(
+            'SECURITY_VIOLATION',
+            `Integritas SHA-256 berkas ${fileId} (${record.relativePath}) tidak cocok saat pembacaan disk.`,
+            'system-integrity',
+            ip,
+          );
+        }
+        throw integrityErr;
+      }
+
+      if (!fileData) {
+        sendJson(res, 404, { ok: false, error: 'Berkas fisik tidak ditemukan di penyimpanan privat server.' });
+        return true;
+      }
+
+      const isDownload = urlObj.searchParams.get('download') === '1' || urlObj.searchParams.get('download') === 'true';
+      const safeHeaderName = String(record.safeName || 'dokumen-bukti').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const folderPath = record.relativePath.split('/').slice(0, -1).join('/');
+      const cspPolicy = isDownload
+        ? "default-src 'none'; sandbox"
+        : "default-src 'none'; img-src 'self'; object-src 'self'; script-src 'none'; style-src 'none'; frame-ancestors 'self'";
+
+      res.writeHead(200, {
+        'Content-Type': record.mimeType,
+        'Content-Length': String(fileData.buffer.length),
+        'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="${safeHeaderName}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': cspPolicy,
+        'Cache-Control': 'private, no-store, max-age=0',
+        'X-Evidence-Folder': folderPath,
+        'X-Evidence-SHA256': record.sha256Hash,
+      });
+      res.end(fileData.buffer);
       return true;
     }
 
@@ -1069,7 +1592,8 @@ export async function handleApiRequest(req, res) {
         title: body?.title || '',
         scopeLabel: body?.scopeLabel || body?.unitLabel || '',
       };
-      const serverBuilt = buildServerKpiReportPayload(caller, params);
+      const reqOrigin = resolvePublicOrigin(req);
+      const serverBuilt = buildServerKpiReportPayload(caller, params, reqOrigin, ip);
       const finalPayload = Array.isArray(body?.rows) && body.rows.length > 0 && caller.role === 'superadmin_prp'
         ? {
             ...serverBuilt,
@@ -1078,7 +1602,12 @@ export async function handleApiRequest(req, res) {
             scopeLabel: body.scopeLabel || body.unitLabel || serverBuilt.scopeLabel,
             approvalStatus: body.approvalStatus || serverBuilt.approvalStatus,
             totalScore: body.totalScore ?? serverBuilt.totalScore,
-            rows: body.rows,
+            rows: enrichReportRowsWithServerEvidence(body.rows, serverBuilt.rows, {
+              reqOrigin,
+              caller,
+              period: body.period || serverBuilt.period,
+              ip,
+            }),
           }
         : serverBuilt;
 
@@ -1120,7 +1649,8 @@ export async function handleApiRequest(req, res) {
         title: body?.title || '',
         scopeLabel: body?.scopeLabel || body?.unitLabel || '',
       };
-      const serverBuilt = buildServerKpiReportPayload(caller, params);
+      const reqOrigin = resolvePublicOrigin(req);
+      const serverBuilt = buildServerKpiReportPayload(caller, params, reqOrigin, ip);
       const finalPayload = Array.isArray(body?.rows) && body.rows.length > 0 && caller.role === 'superadmin_prp'
         ? {
             ...serverBuilt,
@@ -1129,7 +1659,12 @@ export async function handleApiRequest(req, res) {
             scopeLabel: body.scopeLabel || body.unitLabel || serverBuilt.scopeLabel,
             approvalStatus: body.approvalStatus || serverBuilt.approvalStatus,
             totalScore: body.totalScore ?? serverBuilt.totalScore,
-            rows: body.rows,
+            rows: enrichReportRowsWithServerEvidence(body.rows, serverBuilt.rows, {
+              reqOrigin,
+              caller,
+              period: body.period || serverBuilt.period,
+              ip,
+            }),
           }
         : serverBuilt;
 
@@ -1482,14 +2017,16 @@ export async function handleApiRequest(req, res) {
                   drafts: mergeUnitRecordMapsByRecency(existingRecord.value.drafts, incomingVal.drafts),
                 };
               }
-              const result = writeKvStore(storeKey, valueToWrite, caller.email);
+              const preparedAdminWorkflow = enforceAndMigrateEvidenceFilesInWorkflow(valueToWrite, caller, ip);
+              const result = writeKvStore(storeKey, preparedAdminWorkflow, caller.email);
               if (result.changed) {
                 updatedKeys.push(storeKey);
                 appendAuditLog('KPI_WORKFLOW_PRP', `Sinkronisasi workflow KPI oleh Superadmin PRP (v${result.version})`, caller.email, ip);
               }
             } else if (caller.role === 'kpi_only' || caller.role === 'dual' || caller.role === 'spi') {
               const existing = readKvStore(storeKey, null).value;
-              const merged = validateAndMergeKpiWorkflowForUnit(existing, incomingVal, caller, ip);
+              const mergedRaw = validateAndMergeKpiWorkflowForUnit(existing, incomingVal, caller, ip);
+              const merged = enforceAndMigrateEvidenceFilesInWorkflow(mergedRaw, caller, ip);
               const result = writeKvStore(storeKey, merged, caller.email);
               if (result.changed) {
                 updatedKeys.push(storeKey);

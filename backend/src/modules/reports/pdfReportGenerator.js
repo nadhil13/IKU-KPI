@@ -120,17 +120,21 @@ function fmtNum(val, decimals = 2) {
 export function classifyEvidenceLink(rawUrl = '', kind = 'link', fileName = '') {
   const resolvedKind = typeof kind === 'string' ? kind : 'link';
   const trimmed = String(rawUrl || '').trim();
-  if ((resolvedKind === 'file' && (fileName || trimmed.startsWith('data:'))) || trimmed.startsWith('data:')) {
+  if (
+    (resolvedKind === 'file' && (fileName || trimmed.startsWith('data:') || trimmed.startsWith('/api/v1/evidence/file/')))
+    || trimmed.startsWith('data:')
+    || trimmed.startsWith('/api/v1/evidence/file/')
+  ) {
     return {
       valid: true,
       https: true,
-      category: 'Berkas Unggahan Sistem',
-      provider: 'Berkas Unggahan Sistem',
+      category: 'Berkas Unggahan Server Terenkripsi',
+      provider: 'Berkas Unggahan Server',
       domain: 'internal.performa.itpln',
-      statusLabel: 'Berkas Terverifikasi',
+      statusLabel: 'Berkas Terverifikasi Server',
       reachable: true,
-      probeNote: 'Berkas bukti tersimpan langsung dan siap ditinjau.',
-      normalizedUrl: '',
+      probeNote: 'Berkas bukti tersimpan terstruktur pada penyimpanan privat server dengan verifikasi SHA-256.',
+      normalizedUrl: trimmed.startsWith('/api/v1/evidence/file/') ? trimmed : '',
       canOpenDirectly: true,
     };
   }
@@ -226,15 +230,15 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
   const cols = [
     { key: 'coord', label: 'Sel', w: 34, chars: 6 },
     { key: 'code', label: 'Kode', w: 38, chars: 7 },
-    { key: 'indikator', label: 'Indikator Kinerja KPI', w: 192, chars: 36 },
-    { key: 'pic', label: 'PIC', w: 56, chars: 10 },
-    { key: 'bobot', label: 'Bobot', w: 40, chars: 7 },
-    { key: 'target', label: 'Target (100%)', w: 66, chars: 12 },
-    { key: 'realisasi', label: 'Isian Realisasi', w: 96, chars: 18 },
-    { key: 'capaian', label: 'Capaian (%)', w: 58, chars: 10 },
-    { key: 'evaluasi', label: 'Status Evaluasi', w: 84, chars: 15 },
-    { key: 'skor', label: 'Skor', w: 40, chars: 7 },
-    { key: 'eviden', label: 'Bukti Eviden', w: 81.89, chars: 15 },
+    { key: 'indikator', label: 'Indikator Kinerja KPI', w: 180, chars: 34 },
+    { key: 'pic', label: 'PIC', w: 54, chars: 10 },
+    { key: 'bobot', label: 'Bobot', w: 38, chars: 7 },
+    { key: 'target', label: 'Target (100%)', w: 64, chars: 12 },
+    { key: 'realisasi', label: 'Isian Realisasi', w: 94, chars: 17 },
+    { key: 'capaian', label: 'Capaian (%)', w: 56, chars: 10 },
+    { key: 'evaluasi', label: 'Status Evaluasi', w: 80, chars: 14 },
+    { key: 'skor', label: 'Skor', w: 38, chars: 7 },
+    { key: 'eviden', label: 'Bukti Eviden (Klik)', w: 109.89, chars: 21 },
   ];
 
   const pages = [];
@@ -333,12 +337,41 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
           : 'Tercapai (>=100%)';
 
       const evList = Array.isArray(row.evidences) ? row.evidences : [];
-      const primaryHttpEv = evList.find((e) => e?.url && /^https?:\/\//i.test(String(e.url).trim()));
-      const evLabel = evList.length === 0
-        ? 'Belum ada'
-        : primaryHttpEv
-          ? `Buka Tautan (${evList.length})`
-          : `Berkas (${evList.length})`;
+      const resolveEvClickUrl = (ev) => {
+        const signed = String(ev?.signedUrl || '').trim();
+        if (/^https?:\/\//i.test(signed)) return signed;
+        const ext = String(ev?.url || '').trim();
+        if (/^https?:\/\//i.test(ext)) return ext;
+        return '';
+      };
+      const resolveEvShortTag = (ev, clickUrl) => {
+        const mime = String(ev?.mimeType || '').toLowerCase();
+        const fname = String(ev?.fileName || '').toLowerCase();
+        if (mime.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(fname)) return '[IMG]';
+        if (mime === 'application/pdf' || /\.pdf$/i.test(fname)) return '[PDF]';
+        if (clickUrl) return '[LINK]';
+        return '[FILE]';
+      };
+
+      const evidenEntries = [];
+      if (evList.length === 0) {
+        evidenEntries.push({ text: 'Belum ada', url: '' });
+      } else {
+        const maxDisplayEv = evList.length > 4 ? 3 : 4;
+        evList.slice(0, maxDisplayEv).forEach((ev) => {
+          const clickUrl = resolveEvClickUrl(ev);
+          const tag = resolveEvShortTag(ev, clickUrl);
+          const rawName = toAsciiSafe(ev?.label || ev?.fileName || 'Bukti');
+          const budget = Math.max(6, cols[10].chars - tag.length - 1);
+          const shortName = rawName.length <= budget
+            ? rawName
+            : `${rawName.slice(0, Math.max(3, budget - 2)).trimEnd()}..`;
+          evidenEntries.push({ text: `${tag} ${shortName}`, url: clickUrl });
+        });
+        if (evList.length > maxDisplayEv) {
+          evidenEntries.push({ text: `+${evList.length - maxDisplayEv} bukti lainnya`, url: '' });
+        }
+      }
 
       const cellLines = {
         coord: [row.excelCoord || '-'],
@@ -351,7 +384,7 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
         capaian: [hasRatio ? `${fmtNum(ratioNum, 2)}%` : '-'],
         evaluasi: wrapText(evalText, cols[8].chars, 2),
         skor: [fmtNum(row.weightedScore, 2)],
-        eviden: wrapText(evLabel, cols[10].chars, 2),
+        eviden: evidenEntries.map((entry) => entry.text),
       };
 
       const maxLines = Math.max(...Object.values(cellLines).map((arr) => arr.length), 1);
@@ -390,13 +423,30 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
           } else {
             rgb = '0.278 0.333 0.412';
           }
-        } else if (col.key === 'eviden' && primaryHttpEv) {
-          font = '/F2';
-          rgb = '0.055 0.455 0.502';
-          currentLinks.push({
-            rect: [colX + 1, cursorY - rowH + 1, colX + col.w - 1, cursorY - 1],
-            url: String(primaryHttpEv.url).trim(),
+        } else if (col.key === 'eviden') {
+          evidenEntries.forEach((entry, idx) => {
+            const textY = cursorY - 10 - idx * 9.2;
+            const isClickable = Boolean(entry.url);
+            const entryFont = isClickable ? '/F2' : '/F1';
+            const entryRgb = isClickable ? '0.055 0.455 0.502' : '0.278 0.333 0.412';
+            currentOps.push(`BT ${entryFont} 6.8 Tf ${entryRgb} rg`);
+            currentOps.push(`${(colX + 3).toFixed(2)} ${textY.toFixed(2)} Td (${escapePdfLiteral(entry.text)}) Tj ET`);
+            if (isClickable) {
+              const approxTextW = Math.min(col.w - 6, Math.max(24, entry.text.length * 3.7));
+              currentOps.push('0.055 0.455 0.502 RG 0.4 w');
+              currentOps.push(
+                `${(colX + 3).toFixed(2)} ${(textY - 1.4).toFixed(2)} m ${(colX + 3 + approxTextW).toFixed(2)} ${(textY - 1.4).toFixed(2)} l S`,
+              );
+              currentLinks.push({
+                rect: [colX + 1.5, textY - 2.2, colX + col.w - 1.5, textY + 7.2],
+                url: entry.url,
+              });
+            }
           });
+          colX += col.w;
+          currentOps.push('0.886 0.910 0.941 RG 0.35 w');
+          currentOps.push(`${colX.toFixed(2)} ${(cursorY - rowH).toFixed(2)} m ${colX.toFixed(2)} ${cursorY.toFixed(2)} l S`);
+          continue;
         }
 
         lines.forEach((ln, idx) => {
@@ -512,12 +562,25 @@ export function generateKpiExcelBuffer(reportPayload = {}) {
       const evLinks = (Array.isArray(row.evidences) ? row.evidences : [])
         .map((ev) => {
           const lbl = escapeHtml(ev.label || ev.fileName || 'Bukti Eviden', true);
-          if (ev.url && /^https?:\/\//i.test(String(ev.url).trim())) {
-            return `<a href="${escapeHtml(String(ev.url).trim())}">${lbl}</a>`;
+          const signedUrl = String(ev.signedUrl || '').trim();
+          const extUrl = String(ev.url || '').trim();
+          const clickUrl = /^https?:\/\//i.test(signedUrl)
+            ? signedUrl
+            : (/^https?:\/\//i.test(extUrl) ? extUrl : '');
+          const mime = String(ev.mimeType || '').toLowerCase();
+          const fname = String(ev.fileName || '').toLowerCase();
+          const typeTag = mime.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(fname)
+            ? 'GAMBAR'
+            : (mime === 'application/pdf' || /\.pdf$/i.test(fname)
+                ? 'PDF'
+                : (clickUrl ? 'TAUTAN' : 'BERKAS'));
+          const folderHint = ev.folderPath ? ` <span style="color:#64748B;font-size:10px;">[${escapeHtml(ev.folderPath, true)}]</span>` : '';
+          if (clickUrl) {
+            return `<a href="${escapeHtml(clickUrl)}" target="_blank" style="color:#0E7480;font-weight:bold;text-decoration:underline;">[${typeTag}] ${lbl}</a>${folderHint}`;
           }
-          return `${lbl} (${escapeHtml(ev.fileName || 'Berkas Lokal', true)})`;
+          return `[${typeTag}] ${lbl} (${escapeHtml(ev.fileName || 'Berkas Lokal', true)})${folderHint}`;
         })
-        .join(' | ');
+        .join('<br/>');
 
       return `<tr style="${needsEval ? 'background:#FFFBEB;' : ''}">
         <td style="font-family:Consolas,monospace;font-weight:bold;">${escapeHtml(row.excelCoord || '-', true)}</td>
@@ -551,6 +614,7 @@ export function generateKpiExcelBuffer(reportPayload = {}) {
 <body>
   <h2>${escapeHtml(title)}</h2>
   <p><strong>Periode:</strong> ${escapeHtml(period)} | <strong>Cakupan:</strong> ${escapeHtml(scopeLabel)} | <strong>Status:</strong> ${escapeHtml(approvalStatus)} | <strong>Skor KPI:</strong> ${escapeHtml(totalScore)}</p>
+  <p style="font-size:10px;color:#475569;margin-top:0;">Klik langsung tautan bukti [GAMBAR], [PDF], atau [TAUTAN] di bawah untuk membuka berkas. Berkas server dilindungi tanda tangan kriptografi HMAC-SHA256 &amp; integritas SHA-256.</p>
   <table>
     <thead>
       <tr>

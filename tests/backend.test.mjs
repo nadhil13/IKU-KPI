@@ -1,9 +1,19 @@
-import test, { beforeEach } from 'node:test';
+import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+
+const DEFAULT_TEST_UPLOADS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-backend-test-uploads-'));
+process.env.PERFORMA_UPLOADS_DIR = DEFAULT_TEST_UPLOADS_DIR;
+after(() => {
+  try {
+    fs.rmSync(DEFAULT_TEST_UPLOADS_DIR, { recursive: true, force: true });
+  } catch {
+    // Abaikan lock sementara di Windows
+  }
+});
 import {
   hashPassword,
   verifyPassword,
@@ -1390,6 +1400,397 @@ test('Fullstack Alpha Readiness: Persistensi SQLite WAL di Disk Lintas Restart S
     getDatabase(':memory:');
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Abaikan file lock sementara di Windows
+    }
+  }
+});
+
+test('Keamanan & Penyimpanan Berkas Privat Terstruktur (<periode>/<UNIT>/<INDIKATOR>) + Tautan Klik Langsung PDF/Excel HMAC-SHA256', async () => {
+  const prevUploadsDir = process.env.PERFORMA_UPLOADS_DIR;
+  const tmpUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-uploads-sec-'));
+  process.env.PERFORMA_UPLOADS_DIR = tmpUploadsDir;
+
+  try {
+    closeDatabase();
+    getDatabase(':memory:');
+
+    const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'admin@itpln.ac.id', password: 'password' },
+    });
+    const ppaLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+    });
+    const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    });
+    const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'spi@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.equal(ppaLogin.status, 200);
+    assert.equal(baktLogin.status, 200);
+    assert.equal(spiLogin.status, 200);
+
+    const adminToken = adminLogin.json.accessToken;
+    const ppaToken = ppaLogin.json.accessToken;
+    const baktToken = baktLogin.json.accessToken;
+    const spiToken = spiLogin.json.accessToken;
+
+    // 1. Siapkan formulir KPI aktif untuk periode 2026
+    const wfInit = {
+      forms: [
+        {
+          id: 'form_ev_2026',
+          period: '2026',
+          title: 'KPI ITPLN 2026',
+          units: [
+            { email: 'ppa@itpln.ac.id', name: 'Unit PPA', picCodes: ['PPA'] },
+            { email: 'bakt@itpln.ac.id', name: 'Unit BAKT', picCodes: ['BAKT'] },
+          ],
+          sections: [
+            {
+              code: 'A',
+              title: 'Perspektif Keuangan & Pasar',
+              isPenaltySection: false,
+              items: [
+                {
+                  id: 'A_1a',
+                  no: '1a',
+                  indikator: 'Jumlah Mahasiswa Baru Terdaftar',
+                  primaryPic: 'PPA',
+                  pics: ['PPA'],
+                  bobot: 10,
+                  targetNum: 1000,
+                  satuan: 'Mhs',
+                  calcType: 'ratio',
+                  subrows: [{ key: 'maba_real', label: 'Realisasi Maba' }],
+                },
+                {
+                  id: 'A_1b',
+                  no: '1b',
+                  indikator: 'Realisasi Pendapatan Usaha',
+                  primaryPic: 'BAKT',
+                  pics: ['BAKT'],
+                  bobot: 10,
+                  targetNum: 100,
+                  satuan: 'Miliar',
+                  calcType: 'ratio',
+                  subrows: [{ key: 'rev_real', label: 'Realisasi Pendapatan' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      drafts: {},
+      submissions: {},
+      evidence: {},
+    };
+    const pushForm = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: { stores: { prp_kpi_distribution_v1: wfInit } },
+    });
+    assert.equal(pushForm.status, 200);
+
+    // 2. Uji Anti-Spoofing Magic Bytes: HTML/XSS disamarkan sebagai .pdf dan .png HARUS ditolak 400
+    const spoofedHtmlPdf = `data:application/pdf;base64,${Buffer.from('<html><script>alert(1)</script></html>').toString('base64')}`;
+    const spoofRes = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: ppaToken,
+      body: {
+        dataUrl: spoofedHtmlPdf,
+        fileName: 'sk-palsu.pdf',
+        period: '2026',
+        indicatorId: 'A_1a',
+      },
+    });
+    assert.equal(spoofRes.status, 400);
+    assert.match(spoofRes.json.error || '', /magic|sah|bukan dokumen/i);
+
+    // 3. Uji RBAC Unggah: PPA dilarang mengunggah ke indikator milik BAKT (A_1b) atau mengatasnamakan BAKT
+    const validPngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+      0xde, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+      0x42, 0x60, 0x82,
+    ]);
+    const validPngDataUrl = `data:image/png;base64,${validPngBytes.toString('base64')}`;
+    const validPdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'ascii');
+    const validPdfDataUrl = `data:application/pdf;base64,${validPdfBytes.toString('base64')}`;
+
+    const wrongPicUpload = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: ppaToken,
+      body: { dataUrl: validPngDataUrl, fileName: 'ilegal.png', period: '2026', indicatorId: 'A_1b' },
+    });
+    assert.equal(wrongPicUpload.status, 403);
+
+    const impersonateUpload = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: ppaToken,
+      body: { dataUrl: validPngDataUrl, fileName: 'ilegal.png', period: '2026', indicatorId: 'A_1a', ownerEmail: 'bakt@itpln.ac.id' },
+    });
+    assert.equal(impersonateUpload.status, 403);
+
+    // 4. Unggah PNG & PDF sah oleh PPA + uji sanitasi anti Path Traversal
+    const uploadPng = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: ppaToken,
+      body: {
+        dataUrl: validPngDataUrl,
+        fileName: '../../../foto-rapat-maba.png',
+        period: '2026',
+        indicatorId: 'A_1a',
+      },
+    });
+    assert.equal(uploadPng.status, 201);
+    assert.equal(uploadPng.json.ok, true);
+    assert.equal(uploadPng.json.file.folderPath, '2026/PPA/A_1a');
+    assert.equal(uploadPng.json.file.mimeType, 'image/png');
+    assert.match(uploadPng.json.file.fileId, /^evf_[a-f0-9]{32}$/);
+
+    const uploadPdf = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: ppaToken,
+      body: {
+        dataUrl: validPdfDataUrl,
+        fileName: 'SK-Maba-2026.pdf',
+        period: '2026',
+        indicatorId: 'A_1a',
+      },
+    });
+    assert.equal(uploadPdf.status, 201);
+    assert.equal(uploadPdf.json.file.folderPath, '2026/PPA/A_1a');
+    assert.equal(uploadPdf.json.file.mimeType, 'application/pdf');
+
+    // Verifikasi struktur fisik folder disk <tmpUploadsDir>/2026/PPA/A_1a/<file>
+    const expectedDiskDir = path.join(tmpUploadsDir, '2026', 'PPA', 'A_1a');
+    assert.equal(fs.existsSync(expectedDiskDir), true);
+    const savedFiles = fs.readdirSync(expectedDiskDir);
+    assert.equal(savedFiles.length, 2);
+    assert.ok(savedFiles.some((f) => f.endsWith('_foto-rapat-maba.png')));
+    assert.ok(savedFiles.some((f) => f.endsWith('_sk-maba-2026.pdf')));
+
+    // Uji sanitasi anti path-traversal untuk Admin dengan input jahat
+    const traversalUpload = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: adminToken,
+      body: {
+        dataUrl: validPdfDataUrl,
+        fileName: '..\\..\\etc\\passwd.pdf',
+        period: '../../escape',
+        unitCode: '../root',
+        indicatorId: '../../pwn',
+      },
+    });
+    assert.equal(traversalUpload.status, 201);
+    assert.equal(traversalUpload.json.file.folderPath.includes('..'), false);
+    const resolvedTraversal = path.resolve(tmpUploadsDir, traversalUpload.json.file.folderPath, traversalUpload.json.file.safeName);
+    assert.equal(resolvedTraversal.startsWith(tmpUploadsDir + path.sep), true);
+    assert.equal(fs.existsSync(resolvedTraversal), true);
+
+    // 5. Uji RBAC Unduh & Anti Pencurian fileId
+    const pngFileId = uploadPng.json.file.fileId;
+    const pdfFileId = uploadPdf.json.file.fileId;
+
+    const unauthDownload = await invokeApi('GET', `/api/v1/evidence/file/${pngFileId}`);
+    assert.equal(unauthDownload.status, 401);
+
+    const crossUnitDownload = await invokeApi('GET', `/api/v1/evidence/file/${pngFileId}`, { token: baktToken });
+    assert.equal(crossUnitDownload.status, 403);
+
+    const spiBeforeApprove = await invokeApi('GET', `/api/v1/evidence/file/${pngFileId}`, { token: spiToken });
+    assert.equal(spiBeforeApprove.status, 403);
+
+    // BAKT mencoba mencuri fileId milik PPA melalui sync/push -> HARUS ditolak 403
+    const hijackPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: baktToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            ...wfInit,
+            evidence: {
+              'form_ev_2026:bakt@itpln.ac.id': [
+                {
+                  id: 'ev_hijack',
+                  indicatorId: 'A_1b',
+                  kind: 'file',
+                  label: 'Curi Berkas PPA',
+                  fileId: pngFileId,
+                  fileUrl: `/api/v1/evidence/file/${pngFileId}`,
+                  fileName: 'curi.png',
+                  mimeType: 'image/png',
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    assert.equal(hijackPush.status, 403);
+
+    // Pemilik (PPA) dan Admin boleh mengunduh dengan header keamanan ketat
+    const ownDownload = await invokeApi('GET', `/api/v1/evidence/file/${pngFileId}`, { token: ppaToken });
+    assert.equal(ownDownload.status, 200);
+    assert.equal(ownDownload.headers['content-type'], 'image/png');
+    assert.equal(ownDownload.headers['x-content-type-options'], 'nosniff');
+    assert.match(ownDownload.headers['content-security-policy'] || '', /script-src 'none'/i);
+    assert.match(ownDownload.headers['cache-control'] || '', /no-store/i);
+    assert.equal(Buffer.compare(ownDownload.buffer, validPngBytes), 0);
+
+    // 6. Tautkan ketiga jenis bukti (PNG server, PDF server, & tautan Google Drive) + uji auto-migrasi Base64 BAKT, lalu sahkan PPA
+    const pushWithEv = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            ...wfInit,
+            submissions: {
+              'form_ev_2026:ppa@itpln.ac.id': {
+                status: 'APPROVED',
+                values: { maba_real: '1050' },
+                notes: { A_1a: 'Terlampaui 105%' },
+              },
+              'form_ev_2026:bakt@itpln.ac.id': {
+                status: 'SUBMITTED',
+                values: { rev_real: '92' },
+                notes: { A_1b: 'Realisasi 92 Miliar' },
+              },
+            },
+            evidence: {
+              'form_ev_2026:ppa@itpln.ac.id': [
+                {
+                  id: 'ev_ppa_img',
+                  indicatorId: 'A_1a',
+                  kind: 'file',
+                  label: 'Foto Rapat Maba',
+                  fileId: pngFileId,
+                  fileUrl: `/api/v1/evidence/file/${pngFileId}`,
+                  folderPath: '2026/PPA/A_1a',
+                  fileName: 'foto-rapat-maba.png',
+                  mimeType: 'image/png',
+                  status: 'VERIFIED',
+                },
+                {
+                  id: 'ev_ppa_pdf',
+                  indicatorId: 'A_1a',
+                  kind: 'file',
+                  label: 'SK Maba 2026',
+                  fileId: pdfFileId,
+                  fileUrl: `/api/v1/evidence/file/${pdfFileId}`,
+                  folderPath: '2026/PPA/A_1a',
+                  fileName: 'SK-Maba-2026.pdf',
+                  mimeType: 'application/pdf',
+                  status: 'VERIFIED',
+                },
+                {
+                  id: 'ev_ppa_drive',
+                  indicatorId: 'A_1a',
+                  kind: 'link',
+                  label: 'Drive Rekap Maba',
+                  url: 'https://drive.google.com/file/d/performa-itpln-2026/view',
+                  status: 'VERIFIED',
+                },
+              ],
+              'form_ev_2026:bakt@itpln.ac.id': [
+                {
+                  id: 'ev_bakt_legacy',
+                  indicatorId: 'A_1b',
+                  kind: 'file',
+                  label: 'Laporan Keuangan BAKT Legacy',
+                  fileName: 'keuangan-bakt.pdf',
+                  mimeType: 'application/pdf',
+                  dataUrl: validPdfDataUrl,
+                  status: 'PENDING',
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    assert.equal(pushWithEv.status, 200);
+    // Pastikan bukti legacy Base64 BAKT otomatis dimigrasi ke folder 2026/BAKT/A_1b
+    const migratedBaktEv = pushWithEv.json.stores.prp_kpi_distribution_v1.evidence['form_ev_2026:bakt@itpln.ac.id'][0];
+    assert.match(migratedBaktEv.fileId || '', /^evf_/);
+    assert.equal(migratedBaktEv.folderPath, '2026/BAKT/A_1b');
+    assert.equal(migratedBaktEv.dataUrl, '');
+    assert.equal(fs.existsSync(path.join(tmpUploadsDir, '2026', 'BAKT', 'A_1b')), true);
+
+    // SPI kini boleh mengakses berkas PPA karena submission PPA sudah APPROVED, tapi tetap dilarang akses berkas BAKT (SUBMITTED)
+    const spiAfterApprove = await invokeApi('GET', `/api/v1/evidence/file/${pngFileId}`, { token: spiToken });
+    assert.equal(spiAfterApprove.status, 200);
+    const spiDeniedBakt = await invokeApi('GET', `/api/v1/evidence/file/${migratedBaktEv.fileId}`, { token: spiToken });
+    assert.equal(spiDeniedBakt.status, 403);
+
+    // Indeks folder terstruktur (/api/v1/evidence/files)
+    const filesIndexRes = await invokeApi('GET', '/api/v1/evidence/files?period=2026', { token: adminToken });
+    assert.equal(filesIndexRes.status, 200);
+    assert.equal(filesIndexRes.json.folderSummary?.['2026']?.PPA, 2);
+    assert.equal(filesIndexRes.json.folderSummary?.['2026']?.BAKT, 1);
+
+    // 7. Ekspor PDF & Excel Admin: ketiga bukti (PNG, PDF, & Drive) wajib memiliki tautan klik langsung bertanda tangan HMAC-SHA256!
+    const adminPdfRes = await invokeApi('GET', '/api/v1/reports/kpi/pdf?period=2026', {
+      token: adminToken,
+      headers: { host: 'localhost:8000' },
+    });
+    assert.equal(adminPdfRes.status, 200);
+    assert.equal(adminPdfRes.buffer.subarray(0, 8).toString('ascii'), '%PDF-1.4');
+    assert.ok(adminPdfRes.raw.includes('https://drive.google.com/file/d/performa-itpln-2026/view'));
+
+    const pdfPngUriMatch = adminPdfRes.raw.match(new RegExp(`http://localhost:8000(/api/v1/evidence/file/${pngFileId}\\?exp=\\d+&scope=[a-z0-9_-]+&sig=[a-f0-9]{64})`));
+    const pdfDocUriMatch = adminPdfRes.raw.match(new RegExp(`http://localhost:8000(/api/v1/evidence/file/${pdfFileId}\\?exp=\\d+&scope=[a-z0-9_-]+&sig=[a-f0-9]{64})`));
+    assert.ok(pdfPngUriMatch, 'PDF harus memuat anotasi tautan bertanda tangan HMAC untuk bukti gambar PNG');
+    assert.ok(pdfDocUriMatch, 'PDF harus memuat anotasi tautan bertanda tangan HMAC untuk bukti dokumen PDF');
+
+    const adminExcelRes = await invokeApi('GET', '/api/v1/reports/kpi/excel?period=2026', {
+      token: adminToken,
+      headers: { host: 'localhost:8000' },
+    });
+    assert.equal(adminExcelRes.status, 200);
+    assert.ok(adminExcelRes.raw.includes('[GAMBAR] Foto Rapat Maba'));
+    assert.ok(adminExcelRes.raw.includes('[PDF] SK Maba 2026'));
+    assert.ok(adminExcelRes.raw.includes('[TAUTAN] Drive Rekap Maba'));
+    assert.ok(adminExcelRes.raw.includes('2026/PPA/A_1a'));
+    assert.ok(adminExcelRes.raw.includes(pdfPngUriMatch[1].replace(/&/g, '&amp;')));
+
+    // 8. Klik langsung tautan bertanda tangan TANPA Bearer token (simulasi klik dari Adobe Acrobat / Microsoft Excel) -> HARUS 200 OK & biner identik!
+    const clickSignedPng = await invokeApi('GET', pdfPngUriMatch[1]);
+    assert.equal(clickSignedPng.status, 200);
+    assert.equal(clickSignedPng.headers['content-type'], 'image/png');
+    assert.equal(Buffer.compare(clickSignedPng.buffer, validPngBytes), 0);
+
+    const clickSignedPdf = await invokeApi('GET', pdfDocUriMatch[1]);
+    assert.equal(clickSignedPdf.status, 200);
+    assert.equal(clickSignedPdf.headers['content-type'], 'application/pdf');
+    assert.equal(Buffer.compare(clickSignedPdf.buffer, validPdfBytes), 0);
+
+    // 9. Anti-Tamper Tautan Bertanda Tangan: ubah 1 karakter sig atau exp -> HARUS 403 Forbidden!
+    const forgedSigPath = `${pdfPngUriMatch[1].slice(0, -1)}${pdfPngUriMatch[1].endsWith('a') ? 'b' : 'a'}`;
+    const forgedSigRes = await invokeApi('GET', forgedSigPath);
+    assert.equal(forgedSigRes.status, 403);
+
+    const expiredPath = pdfPngUriMatch[1].replace(/exp=\d+/, 'exp=1000000000');
+    const expiredRes = await invokeApi('GET', expiredPath);
+    assert.equal(expiredRes.status, 403);
+
+    // 10. Anti-Tamper Disk SHA-256: ubah 1 byte berkas di disk -> HARUS 409 Conflict!
+    const targetPngOnDisk = path.join(expectedDiskDir, uploadPng.json.file.safeName);
+    fs.appendFileSync(targetPngOnDisk, Buffer.from('TAMPERED'));
+    const tamperedDiskRes = await invokeApi('GET', pdfPngUriMatch[1]);
+    assert.equal(tamperedDiskRes.status, 409);
+
+    assert.equal(verifyAuditChain().valid, true);
+  } finally {
+    if (prevUploadsDir === undefined) {
+      delete process.env.PERFORMA_UPLOADS_DIR;
+    } else {
+      process.env.PERFORMA_UPLOADS_DIR = prevUploadsDir;
+    }
+    closeDatabase();
+    getDatabase(':memory:');
+    try {
+      fs.rmSync(tmpUploadsDir, { recursive: true, force: true });
     } catch {
       // Abaikan file lock sementara di Windows
     }

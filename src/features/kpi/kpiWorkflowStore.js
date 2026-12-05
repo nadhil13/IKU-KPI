@@ -28,7 +28,7 @@ export const SPI_FOLLOWUP_STATUSES = Object.freeze([
   'ON_PROGRESS',
   'CLOSED',
 ]);
-export const MAX_EVIDENCE_FILE_BYTES = Math.round(2.5 * 1024 * 1024);
+export const MAX_EVIDENCE_FILE_BYTES = 5 * 1024 * 1024;
 export const ALLOWED_EVIDENCE_MIME_TYPES = Object.freeze([
   'application/pdf',
   'image/png',
@@ -448,11 +448,50 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
   }
 
   const ownerEmail = String(ownerUser?.email || '').trim().toLowerCase();
-  const isFileUpload = metadata.kind === 'file' || Boolean(metadata.dataUrl);
+  const hasServerFile = Boolean(metadata.fileId || metadata.fileUrl);
+  const isFileUpload = metadata.kind === 'file' || Boolean(metadata.dataUrl) || hasServerFile;
 
   if (isFileUpload) {
     const fileName = String(metadata.fileName || '').trim();
     const mimeType = String(metadata.mimeType || '').trim().toLowerCase();
+
+    if (hasServerFile) {
+      const fileId = String(metadata.fileId || '').trim();
+      const fileUrl = String(metadata.fileUrl || (fileId ? `/api/v1/evidence/file/${fileId}` : '')).trim();
+      const fileSize = Number(metadata.fileSize) || 1;
+      if (!fileName || (!fileId && !fileUrl)) {
+        throw new Error('Berkas bukti server tidak valid.');
+      }
+      if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mimeType)) {
+        throw new Error('Format berkas wajib berupa PDF atau gambar (PNG, JPG, WEBP).');
+      }
+      if (fileSize <= 0 || fileSize > MAX_EVIDENCE_FILE_BYTES) {
+        throw new Error('Ukuran berkas maksimal 5 MB. Gunakan tautan Google Drive untuk dokumen berukuran besar.');
+      }
+      return {
+        id: createId('evidence'),
+        indicatorId: targetItem.id,
+        kind: 'file',
+        label: metadata.label.trim(),
+        url: '',
+        fileName,
+        mimeType,
+        fileSize,
+        dataUrl: '',
+        fileId,
+        fileUrl,
+        folderPath: String(metadata.folderPath || '').trim(),
+        sha256: String(metadata.sha256 || '').trim(),
+        storageMode: 'server-file',
+        description: String(metadata.description || '').trim(),
+        status: 'PENDING',
+        owner: ownerEmail,
+        ownerUnit: ownerUser.unit || ownerUser.name || ownerEmail,
+        picCodes: getUserPicCodes(ownerUser),
+        createdAt: new Date().toISOString(),
+      };
+    }
+
     const rawDataUrl = String(metadata.dataUrl || '');
     const dataUrl = mimeType === 'application/pdf'
       ? ensureValidPdfDataUrl(rawDataUrl, [metadata.label, fileName ? `(${fileName})` : ''].filter(Boolean).join(' '))
@@ -466,7 +505,7 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
       throw new Error('Format berkas wajib berupa PDF atau gambar (PNG, JPG, WEBP).');
     }
     if (fileSize <= 0 || fileSize > MAX_EVIDENCE_FILE_BYTES) {
-      throw new Error('Ukuran berkas maksimal 2,5 MB. Gunakan tautan Google Drive untuk dokumen berukuran besar.');
+      throw new Error('Ukuran berkas maksimal 5 MB. Gunakan tautan Google Drive untuk dokumen berukuran besar.');
     }
 
     return {
@@ -479,6 +518,11 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
       mimeType,
       fileSize,
       dataUrl,
+      fileId: '',
+      fileUrl: '',
+      folderPath: '',
+      sha256: '',
+      storageMode: 'local-inline',
       description: String(metadata.description || '').trim(),
       status: 'PENDING',
       owner: ownerEmail,
@@ -597,10 +641,15 @@ export function updateUnitEvidenceByAdmin(formId, targetEmail, actor, evidenceId
     mimeType: targetEv.mimeType || '',
     fileSize: targetEv.fileSize || 0,
     dataUrl: targetEv.dataUrl || '',
+    fileId: targetEv.fileId || '',
+    fileUrl: targetEv.fileUrl || '',
+    folderPath: targetEv.folderPath || '',
+    sha256: targetEv.sha256 || '',
+    storageMode: targetEv.storageMode || (targetEv.fileId ? 'server-file' : 'local-inline'),
   };
 
   if (nextKind === 'file') {
-    if (metadata.dataUrl) {
+    if (metadata.dataUrl || metadata.fileId || metadata.fileUrl) {
       const validated = buildValidatedEvidenceEntry(form, {
         role: 'kpi_only',
         status: 'Aktif',
@@ -613,6 +662,10 @@ export function updateUnitEvidenceByAdmin(formId, targetEmail, actor, evidenceId
         mimeType: metadata.mimeType,
         fileSize: metadata.fileSize,
         dataUrl: metadata.dataUrl,
+        fileId: metadata.fileId,
+        fileUrl: metadata.fileUrl,
+        folderPath: metadata.folderPath,
+        sha256: metadata.sha256,
       }, { bypassPicCheck: true });
       fileFields = {
         kind: 'file',
@@ -621,8 +674,13 @@ export function updateUnitEvidenceByAdmin(formId, targetEmail, actor, evidenceId
         mimeType: validated.mimeType,
         fileSize: validated.fileSize,
         dataUrl: validated.dataUrl,
+        fileId: validated.fileId || '',
+        fileUrl: validated.fileUrl || '',
+        folderPath: validated.folderPath || '',
+        sha256: validated.sha256 || '',
+        storageMode: validated.storageMode || 'local-inline',
       };
-    } else if (!targetEv.dataUrl) {
+    } else if (!targetEv.dataUrl && !targetEv.fileId && !targetEv.fileUrl) {
       throw new Error('Pilih berkas PDF atau gambar terlebih dahulu untuk mengubah ke tipe berkas.');
     }
   } else {
@@ -644,6 +702,11 @@ export function updateUnitEvidenceByAdmin(formId, targetEmail, actor, evidenceId
       mimeType: '',
       fileSize: 0,
       dataUrl: '',
+      fileId: '',
+      fileUrl: '',
+      folderPath: '',
+      sha256: '',
+      storageMode: 'external-link',
     };
   }
 

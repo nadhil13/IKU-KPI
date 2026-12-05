@@ -19,6 +19,12 @@ import {
 import gsap from 'gsap';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { runArchitecturalMotion } from '../../../lib/smoothScroll';
+import {
+  resolveProtectedEvidenceBlobUrl,
+  downloadProtectedEvidenceFile,
+  hasEvidenceBinary,
+  isServerStoredEvidence,
+} from '../../../lib/evidenceClient';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
 import { KPI_SECTIONS_CONFIG } from '../../kpi/kpiTemplateConfig';
 import {
@@ -78,7 +84,14 @@ function resolveMatchingPeriodYear(rawPeriod, periodList) {
 function DashboardEvidencePreviewModal({ evidence, onClose }) {
   const dialogRef = useRef(null);
   const iframeRef = useRef(null);
+  const evidenceKey = evidence ? `${evidence.id || ''}:${evidence.fileId || ''}:${evidence.fileUrl || ''}` : '';
+  const [serverState, setServerState] = useState({ key: '', url: '', error: '' });
+  const [downloadError, setDownloadError] = useState('');
 
+  const isServerFile = isServerStoredEvidence(evidence);
+  const serverPreviewSrc = serverState.key === evidenceKey ? serverState.url : '';
+  const previewLoading = Boolean(evidence && isServerFile && serverState.key !== evidenceKey);
+  const previewError = downloadError || (serverState.key === evidenceKey ? serverState.error : '');
   const rawSrc = evidence?.dataUrl || evidence?.fileDataUrl || evidence?.url || evidence?.href || '';
   const nameHint = `${evidence?.fileName || ''} ${evidence?.label || ''} ${rawSrc}`;
   const isPdf = Boolean(
@@ -99,8 +112,37 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
     ),
   );
 
-  const resolvedSrc = useMemo(() => {
-    if (!evidence || !rawSrc) return '';
+  useEffect(() => {
+    if (!evidence || !isServerFile) return undefined;
+    const controller = new AbortController();
+    let revokeFn = null;
+    let active = true;
+    resolveProtectedEvidenceBlobUrl(evidence, controller.signal)
+      .then((res) => {
+        if (!active) {
+          res.revoke?.();
+          return;
+        }
+        revokeFn = res.revoke;
+        setServerState({ key: evidenceKey, url: res.url || '', error: '' });
+      })
+      .catch((err) => {
+        if (!active || err?.name === 'AbortError') return;
+        setServerState({
+          key: evidenceKey,
+          url: '',
+          error: err?.message || 'Gagal memuat berkas bukti dari penyimpanan privat server.',
+        });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+      if (revokeFn) revokeFn();
+    };
+  }, [evidence, isServerFile, evidenceKey]);
+
+  const localResolvedSrc = useMemo(() => {
+    if (!evidence || !rawSrc || isServerFile) return '';
     if (isPdf && /^data:application\/pdf;base64,/i.test(rawSrc)) {
       try {
         const base64Part = rawSrc.split(',')[1] || '';
@@ -116,14 +158,16 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
       }
     }
     return rawSrc;
-  }, [evidence, rawSrc, isPdf]);
+  }, [evidence, rawSrc, isPdf, isServerFile]);
+
+  const resolvedSrc = isServerFile ? serverPreviewSrc : localResolvedSrc;
 
   useEffect(() => {
-    if (!resolvedSrc || !resolvedSrc.startsWith('blob:')) return undefined;
+    if (!localResolvedSrc || !localResolvedSrc.startsWith('blob:')) return undefined;
     return () => {
-      URL.revokeObjectURL(resolvedSrc);
+      URL.revokeObjectURL(localResolvedSrc);
     };
-  }, [resolvedSrc]);
+  }, [localResolvedSrc]);
 
   useEffect(() => {
     if (!evidence) return undefined;
@@ -217,22 +261,41 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
             >
               {evidence.label || evidence.fileName || 'Dokumen Bukti Eviden'}
             </h2>
+            {evidence.folderPath && (
+              <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', color: '#094E68', marginTop: '0.18rem', overflowWrap: 'anywhere' }}>
+                Folder Privat: uploads/{evidence.folderPath}
+              </div>
+            )}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-            {rawSrc && (
+            {hasEvidenceBinary(evidence) ? (
+              <button
+                type="button"
+                className="gov-button"
+                style={{ minHeight: '44px' }}
+                onClick={() => {
+                  setDownloadError('');
+                  downloadProtectedEvidenceFile(evidence).catch((err) => {
+                    setDownloadError(err?.message || 'Gagal mengunduh berkas bukti.');
+                  });
+                }}
+              >
+                <Download size={14} />
+                <span>Unduh Berkas</span>
+              </button>
+            ) : rawSrc ? (
               <a
-                href={resolvedSrc || rawSrc}
-                download={evidence.kind === 'file' ? (evidence.fileName || evidence.label || 'bukti-kpi') : undefined}
-                target={evidence.kind === 'file' ? undefined : '_blank'}
-                rel={evidence.kind === 'file' ? undefined : 'noopener noreferrer'}
+                href={rawSrc}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="gov-button"
                 style={{ minHeight: '44px', textDecoration: 'none' }}
               >
-                {evidence.kind === 'file' ? <Download size={14} /> : <ExternalLink size={14} />}
-                <span>{evidence.kind === 'file' ? 'Unduh Berkas' : 'Buka Tautan'}</span>
+                <ExternalLink size={14} />
+                <span>Buka Tautan</span>
               </a>
-            )}
+            ) : null}
             <button
               type="button"
               onClick={onClose}
@@ -253,7 +316,15 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
             </div>
           )}
 
-          {isImage && resolvedSrc ? (
+          {previewLoading ? (
+            <div style={{ padding: '2rem 1.25rem', background: '#FFFFFF', borderRadius: '6px', border: '1px solid #CBD5E1', textAlign: 'center', color: '#094E68', fontSize: '0.84rem', fontWeight: 700 }}>
+              Memverifikasi SHA-256 &amp; memuat pratinjau berkas dari server privat...
+            </div>
+          ) : previewError ? (
+            <div role="alert" style={{ padding: '1.25rem', background: '#FEF2F2', borderRadius: '6px', border: '1px solid #FCA5A5', textAlign: 'center', color: '#7F1D1D', fontSize: '0.82rem', fontWeight: 700 }}>
+              {previewError}
+            </div>
+          ) : isImage && resolvedSrc ? (
             <div style={{ background: '#FFFFFF', borderRadius: '6px', border: '1px solid #CBD5E1', padding: '0.75rem', display: 'grid', placeItems: 'center' }}>
               <img
                 src={resolvedSrc}

@@ -61,6 +61,13 @@ import {
   verifyEvidenceLinkLocally,
   verifyEvidenceLinkViaBackend,
 } from '../../../lib/reportClient';
+import {
+  uploadEvidenceFileToServer,
+  resolveProtectedEvidenceBlobUrl,
+  downloadProtectedEvidenceFile,
+  hasEvidenceBinary,
+  isServerStoredEvidence,
+} from '../../../lib/evidenceClient';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -274,7 +281,9 @@ export default function KPIDataEntrySheet(props) {
 
 export function EvidencePreviewModal({ evidence, onClose, adminActions = null }) {
   const modalBoxRef = useRef(null);
-  const evidenceSyncKey = evidence ? `${evidence.id || ''}:${evidence.status || ''}:${evidence.label || ''}:${evidence.url || ''}:${evidence.fileName || ''}` : '';
+  const evidenceSyncKey = evidence
+    ? `${evidence.id || ''}:${evidence.status || ''}:${evidence.label || ''}:${evidence.url || ''}:${evidence.fileName || ''}:${evidence.fileId || ''}`
+    : '';
   const [prevSyncKey, setPrevSyncKey] = useState(evidenceSyncKey);
   const [noteText, setNoteText] = useState(evidence?.note || '');
   const [actionError, setActionError] = useState('');
@@ -284,8 +293,10 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
   const [editUrl, setEditUrl] = useState(evidence?.url || '');
   const [editDesc, setEditDesc] = useState(evidence?.description || '');
   const [replacementFile, setReplacementFile] = useState(null);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [linkProbeResult, setLinkProbeResult] = useState(null);
   const [linkProbing, setLinkProbing] = useState(false);
+  const [serverPreviewState, setServerPreviewState] = useState({ key: '', url: '', error: '' });
 
   if (evidenceSyncKey !== prevSyncKey) {
     setPrevSyncKey(evidenceSyncKey);
@@ -297,9 +308,44 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
     setEditUrl(evidence?.url || '');
     setEditDesc(evidence?.description || '');
     setReplacementFile(null);
+    setSavingEdit(false);
     setLinkProbeResult(null);
     setLinkProbing(false);
   }
+
+  const isServerFile = isServerStoredEvidence(evidence);
+  const serverPreviewUrl = serverPreviewState.key === evidenceSyncKey ? serverPreviewState.url : '';
+  const previewLoadError = serverPreviewState.key === evidenceSyncKey ? serverPreviewState.error : '';
+  const previewLoading = Boolean(evidence && isServerFile && serverPreviewState.key !== evidenceSyncKey);
+
+  useEffect(() => {
+    if (!evidence || !isServerFile) return undefined;
+    const controller = new AbortController();
+    let revokeFn = null;
+    let active = true;
+    resolveProtectedEvidenceBlobUrl(evidence, controller.signal)
+      .then((res) => {
+        if (!active) {
+          res.revoke?.();
+          return;
+        }
+        revokeFn = res.revoke;
+        setServerPreviewState({ key: evidenceSyncKey, url: res.url || '', error: '' });
+      })
+      .catch((err) => {
+        if (!active || err?.name === 'AbortError') return;
+        setServerPreviewState({
+          key: evidenceSyncKey,
+          url: '',
+          error: err?.message || 'Gagal memuat pratinjau berkas dari server.',
+        });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+      if (revokeFn) revokeFn();
+    };
+  }, [evidence, isServerFile, evidenceSyncKey]);
 
   useEffect(() => {
     if (!evidence) return undefined;
@@ -327,10 +373,12 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
 
   if (!evidence) return null;
   const isPdf = evidence.mimeType === 'application/pdf' || /\.pdf$/i.test(evidence.fileName || '') || /^data:application\/pdf/i.test(evidence.dataUrl || '');
-  const isImage = /^image\//i.test(evidence.mimeType || '') || /^data:image\//i.test(evidence.dataUrl || '');
-  const effectiveDataUrl = isPdf && evidence.dataUrl
+  const isImage = /^image\//i.test(evidence.mimeType || '') || /^data:image\//i.test(evidence.dataUrl || '') || /\.(png|jpe?g|webp)$/i.test(evidence.fileName || '');
+  const localDataUrl = isPdf && evidence.dataUrl
     ? ensureValidPdfDataUrl(evidence.dataUrl, [evidence.label, evidence.fileName ? `(${evidence.fileName})` : ''].filter(Boolean).join(' '))
     : evidence.dataUrl;
+  const effectiveDataUrl = isServerFile ? serverPreviewUrl : localDataUrl;
+  const canDownloadFile = (evidence.kind === 'file' || hasEvidenceBinary(evidence)) && hasEvidenceBinary(evidence);
   const statusInfo = EVIDENCE_STATUS_META[evidence.status] || EVIDENCE_STATUS_META.PENDING;
 
   const handlePickReplacementFile = (event) => {
@@ -344,7 +392,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
       return;
     }
     if (file.size > MAX_EVIDENCE_FILE_BYTES) {
-      setActionError('Ukuran berkas melebihi 2,5 MB.');
+      setActionError('Ukuran berkas melebihi 5 MB.');
       event.target.value = '';
       return;
     }
@@ -370,10 +418,11 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
     }
   };
 
-  const handleSaveEdit = () => {
+  const handleSaveEdit = async () => {
     setActionError('');
+    setSavingEdit(true);
     try {
-      adminActions?.onUpdate?.(evidence, {
+      await adminActions?.onUpdate?.(evidence, {
         label: editLabel.trim(),
         kind: editKind,
         url: editKind === 'link' ? editUrl.trim() : '',
@@ -383,6 +432,8 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
       setEditOpen(false);
     } catch (err) {
       setActionError(err.message || 'Gagal menyimpan perubahan bukti.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -449,6 +500,11 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
               {evidence.fileName ? `${evidence.fileName} (${formatFileSize(evidence.fileSize)})` : evidence.url}
               {evidence.ownerUnit ? ` · Diunggah oleh ${evidence.ownerUnit}` : ''}
             </div>
+            {evidence.folderPath && (
+              <div style={{ fontSize: '0.66rem', color: '#094E68', fontFamily: 'JetBrains Mono, monospace', marginTop: '0.18rem' }}>
+                Folder Privat: uploads/{evidence.folderPath} {evidence.sha256 ? `· SHA-256 ${evidence.sha256.slice(0, 12)}` : ''}
+              </div>
+            )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
             <span
@@ -460,16 +516,21 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
             >
               Status: {statusInfo.label}
             </span>
-            {evidence.kind === 'file' && effectiveDataUrl && (
-              <a
-                href={effectiveDataUrl}
-                download={evidence.fileName || `${evidence.label}.pdf`}
+            {canDownloadFile && (
+              <button
+                type="button"
                 className="clean-btn clean-btn-primary"
-                style={{ minHeight: '44px', textDecoration: 'none' }}
+                style={{ minHeight: '44px' }}
+                onClick={() => {
+                  setActionError('');
+                  downloadProtectedEvidenceFile(evidence).catch((err) => {
+                    setActionError(err?.message || 'Gagal mengunduh berkas bukti.');
+                  });
+                }}
               >
                 <Download size={14} />
                 <span>Unduh Berkas</span>
-              </a>
+              </button>
             )}
             {evidence.kind !== 'file' && evidence.url && (
               <a
@@ -491,7 +552,15 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
         </div>
 
         <div style={{ padding: '1rem', overflowY: 'auto', background: '#EDF3F6', flex: 1, minHeight: '320px', display: 'grid', placeItems: 'center' }}>
-          {isImage && effectiveDataUrl ? (
+          {previewLoading ? (
+            <div style={{ padding: '1.5rem', background: '#FFFFFF', border: '1px solid #D8E4EA', borderRadius: '8px', textAlign: 'center', color: '#094E68', fontSize: '0.84rem', fontWeight: 700 }}>
+              Memverifikasi integritas SHA-256 &amp; memuat berkas bukti dari penyimpanan privat server...
+            </div>
+          ) : previewLoadError ? (
+            <div role="alert" style={{ padding: '1.25rem', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '8px', textAlign: 'center', color: '#7F1D1D', fontSize: '0.82rem', fontWeight: 700, maxWidth: '520px' }}>
+              {previewLoadError}
+            </div>
+          ) : isImage && effectiveDataUrl ? (
             <img
               src={effectiveDataUrl}
               alt={evidence.label}
@@ -641,7 +710,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                     <span style={{ fontSize: '0.68rem', color: '#475569' }}>
                       {replacementFile
                         ? `Berkas pengganti siap: ${replacementFile.fileName} (${formatFileSize(replacementFile.fileSize)})`
-                        : (evidence.fileName ? `Berkas saat ini: ${evidence.fileName}. Biarkan kosong jika tidak mengganti berkas.` : 'Pilih file PDF/PNG/JPG/WEBP maksimal 2,5 MB.')}
+                        : (evidence.fileName ? `Berkas saat ini: ${evidence.fileName}. Biarkan kosong jika tidak mengganti berkas.` : 'Pilih file PDF/PNG/JPG/WEBP maksimal 5 MB.')}
                     </span>
                   </div>
                 )}
@@ -655,9 +724,9 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                   onChange={(e) => setEditDesc(e.target.value)}
                 />
                 <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-                  <button type="button" className="clean-btn clean-btn-primary" style={{ minHeight: '44px' }} onClick={handleSaveEdit}>
+                  <button type="button" className="clean-btn clean-btn-primary" style={{ minHeight: '44px' }} disabled={savingEdit} onClick={handleSaveEdit}>
                     <Save size={13} />
-                    <span>Simpan Perubahan Bukti</span>
+                    <span>{savingEdit ? 'Mengunggah & Menyimpan...' : 'Simpan Perubahan Bukti'}</span>
                   </button>
                   <button type="button" className="clean-btn" style={{ minHeight: '44px' }} onClick={() => setEditOpen(false)}>
                     <X size={13} />
@@ -752,6 +821,7 @@ function RowEvidenceAndNotesCell({
   const [label, setLabel] = useState('');
   const [url, setUrl] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
+  const [savingEvidence, setSavingEvidence] = useState(false);
   const [rowError, setRowError] = useState('');
   const [revComposerOpen, setRevComposerOpen] = useState(false);
   const [revText, setRevText] = useState(itemRevision?.comment || '');
@@ -782,7 +852,7 @@ function RowEvidenceAndNotesCell({
       return;
     }
     if (file.size > MAX_EVIDENCE_FILE_BYTES) {
-      setRowError('Ukuran berkas melebihi 2,5 MB. Gunakan opsi Tautan Drive.');
+      setRowError('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Drive.');
       event.target.value = '';
       return;
     }
@@ -802,22 +872,23 @@ function RowEvidenceAndNotesCell({
     reader.readAsDataURL(file);
   };
 
-  const handleSaveEvidence = () => {
+  const handleSaveEvidence = async () => {
     setRowError('');
+    setSavingEvidence(true);
     try {
       if (composerMode === 'file') {
         if (!selectedFile) {
           setRowError('Pilih dokumen PDF atau gambar terlebih dahulu.');
           return;
         }
-        onAddEvidence({
+        await onAddEvidence({
           indicatorId: item.id,
           kind: 'file',
           label: label.trim() || selectedFile.fileName,
           ...selectedFile,
         });
       } else {
-        onAddEvidence({
+        await onAddEvidence({
           indicatorId: item.id,
           kind: 'link',
           label: label.trim() || `Bukti ${sectionCode}.${item.no}`,
@@ -831,6 +902,8 @@ function RowEvidenceAndNotesCell({
       if (fileInputRef.current) fileInputRef.current.value = '';
     } catch (err) {
       setRowError(err.message || 'Gagal menyimpan bukti capaian.');
+    } finally {
+      setSavingEvidence(false);
     }
   };
 
@@ -892,8 +965,8 @@ function RowEvidenceAndNotesCell({
         {visibleEvidence.length > 0 ? (
           visibleEvidence.map((ev) => {
             const statusMeta = EVIDENCE_STATUS_META[ev.status] || EVIDENCE_STATUS_META.PENDING;
-            const isFile = ev.kind === 'file' || Boolean(ev.dataUrl);
-            const isImg = /^image\//i.test(ev.mimeType || '');
+            const isFile = ev.kind === 'file' || hasEvidenceBinary(ev);
+            const isImg = /^image\//i.test(ev.mimeType || '') || /\.(png|jpe?g|webp)$/i.test(ev.fileName || '');
             return (
               <div
                 key={ev.id}
@@ -935,6 +1008,11 @@ function RowEvidenceAndNotesCell({
                     {ev.fileName} ({formatFileSize(ev.fileSize)})
                   </div>
                 )}
+                {ev.folderPath && (
+                  <div style={{ fontSize: '0.62rem', color: '#094E68', fontFamily: 'JetBrains Mono, monospace', wordBreak: 'break-all' }}>
+                    uploads/{ev.folderPath}
+                  </div>
+                )}
                 {!ev.isOwn && (ev.unitName || ev.ownerUnit) && (
                   <div style={{ fontSize: '0.65rem', color: '#094E68', fontWeight: 600 }}>
                     Dilampirkan oleh {ev.unitName || ev.ownerUnit}
@@ -957,16 +1035,20 @@ function RowEvidenceAndNotesCell({
                         <Eye size={12} />
                         <span>Pratinjau</span>
                       </button>
-                      {ev.dataUrl && (
-                        <a
-                          href={ev.dataUrl}
-                          download={ev.fileName || `${ev.label}.pdf`}
+                      {hasEvidenceBinary(ev) && (
+                        <button
+                          type="button"
                           className="clean-mini-btn"
-                          style={{ textDecoration: 'none' }}
+                          onClick={() => {
+                            setRowError('');
+                            downloadProtectedEvidenceFile(ev).catch((err) => {
+                              setRowError(err?.message || 'Gagal mengunduh berkas bukti.');
+                            });
+                          }}
                         >
                           <Download size={12} />
                           <span>Unduh</span>
-                        </a>
+                        </button>
                       )}
                     </>
                   ) : (
@@ -1174,7 +1256,7 @@ function RowEvidenceAndNotesCell({
                           if (!f) return;
                           const mime = String(f.type || '').toLowerCase();
                           if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime) || f.size > MAX_EVIDENCE_FILE_BYTES) {
-                            setRowError('Format wajib PDF/PNG/JPG/WEBP maksimal 2,5 MB.');
+                            setRowError('Format wajib PDF/PNG/JPG/WEBP maksimal 5 MB.');
                             event.target.value = '';
                             return;
                           }
@@ -1200,10 +1282,13 @@ function RowEvidenceAndNotesCell({
                         type="button"
                         className="clean-mini-btn"
                         style={{ background: '#094E68', borderColor: '#094E68', color: '#FFFFFF' }}
-                        onClick={() => {
+                        disabled={savingEvidence}
+                        onClick={async () => {
+                          setSavingEvidence(true);
                           try {
                             setRowError('');
-                            onUpdateEvidence(ev.id, {
+                            await onUpdateEvidence(ev.id, {
+                              indicatorId: ev.indicatorId || item.id,
                               label: activeEvPanel.label,
                               kind: activeEvPanel.kind,
                               url: activeEvPanel.url,
@@ -1213,11 +1298,13 @@ function RowEvidenceAndNotesCell({
                             setActiveEvPanel(null);
                           } catch (err) {
                             setRowError(err.message);
+                          } finally {
+                            setSavingEvidence(false);
                           }
                         }}
                       >
                         <Save size={11} />
-                        <span>Simpan Bukti</span>
+                        <span>{savingEvidence ? 'Mengunggah...' : 'Simpan Bukti'}</span>
                       </button>
                       <button type="button" className="clean-mini-btn" onClick={() => setActiveEvPanel(null)}>
                         <X size={11} />
@@ -1351,9 +1438,15 @@ function RowEvidenceAndNotesCell({
                 />
               )}
 
-              <button type="button" className="clean-btn clean-btn-primary" style={{ minHeight: '44px', padding: '0.35rem 0.65rem', fontSize: '0.72rem' }} onClick={handleSaveEvidence}>
+              <button
+                type="button"
+                className="clean-btn clean-btn-primary"
+                style={{ minHeight: '44px', padding: '0.35rem 0.65rem', fontSize: '0.72rem' }}
+                disabled={savingEvidence}
+                onClick={handleSaveEvidence}
+              >
                 <Save size={13} />
-                <span>Simpan Bukti Baris {sectionCode}.{item.no}</span>
+                <span>{savingEvidence ? 'Mengunggah ke Server...' : `Simpan Bukti Baris ${sectionCode}.${item.no}`}</span>
               </button>
             </div>
           )}
@@ -2515,23 +2608,40 @@ function KPIEntryContent({
     }));
   };
 
-  const handleAddRowEvidence = (payload) => {
+  const handleAddRowEvidence = async (payload) => {
     setSubmitValidationError('');
+    let finalPayload = payload;
+    if (payload?.kind === 'file' && payload.dataUrl && !payload.fileId) {
+      const targetEmail = isAdminUnitReview && adminUnitContext?.email
+        ? adminUnitContext.email
+        : (unitUser?.email || '');
+      const targetUnitCode = isAdminUnitReview
+        ? (adminUnitContext?.picCodes?.[0] || adminUnitContext?.unit || 'PRP')
+        : (unitUser?.picCodes?.[0] || unitUser?.unit || 'UNIT');
+      const uploaded = await uploadEvidenceFileToServer(payload, {
+        period: activeForm?.period || unitForm?.period || '2026',
+        unitCode: targetUnitCode,
+        ownerEmail: targetEmail,
+        indicatorId: payload.indicatorId || 'UMUM',
+      });
+      finalPayload = { ...payload, ...uploaded };
+    }
+
     if (isAdminUnitReview && adminUnitContext?.formId && adminUnitContext?.email) {
-      addUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, payload);
+      addUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, finalPayload);
       return;
     }
     if (isUnitMode && unitForm) {
-      addUnitEvidence(unitForm.id, unitUser, payload);
+      addUnitEvidence(unitForm.id, unitUser, finalPayload);
       return;
     }
-    if (!payload.label?.trim()) {
+    if (!finalPayload.label?.trim()) {
       throw new Error('Judul bukti wajib diisi.');
     }
-    if (payload.kind !== 'file') {
+    if (finalPayload.kind !== 'file') {
       let parsed;
       try {
-        parsed = new URL(payload.url);
+        parsed = new URL(finalPayload.url);
       } catch {
         throw new Error('URL bukti tidak valid.');
       }
@@ -2543,14 +2653,19 @@ function KPIEntryContent({
       ...prev,
       {
         id: createId('local_ev'),
-        indicatorId: payload.indicatorId,
-        kind: payload.kind,
-        label: payload.label.trim(),
-        url: payload.url || '',
-        fileName: payload.fileName || '',
-        mimeType: payload.mimeType || '',
-        fileSize: payload.fileSize || 0,
-        dataUrl: payload.dataUrl || '',
+        indicatorId: finalPayload.indicatorId,
+        kind: finalPayload.kind,
+        label: finalPayload.label.trim(),
+        url: finalPayload.url || '',
+        fileName: finalPayload.fileName || '',
+        mimeType: finalPayload.mimeType || '',
+        fileSize: finalPayload.fileSize || 0,
+        dataUrl: finalPayload.dataUrl || '',
+        fileId: finalPayload.fileId || '',
+        fileUrl: finalPayload.fileUrl || '',
+        folderPath: finalPayload.folderPath || '',
+        sha256: finalPayload.sha256 || '',
+        storageMode: finalPayload.storageMode || '',
         status: 'PENDING',
         ownerUnit: unitUser?.unit || unitUser?.name || 'Simulasi PRP',
         createdAt: new Date().toISOString(),
@@ -2607,9 +2722,20 @@ function KPIEntryContent({
     });
   };
 
-  const handleUpdateRowEvidence = (evidenceId, metadata) => {
+  const handleUpdateRowEvidence = async (evidenceId, metadata) => {
     if (!isAdminUnitReview || !adminUnitContext?.formId || !adminUnitContext?.email) return;
-    const updated = updateUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, evidenceId, metadata);
+    let finalMeta = metadata;
+    if (metadata?.kind === 'file' && metadata.dataUrl && !metadata.fileId) {
+      const existingEv = readUnitEvidence(adminUnitContext.formId, adminUnitContext.email).find((e) => e.id === evidenceId);
+      const uploaded = await uploadEvidenceFileToServer(metadata, {
+        period: activeForm?.period || '2026',
+        unitCode: adminUnitContext?.picCodes?.[0] || adminUnitContext?.unit || 'PRP',
+        ownerEmail: adminUnitContext.email,
+        indicatorId: metadata.indicatorId || existingEv?.indicatorId || 'UMUM',
+      });
+      finalMeta = { ...metadata, ...uploaded };
+    }
+    const updated = updateUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, evidenceId, finalMeta);
     if (previewEvidence?.id === evidenceId) {
       setPreviewEvidence(updated);
     }

@@ -24,7 +24,7 @@ const TOKEN_SECRET = resolveTokenSecret();
 const PBKDF2_ITERATIONS = 120000;
 const PBKDF2_KEYLEN = 64;
 const PBKDF2_DIGEST = 'sha512';
-export const MAX_JSON_BODY_BYTES = 6 * 1024 * 1024;
+export const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
 export const ACCESS_TOKEN_TTL_SECONDS = 12 * 60 * 60;
 
 export function hashPassword(plainPassword, existingSalt = null) {
@@ -141,8 +141,23 @@ export function sanitizePayload(value, depth = 0) {
 }
 
 export function computeSha256(input) {
-  const raw = typeof input === 'string' ? input : JSON.stringify(input);
+  const raw = Buffer.isBuffer(input) ? input : (typeof input === 'string' ? input : JSON.stringify(input));
   return crypto.createHash('sha256').update(raw).digest('hex');
+}
+
+export function signHmacHex(message) {
+  return crypto.createHmac('sha256', TOKEN_SECRET).update(String(message)).digest('hex');
+}
+
+export function verifyHmacHex(message, providedHex) {
+  if (!providedHex || typeof providedHex !== 'string' || !/^[a-f0-9]{64}$/i.test(providedHex)) {
+    return false;
+  }
+  const expected = signHmacHex(message);
+  const a = Buffer.from(expected, 'hex');
+  const b = Buffer.from(providedHex.toLowerCase(), 'hex');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 export function applySecurityHeaders(req, res) {

@@ -95,4 +95,24 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_logs_at ON audit_logs (at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs (action);
 
+CREATE TABLE IF NOT EXISTS evidence_files (
+  file_id VARCHAR(96) PRIMARY KEY,
+  period VARCHAR(64) NOT NULL,
+  unit_code VARCHAR(48) NOT NULL,
+  owner_email VARCHAR(190) NOT NULL,
+  indicator_id VARCHAR(64) NOT NULL,
+  original_name VARCHAR(255) NOT NULL,
+  safe_name VARCHAR(255) NOT NULL,
+  relative_path TEXT NOT NULL,
+  mime_type VARCHAR(96) NOT NULL,
+  file_size BIGINT NOT NULL,
+  sha256_hash VARCHAR(64) NOT NULL,
+  uploaded_by VARCHAR(190) NOT NULL,
+  uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  deleted_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_evidence_files_period_unit ON evidence_files (period, unit_code);
+CREATE INDEX IF NOT EXISTS idx_evidence_files_owner ON evidence_files (owner_email, indicator_id);
+
 COMMIT;

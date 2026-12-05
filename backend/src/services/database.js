@@ -480,6 +480,26 @@ export function getDatabase(customPath = null) {
       prev_hash TEXT NOT NULL,
       entry_hash TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS evidence_files (
+      file_id TEXT PRIMARY KEY,
+      period TEXT NOT NULL,
+      unit_code TEXT NOT NULL,
+      owner_email TEXT NOT NULL,
+      indicator_id TEXT NOT NULL,
+      original_name TEXT NOT NULL,
+      safe_name TEXT NOT NULL,
+      relative_path TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      sha256_hash TEXT NOT NULL,
+      uploaded_by TEXT NOT NULL,
+      uploaded_at TEXT NOT NULL,
+      deleted_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_evidence_files_period_unit ON evidence_files (period, unit_code);
+    CREATE INDEX IF NOT EXISTS idx_evidence_files_owner ON evidence_files (owner_email);
   `);
 
   try {
@@ -1375,6 +1395,9 @@ export function getDatabaseTelemetry() {
   const broadcastsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM broadcasts WHERE active = 1').get()?.cnt || 0);
   const spiAuditCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM spi_audit_records').get()?.cnt || 0);
   const auditLogsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM audit_logs').get()?.cnt || 0);
+  const evidenceFilesCount = Number(
+    db.prepare('SELECT COUNT(*) AS cnt FROM evidence_files WHERE deleted_at IS NULL').get()?.cnt || 0,
+  );
 
   return {
     engine: 'sqlite-wal-acid',
@@ -1392,8 +1415,84 @@ export function getDatabaseTelemetry() {
       broadcasts: broadcastsCount,
       spiAuditRecords: spiAuditCount,
       auditLogs: auditLogsCount,
+      evidenceFiles: evidenceFilesCount,
     },
   };
+}
+
+function rowToEvidenceFile(row) {
+  if (!row) return null;
+  return {
+    fileId: row.file_id,
+    period: row.period,
+    unitCode: row.unit_code,
+    ownerEmail: row.owner_email,
+    indicatorId: row.indicator_id,
+    originalName: row.original_name,
+    safeName: row.safe_name,
+    relativePath: row.relative_path,
+    mimeType: row.mime_type,
+    fileSize: Number(row.file_size) || 0,
+    sha256Hash: row.sha256_hash,
+    uploadedBy: row.uploaded_by,
+    uploadedAt: row.uploaded_at,
+    deletedAt: row.deleted_at || null,
+  };
+}
+
+export function insertEvidenceFileRecord(entry) {
+  const db = getDatabase();
+  db.prepare(`
+    INSERT INTO evidence_files (
+      file_id, period, unit_code, owner_email, indicator_id,
+      original_name, safe_name, relative_path, mime_type, file_size,
+      sha256_hash, uploaded_by, uploaded_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    entry.fileId,
+    entry.period,
+    entry.unitCode,
+    entry.ownerEmail,
+    entry.indicatorId,
+    entry.originalName,
+    entry.safeName,
+    entry.relativePath,
+    entry.mimeType,
+    Number(entry.fileSize) || 0,
+    entry.sha256Hash,
+    entry.uploadedBy,
+    entry.uploadedAt,
+  );
+  return getEvidenceFileById(entry.fileId);
+}
+
+export function getEvidenceFileById(fileId) {
+  if (!fileId) return null;
+  const db = getDatabase();
+  const row = db.prepare('SELECT * FROM evidence_files WHERE file_id = ?').get(String(fileId));
+  return rowToEvidenceFile(row);
+}
+
+export function listEvidenceFiles({ period = '', unitCode = '', ownerEmail = '' } = {}) {
+  const db = getDatabase();
+  const clauses = ['deleted_at IS NULL'];
+  const params = [];
+  if (period) {
+    clauses.push('period = ?');
+    params.push(String(period));
+  }
+  if (unitCode) {
+    clauses.push('unit_code = ?');
+    params.push(String(unitCode).toUpperCase());
+  }
+  if (ownerEmail) {
+    clauses.push('owner_email = ?');
+    params.push(String(ownerEmail).toLowerCase());
+  }
+  const rows = db
+    .prepare(`SELECT * FROM evidence_files WHERE ${clauses.join(' AND ')} ORDER BY uploaded_at DESC LIMIT 500`)
+    .all(...params);
+  return rows.map(rowToEvidenceFile);
 }
 
 export function runDatabaseCheckpoint(actorEmail = 'system', ip = '127.0.0.1') {

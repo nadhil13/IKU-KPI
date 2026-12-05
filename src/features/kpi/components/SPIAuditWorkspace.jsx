@@ -31,7 +31,6 @@ import {
 import { KPI_SECTIONS_CONFIG } from '../kpiTemplateConfig';
 import {
   ensureDefaultKpiDistribution,
-  ensureValidPdfDataUrl,
   evaluateRenbangValidationStatus,
   getFormForPeriod,
   listKpiPeriodsWithStatus,
@@ -44,6 +43,7 @@ import {
   downloadKpiPdfViaBackend,
   verifyEvidenceLinkLocally,
 } from '../../../lib/reportClient';
+import { downloadProtectedEvidenceFile, hasEvidenceBinary } from '../../../lib/evidenceClient';
 import KPIDataEntrySheet, { EvidencePreviewModal } from './KPIDataEntrySheet';
 
 function escapeHtml(value, isExcel = false) {
@@ -64,21 +64,14 @@ function escapeCsvCell(value) {
 
 function triggerEvidenceDownload(ev, onEmptyError = null) {
   if (!ev) return false;
-  if (ev.kind === 'file') {
-    if (!ev.dataUrl) {
-      onEmptyError?.(`Berkas "${ev.label || ev.fileName || 'Bukti'}" tidak memiliki muatan unduhan lokal.`);
+  if (ev.kind === 'file' || hasEvidenceBinary(ev)) {
+    if (!hasEvidenceBinary(ev)) {
+      onEmptyError?.(`Berkas "${ev.label || ev.fileName || 'Bukti'}" tidak tersedia pada penyimpanan server.`);
       return false;
     }
-    const isPdf = ev.mimeType === 'application/pdf' || /\.pdf$/i.test(ev.fileName || '') || /^data:application\/pdf/i.test(ev.dataUrl || '');
-    const safeHref = isPdf
-      ? ensureValidPdfDataUrl(ev.dataUrl, [ev.label, ev.fileName ? `(${ev.fileName})` : ''].filter(Boolean).join(' '))
-      : ev.dataUrl;
-    const link = document.createElement('a');
-    link.href = safeHref;
-    link.download = ev.fileName || `${ev.label || 'bukti-kpi'}.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    downloadProtectedEvidenceFile(ev).catch((err) => {
+      onEmptyError?.(err?.message || `Gagal mengunduh berkas "${ev.label || ev.fileName || 'Bukti'}".`);
+    });
     return true;
   }
   if (ev.url && /^https?:\/\//i.test(ev.url)) {
@@ -288,7 +281,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
   }, [kpiRows.rows, picFilter, searchQuery]);
 
   const downloadableFiles = useMemo(
-    () => allBoardEvidence.filter((ev) => ev.kind === 'file' && ev.dataUrl),
+    () => allBoardEvidence.filter((ev) => (ev.kind === 'file' || hasEvidenceBinary(ev)) && hasEvidenceBinary(ev)),
     [allBoardEvidence],
   );
 
@@ -998,6 +991,11 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                                       DISAHKAN
                                     </strong>
                                   </div>
+                                  {ev.folderPath && (
+                                    <div style={{ fontSize: '0.62rem', color: '#094E68', fontFamily: 'JetBrains Mono, monospace', overflowWrap: 'anywhere' }}>
+                                      uploads/{ev.folderPath}
+                                    </div>
+                                  )}
                                   {linkCheck && (
                                     <div style={{ fontSize: '0.65rem', color: linkCheck.valid ? '#0E7480' : '#B91C1C', fontWeight: 700 }}>
                                       {linkCheck.provider} · {linkCheck.valid ? 'Tautan HTTPS Valid' : linkCheck.reason}
@@ -1016,7 +1014,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                                     <button
                                       type="button"
                                       className="ent-btn"
-                                      disabled={ev.kind === 'file' && !ev.dataUrl}
+                                      disabled={ev.kind === 'file' && !hasEvidenceBinary(ev)}
                                       style={{ minHeight: '44px', padding: '0.35rem 0.65rem', fontSize: '0.7rem' }}
                                       onClick={() => triggerEvidenceDownload(ev, (msg) => setActionError(msg))}
                                     >

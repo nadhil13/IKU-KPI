@@ -35,12 +35,12 @@ import {
   listKpiPeriodsWithStatus,
   getFormForPeriod,
   doesFormMatchPeriod,
-  ensureValidPdfDataUrl,
   MAX_EVIDENCE_FILE_BYTES,
   ALLOWED_EVIDENCE_MIME_TYPES,
 } from '../kpiWorkflowStore';
 import { computeKpiItem, formatIndonesianNumber, getKpiAchievementMeta, resolveItemPicRoles } from '../kpiSchema';
 import { downloadKpiExcelViaBackend, downloadKpiPdfViaBackend } from '../../../lib/reportClient';
+import { uploadEvidenceFileToServer, downloadProtectedEvidenceFile, hasEvidenceBinary } from '../../../lib/evidenceClient';
 import { readAudit } from '../../internal/adminStore';
 
 const labels = {
@@ -240,11 +240,11 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [selected, form, previewDoc, pendingUnlock, pendingResetUnit, updateSelected]);
 
-  const mutate = (action) => {
+  const mutate = async (action) => {
     setError('');
     try {
       if (!currentUser) throw new Error('Silakan masuk kembali.');
-      action();
+      await action();
       setComplete(false);
     } catch (err) {
       setError(err.message);
@@ -317,24 +317,21 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
   ), [allPeriodEvidence, vaultUnitFilter, vaultStatusFilter]);
 
   const handleDownloadAllAttachedFiles = () => {
-    const files = filteredVaultEvidence.filter((ev) => ev.kind === 'file' && ev.dataUrl);
+    const files = filteredVaultEvidence.filter((ev) => ev.kind === 'file' && hasEvidenceBinary(ev));
     if (!files.length) {
       setSavedNotice('Tidak ada berkas PDF/gambar terlampir pada filter aktif (hanya tautan Drive/HTTP). Gunakan tombol Unduh Rekap Daftar Bukti (.csv).');
       return;
     }
     files.forEach((ev, idx) => {
       setTimeout(() => {
-        const a = document.createElement('a');
-        const isPdf = ev.mimeType === 'application/pdf' || /\.pdf$/i.test(ev.fileName || '') || /^data:application\/pdf/i.test(ev.dataUrl || '');
-        a.href = isPdf ? ensureValidPdfDataUrl(ev.dataUrl, ev.label || ev.fileName || '') : ev.dataUrl;
         const safeUnit = (ev.unitPicCodes?.[0] || ev.unitName || 'UNIT').replace(/[^a-z0-9_-]/gi, '_');
-        a.download = `${safeUnit}_${ev.fileName || `${ev.label}.pdf`}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }, idx * 220);
+        const downloadName = `${safeUnit}_${ev.fileName || `${ev.label}.pdf`}`;
+        downloadProtectedEvidenceFile(ev, downloadName).catch((err) => {
+          setError(err?.message || `Gagal mengunduh berkas ${ev.fileName || ev.label}.`);
+        });
+      }, idx * 240);
     });
-    setSavedNotice(`Mengunduh ${files.length} berkas bukti PDF/gambar unit secara berurutan...`);
+    setSavedNotice(`Mengunduh ${files.length} berkas bukti PDF/gambar unit secara berurutan dari server privat...`);
   };
 
   const handleDownloadEvidenceManifestCsv = () => {
@@ -344,7 +341,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       const safe = /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
       return `"${safe.replace(/"/g, '""')}"`;
     };
-    const headers = ['No', 'Unit Kerja', 'Email PIC', 'Kode PIC', 'Status Submission', 'Indikator', 'Jenis Bukti', 'Judul Dokumen', 'Nama Berkas / Tautan HTTPS', 'Status Verifikasi', 'Catatan PRP'];
+    const headers = ['No', 'Unit Kerja', 'Email PIC', 'Kode PIC', 'Status Submission', 'Indikator', 'Jenis Bukti', 'Judul Dokumen', 'Nama Berkas / Tautan HTTPS', 'Folder Privat Server', 'Status Verifikasi', 'Catatan PRP'];
     const rows = filteredVaultEvidence.map((ev, idx) => [
       idx + 1,
       ev.unitName,
@@ -355,6 +352,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       ev.kind === 'file' ? 'Berkas Terunggah' : 'Tautan HTTPS',
       ev.label,
       ev.kind === 'file' ? (ev.fileName || 'Dokumen') : ev.url,
+      ev.folderPath ? `uploads/${ev.folderPath}` : '-',
       ev.status,
       ev.note || '',
     ].map(escCsv).join(','));
@@ -818,8 +816,11 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                   <strong style={{ fontSize: '0.88rem', color: '#072534', fontFamily: 'Outfit, sans-serif', display: 'block' }}>
                     Gudang Seluruh Berkas &amp; Tautan Bukti Unit (Periode {latestForm.period})
                   </strong>
-                  <span style={{ fontSize: '0.73rem', color: '#475569' }}>
+                  <span style={{ fontSize: '0.73rem', color: '#475569', display: 'block' }}>
                     Pratinjau langsung dokumen PDF/gambar, akses tautan HTTPS, atau unduh seluruh berkas unit dalam satu klik.
+                  </span>
+                  <span style={{ fontSize: '0.67rem', color: '#094E68', fontFamily: 'JetBrains Mono, monospace', display: 'block', marginTop: '0.18rem' }}>
+                    Direktori privat: uploads/{latestForm.period}/&lt;UNIT&gt;/&lt;INDIKATOR&gt;/ · Proteksi SHA-256 &amp; Tautan Laporan HMAC-SHA256
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -837,11 +838,11 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                     type="button"
                     className="ent-btn ent-btn-teal"
                     style={{ minHeight: '44px' }}
-                    disabled={!filteredVaultEvidence.some((ev) => ev.kind === 'file' && ev.dataUrl)}
+                    disabled={!filteredVaultEvidence.some((ev) => ev.kind === 'file' && hasEvidenceBinary(ev))}
                     onClick={handleDownloadAllAttachedFiles}
                   >
                     <FolderDown size={14} />
-                    <span>Unduh Semua Berkas PDF/Gambar ({filteredVaultEvidence.filter((ev) => ev.kind === 'file' && ev.dataUrl).length})</span>
+                    <span>Unduh Semua Berkas PDF/Gambar ({filteredVaultEvidence.filter((ev) => ev.kind === 'file' && hasEvidenceBinary(ev)).length})</span>
                   </button>
                 </div>
               </div>
@@ -867,8 +868,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '0.7rem', maxHeight: '380px', overflowY: 'auto' }}>
                   {filteredVaultEvidence.map((ev) => {
-                    const isFile = ev.kind === 'file' || Boolean(ev.dataUrl);
-                    const isImg = /^image\//i.test(ev.mimeType || '');
+                    const isFile = ev.kind === 'file' || hasEvidenceBinary(ev);
+                    const isImg = /^image\//i.test(ev.mimeType || '') || /\.(png|jpe?g|webp)$/i.test(ev.fileName || '');
                     return (
                       <article
                         key={`${ev.unitEmail}:${ev.id}`}
@@ -895,6 +896,11 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                             <div style={{ fontSize: '0.67rem', color: '#475569', overflowWrap: 'anywhere' }}>
                               {ev.indicatorLabel}{ev.fileName ? ` · ${ev.fileName} (${formatBytes(ev.fileSize)})` : ''}
                             </div>
+                            {ev.folderPath && (
+                              <div style={{ fontSize: '0.63rem', color: '#094E68', fontFamily: 'JetBrains Mono, monospace', marginTop: '0.12rem', overflowWrap: 'anywhere' }}>
+                                uploads/{ev.folderPath}
+                              </div>
+                            )}
                           </div>
                           <span className={ev.status === 'NEEDS_REVISION' ? 'ent-badge ent-badge-revision' : ev.status === 'VERIFIED' ? 'ent-badge ent-badge-approved' : ev.status === 'REJECTED' ? 'ent-badge ent-badge-rejected' : 'ent-badge'}>
                             {ev.status === 'NEEDS_REVISION' ? 'PERLU REVISI' : ev.status}
@@ -912,15 +918,20 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                               <button type="button" className="gov-button" style={{ minHeight: '44px', fontSize: '0.7rem' }} onClick={() => setPreviewDoc({ ...ev, _formId: latestForm.id, _email: ev.unitEmail })}>
                                 <Eye size={12} /> Pratinjau, Revisi &amp; Edit
                               </button>
-                              {ev.dataUrl && (
-                                <a
-                                  href={ev.dataUrl}
-                                  download={ev.fileName || `${ev.label}.pdf`}
+                              {hasEvidenceBinary(ev) && (
+                                <button
+                                  type="button"
                                   className="gov-button"
-                                  style={{ minHeight: '44px', fontSize: '0.7rem', textDecoration: 'none' }}
+                                  style={{ minHeight: '44px', fontSize: '0.7rem' }}
+                                  onClick={() => {
+                                    setError('');
+                                    downloadProtectedEvidenceFile(ev).catch((err) => {
+                                      setError(err?.message || 'Gagal mengunduh berkas bukti.');
+                                    });
+                                  }}
                                 >
                                   <Download size={12} /> Unduh Berkas
-                                </a>
+                                </button>
                               )}
                             </>
                           ) : (
@@ -1844,7 +1855,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                   if (!f) return;
                                   const mime = String(f.type || '').toLowerCase();
                                   if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime) || f.size > MAX_EVIDENCE_FILE_BYTES) {
-                                    setError('Format berkas wajib PDF/PNG/JPG/WEBP maksimal 2,5 MB.');
+                                    setError('Format berkas wajib PDF/PNG/JPG/WEBP maksimal 5 MB.');
                                     event.target.value = '';
                                     return;
                                   }
@@ -1877,17 +1888,26 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                               type="button"
                               className="ent-btn ent-btn-primary"
                               style={{ minHeight: '44px', fontSize: '0.72rem' }}
-                              onClick={() => mutate(() => {
+                              onClick={() => mutate(async () => {
+                                let fileMeta = newUnitEv.kind === 'file' ? (newUnitEv.file || {}) : {};
+                                if (newUnitEv.kind === 'file' && fileMeta.dataUrl && !fileMeta.fileId) {
+                                  fileMeta = await uploadEvidenceFileToServer(fileMeta, {
+                                    period: form.period || '2026',
+                                    unitCode: unitPicCodes?.[0] || unitDisplayName || 'UNIT',
+                                    ownerEmail: targetEmail,
+                                    indicatorId: newUnitEv.indicatorId || 'UMUM',
+                                  });
+                                }
                                 addUnitEvidenceByAdmin(form.id, targetEmail, currentUser, {
                                   indicatorId: newUnitEv.indicatorId,
                                   kind: newUnitEv.kind,
                                   label: newUnitEv.label,
                                   url: newUnitEv.url,
                                   description: newUnitEv.description,
-                                  ...(newUnitEv.kind === 'file' ? (newUnitEv.file || {}) : {}),
+                                  ...fileMeta,
                                 });
                                 setNewUnitEv(null);
-                                setSavedNotice(`Bukti baru berhasil ditambahkan pada akun ${unitDisplayName}.`);
+                                setSavedNotice(`Bukti baru berhasil ditambahkan dan disimpan terstruktur untuk ${unitDisplayName}.`);
                               })}
                             >
                               <Save size={13} />
@@ -1910,8 +1930,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', maxHeight: '380px', overflowY: 'auto' }}>
                       {unitEvidenceList.map((e) => {
-                        const isFile = e.kind === 'file' || Boolean(e.dataUrl);
-                        const isImg = /^image\//i.test(e.mimeType || '');
+                        const isFile = e.kind === 'file' || hasEvidenceBinary(e);
+                        const isImg = /^image\//i.test(e.mimeType || '') || /\.(png|jpe?g|webp)$/i.test(e.fileName || '');
                         return (
                           <div
                             key={e.id}
@@ -1937,6 +1957,11 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                   Indikator: <strong>{indicatorLabelById[e.indicatorId] || e.indicatorId}</strong>
                                   {e.fileName ? ` · ${e.fileName} (${formatBytes(e.fileSize)})` : ''}
                                 </div>
+                                {e.folderPath && (
+                                  <div style={{ fontSize: '0.63rem', color: '#094E68', fontFamily: 'JetBrains Mono, monospace', marginTop: '0.12rem', overflowWrap: 'anywhere' }}>
+                                    Folder Privat: uploads/{e.folderPath}
+                                  </div>
+                                )}
                               </div>
                               <span className={e.status === 'NEEDS_REVISION' ? 'ent-badge ent-badge-revision' : e.status === 'VERIFIED' ? 'ent-badge ent-badge-approved' : e.status === 'REJECTED' ? 'ent-badge ent-badge-rejected' : 'ent-badge'}>
                                 {e.status === 'NEEDS_REVISION' ? 'PERLU REVISI' : e.status}
@@ -1954,15 +1979,20 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                   >
                                     <Eye size={12} /> Pratinjau
                                   </button>
-                                  {e.dataUrl && (
-                                    <a
-                                      href={e.dataUrl}
-                                      download={e.fileName || `${e.label}.pdf`}
+                                  {hasEvidenceBinary(e) && (
+                                    <button
+                                      type="button"
                                       className="gov-button"
-                                      style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem', textDecoration: 'none' }}
+                                      style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem' }}
+                                      onClick={() => {
+                                        setError('');
+                                        downloadProtectedEvidenceFile(e).catch((err) => {
+                                          setError(err?.message || 'Gagal mengunduh berkas bukti.');
+                                        });
+                                      }}
                                     >
                                       <Download size={12} /> Unduh
-                                    </a>
+                                    </button>
                                   )}
                                 </>
                               ) : (
@@ -2160,7 +2190,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                         if (!f) return;
                                         const mime = String(f.type || '').toLowerCase();
                                         if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime) || f.size > MAX_EVIDENCE_FILE_BYTES) {
-                                          setError('Format wajib PDF/PNG/JPG/WEBP maksimal 2,5 MB.');
+                                          setError('Format wajib PDF/PNG/JPG/WEBP maksimal 5 MB.');
                                           event.target.value = '';
                                           return;
                                         }
@@ -2183,7 +2213,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                     <div style={{ fontSize: '0.67rem', color: '#475569', marginTop: '0.2rem' }}>
                                       {evActionPanel.file
                                         ? `Berkas pengganti siap: ${evActionPanel.file.fileName} (${formatBytes(evActionPanel.file.fileSize)})`
-                                        : (e.fileName ? `Saat ini: ${e.fileName}. Biarkan kosong jika tidak mengganti berkas.` : 'Pilih file PDF/PNG/JPG/WEBP maks. 2,5 MB.')}
+                                        : (e.fileName ? `Saat ini: ${e.fileName}. Biarkan kosong jika tidak mengganti berkas.` : 'Pilih file PDF/PNG/JPG/WEBP maks. 5 MB.')}
                                     </div>
                                   </div>
                                 )}
@@ -2192,13 +2222,22 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                     type="button"
                                     className="ent-btn ent-btn-primary"
                                     style={{ minHeight: '44px', fontSize: '0.71rem' }}
-                                    onClick={() => mutate(() => {
+                                    onClick={() => mutate(async () => {
+                                      let fileMeta = evActionPanel.kind === 'file' && evActionPanel.file ? evActionPanel.file : {};
+                                      if (evActionPanel.kind === 'file' && fileMeta.dataUrl && !fileMeta.fileId) {
+                                        fileMeta = await uploadEvidenceFileToServer(fileMeta, {
+                                          period: form.period || '2026',
+                                          unitCode: unitPicCodes?.[0] || unitDisplayName || 'UNIT',
+                                          ownerEmail: targetEmail,
+                                          indicatorId: e.indicatorId || 'UMUM',
+                                        });
+                                      }
                                       const updated = updateUnitEvidenceByAdmin(form.id, targetEmail, currentUser, e.id, {
                                         label: evActionPanel.label,
                                         kind: evActionPanel.kind,
                                         url: evActionPanel.url,
                                         description: evActionPanel.description,
-                                        ...(evActionPanel.kind === 'file' && evActionPanel.file ? evActionPanel.file : {}),
+                                        ...fileMeta,
                                       });
                                       setEvActionPanel(null);
                                       setSavedNotice(`Bukti "${updated.label}" berhasil diedit Admin PRP.`);
@@ -2292,10 +2331,22 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             if (refreshed) setPreviewDoc({ ...refreshed, _formId: fId, _email: em });
             setSavedNotice(`Status bukti "${ev.label}" diperbarui menjadi ${status === 'NEEDS_REVISION' ? 'Perlu Revisi' : status}.`);
           },
-          onUpdate: (ev, metadata) => {
+          onUpdate: async (ev, metadata) => {
             const fId = previewDoc._formId || form?.id;
             const em = previewDoc._email || selected?.email;
-            const updated = updateUnitEvidenceByAdmin(fId, em, currentUser, ev.id, metadata);
+            let finalMeta = metadata;
+            if (metadata?.kind === 'file' && metadata.dataUrl && !metadata.fileId) {
+              const targetForm = state.forms.find((f) => f.id === fId) || form || latestForm;
+              const matchedUnit = (targetForm?.units || []).find((u) => u.email?.toLowerCase() === String(em || '').toLowerCase());
+              const uploaded = await uploadEvidenceFileToServer(metadata, {
+                period: targetForm?.period || '2026',
+                unitCode: matchedUnit?.picCodes?.[0] || ev.picCodes?.[0] || 'UNIT',
+                ownerEmail: em,
+                indicatorId: metadata.indicatorId || ev.indicatorId || 'UMUM',
+              });
+              finalMeta = { ...metadata, ...uploaded };
+            }
+            const updated = updateUnitEvidenceByAdmin(fId, em, currentUser, ev.id, finalMeta);
             setPreviewDoc({ ...updated, _formId: fId, _email: em });
             setSavedNotice(`Bukti "${updated.label}" berhasil diperbarui Admin PRP.`);
           },
