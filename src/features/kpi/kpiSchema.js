@@ -3,7 +3,7 @@
  * Dipakai bersama oleh lembar kerja operasional unit/PIC dan Desainer Tabel KPI (Superadmin PRP).
  */
 
-import { evaluateKpiFormula, validateKpiFormula } from './formulaEngine';
+import { evaluateKpiFormula, validateKpiFormula } from './formulaEngine.js';
 
 export const KPI_CONFIG_KEY = 'prp_kpi_config';
 export const KPI_DRAFT_KEY = 'prp_kpi_draft';
@@ -166,6 +166,8 @@ export function getKpiAchievementMeta(ratioPercent, { isPenaltySection = false }
       statusText,
       label: statusText,
       thresholdLabel: 'Menunggu Isian',
+      needsEvaluation: false,
+      evaluationNote: 'Menunggu pengisian data realisasi',
     };
   }
   const pct = Number(ratioPercent);
@@ -177,28 +179,34 @@ export function getKpiAchievementMeta(ratioPercent, { isPenaltySection = false }
       color: '#166534',
       statusText,
       label: statusText,
-      thresholdLabel: 'Hijau (>= 100%)',
+      thresholdLabel: 'Hijau (>= 100% · Memenuhi Target Standar)',
+      needsEvaluation: false,
+      evaluationNote: 'Memenuhi standar target 100%',
     };
   }
   if (pct >= 90) {
-    const statusText = 'Perhatian';
+    const statusText = 'Perhatian · Perlu Evaluasi';
     return {
       tone: 'yellow',
       tier: 'yellow',
       color: '#92400E',
       statusText,
       label: statusText,
-      thresholdLabel: 'Kuning (90% - 99%)',
+      thresholdLabel: 'Kuning (90% - 99% · Perlu Evaluasi < 100%)',
+      needsEvaluation: true,
+      evaluationNote: 'Capaian di bawah target standar 100%, ditandai untuk evaluasi',
     };
   }
-  const statusText = isPenaltySection ? 'Kena Penalti' : 'Di Bawah Target';
+  const statusText = isPenaltySection ? 'Kena Penalti · Perlu Evaluasi' : 'Di Bawah Target · Perlu Evaluasi';
   return {
     tone: 'red',
     tier: 'red',
     color: '#B91C1C',
     statusText,
     label: statusText,
-    thresholdLabel: 'Merah (< 90%)',
+    thresholdLabel: 'Merah (< 90% · Perlu Evaluasi < 100%)',
+    needsEvaluation: true,
+    evaluationNote: 'Capaian di bawah target standar 100%, wajib dievaluasi',
   };
 }
 
@@ -222,9 +230,13 @@ export function getUserPicCodes(user) {
 export function canUserEditKpiItem(item, user) {
   if (!user || user.status === 'Nonaktif') return false;
   if (user.role === 'superadmin_prp') return true;
-  // Akun Auditor SPI bersifat ketat Read-Only tanpa hak edit baris mana pun.
-  if (user.role === 'spi') return false;
   const { primaryPic } = resolveItemPicRoles(item);
+  // Akun SPI hanya berwenang mengisi baris indikator milik unit SPI sendiri (primaryPic === 'SPI') apabila memiliki picCodes SPI.
+  if (user.role === 'spi') {
+    if (!primaryPic || primaryPic.toLowerCase() !== 'spi') return false;
+    const spiPics = new Set((Array.isArray(user.picCodes) ? user.picCodes : []).map((code) => String(code || '').trim().toLowerCase()));
+    return spiPics.has('spi');
+  }
   const hasKpiAuthority = !user.role || user.role === 'kpi_only' || user.role === 'dual';
   // Baris tanpa penugasan PIC spesifik tetap dapat diisi akun KPI/Dual pada formulir umum.
   if (!primaryPic) return hasKpiAuthority;
@@ -1023,7 +1035,7 @@ export const DEFAULT_KPI_VALIDATION_RULES = Object.freeze({
   targetPositiveWeight: TARGET_TOTAL_WEIGHT,
   totalWeightPolicy: 'warn',
   sectionWeightPolicy: 'warn',
-  maxPenaltyWeight: 12.5,
+  maxPenaltyWeight: 15,
   penaltyWeightPolicy: 'off',
   requirePicPolicy: 'off',
   requireFormulaText: false,

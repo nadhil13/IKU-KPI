@@ -12,7 +12,7 @@ import HorizontalTableViewport from '../../../shared/components/HorizontalTableV
 import { normalizePicCodes, readMasterPicCatalog } from '../../kpi/kpiSchema';
 import { syncActiveKpiFormUnits } from '../../kpi/kpiWorkflowStore';
 import { deleteUserViaBackend } from '../../../lib/realtimeSync';
-import { minimumPasswordLength, notifyAdminUpdated, readOrganization, resetUserPassword, saveOrganization, writeAudit } from '../adminStore';
+import { minimumPasswordLength, notifyAdminUpdated, readAudit, readOrganization, resetUserPassword, saveOrganization, writeAudit } from '../adminStore';
 import './Users.css';
 
 gsap.registerPlugin(ScrollTrigger);
@@ -21,21 +21,41 @@ const usersList = MOCK_ACCOUNTS;
 
 const roleLabels = {
   all: 'Semua peran',
-  iku_only: 'Otoritas IKU',
-  kpi_only: 'Otoritas KPI (Unit Kerja / PIC Utama)',
-  spi: 'Verifikasi SPI (Auditor View-Only)',
-  dual: 'Peran Ganda (IKU & KPI)',
-  superadmin_prp: 'Superadmin PRP',
+  kpi_only: 'Unit Kerja KPI (PIC Utama)',
+  spi: 'Satuan Pengawasan Intern (SPI)',
+  superadmin_prp: 'Admin',
 };
 
-const readUsers = () =>
-  readMergedUsers().map((user) => ({
-    ...user,
-    picCodes: Array.isArray(user.picCodes) ? user.picCodes : [],
-    roleLabel: roleLabels[user.role] || user.role,
-    accessScope: user.allowedPortals.join(' & ').toUpperCase(),
-    lastActivity: user.lastActivity || 'Belum tercatat',
-  }));
+const readUsers = () => {
+  const auditLogs = readAudit();
+  const lastLoginByEmail = new Map();
+  (Array.isArray(auditLogs) ? auditLogs : []).forEach((entry) => {
+    if (entry?.action !== 'LOGIN_BERHASIL' || !entry.actor || !entry.at) return;
+    const key = String(entry.actor).trim().toLowerCase();
+    if (!lastLoginByEmail.has(key)) {
+      lastLoginByEmail.set(key, entry.at);
+    }
+  });
+  return readMergedUsers().map((user) => {
+    const emailKey = String(user.email || '').trim().toLowerCase();
+    const loginAt = lastLoginByEmail.get(emailKey) || user.lastLoginAt || null;
+    const formattedLogin = loginAt && Number.isFinite(Date.parse(loginAt))
+      ? `Login terakhir: ${new Date(loginAt).toLocaleString('id-ID')}`
+      : (user.lastActivity || 'Belum tercatat');
+    return {
+      ...user,
+      picCodes: user.role === 'superadmin_prp' ? [] : (Array.isArray(user.picCodes) ? user.picCodes : []),
+      roleLabel: roleLabels[user.role] || user.role,
+      accessScope: user.role === 'superadmin_prp'
+        ? 'OTORITAS PENUH KPI'
+        : user.role === 'spi'
+          ? 'REKAP TERVALIDASI & INPUT MANDIRI SPI'
+          : 'PORTAL KPI UNIT',
+      lastLoginAt: loginAt,
+      lastActivity: formattedLogin,
+    };
+  });
+};
 
 export default function Users() {
   const { currentUser } = useAuth();
@@ -157,12 +177,12 @@ export default function Users() {
       setModalError(`Nama, email valid, dan kata sandi minimal ${minLen} karakter wajib diisi (kata sandi saat edit boleh dikosongkan).`);
       return;
     }
-    const needsPic = editing.role === 'kpi_only' || editing.role === 'dual';
+    const needsPic = editing.role === 'kpi_only';
     const cleanPicCodes = needsPic
       ? normalizePicCodes(editing.picCodes || [])
-      : (editing.role === 'superadmin_prp' ? ['PRP'] : []);
+      : (editing.role === 'spi' ? ['SPI'] : []);
     if (needsPic && cleanPicCodes.length === 0) {
-      setModalError('Pilih minimal satu Kode PIC Penanggung Jawab untuk akun Otoritas KPI / Peran Ganda.');
+      setModalError('Pilih minimal satu Kode PIC Penanggung Jawab untuk akun Unit Kerja KPI.');
       return;
     }
     if (latest.some((item) => item.email.toLowerCase() === email && item.id !== editing.id)) {
@@ -190,30 +210,20 @@ export default function Users() {
     const badgeText = editing.role === 'kpi_only'
       ? `PIC UTAMA: ${cleanPicCodes.join(', ')}`
       : editing.role === 'spi'
-        ? 'VERIFIKASI SPI (VIEW ONLY)'
-        : editing.role === 'dual'
-          ? `DUAL: ${cleanPicCodes.join(', ')}`
-          : editing.role === 'superadmin_prp'
-            ? 'SUPERADMIN PRP'
-            : 'IKU ONLY';
+        ? 'SPI · REKAP & INPUT MANDIRI'
+        : 'ADMIN';
 
     const titleText = editing.role === 'kpi_only'
       ? `PIC Utama Unit ${cleanPicCodes.join(', ')}`
       : editing.role === 'spi'
-        ? 'Verifikasi SPI (Auditor View-Only)'
-        : editing.role === 'dual'
-          ? `Peran Ganda (${cleanPicCodes.join(', ')})`
-          : roleLabels[editing.role];
+        ? 'Satuan Pengawasan Intern (SPI)'
+        : 'Admin';
 
-    const scopeText = editing.role === 'iku_only'
-      ? '8 IKU Kementerian'
-      : editing.role === 'spi'
-        ? 'Verifikasi SPI (Read-Only & Unduh Bukti)'
-        : editing.role === 'superadmin_prp'
-          ? 'Platform, IKU & KPI'
-          : editing.role === 'dual'
-            ? `IKU & KPI (${cleanPicCodes.join(', ')})`
-            : `KPI (${cleanPicCodes.join(', ')})`;
+    const scopeText = editing.role === 'spi'
+      ? 'Rekapitulasi Tervalidasi & Input Mandiri KPI SPI'
+      : editing.role === 'superadmin_prp'
+        ? 'Otoritas Penuh Seluruh Unit KPI'
+        : `KPI (${cleanPicCodes.join(', ')})`;
 
     const normalized = {
       ...original,
@@ -325,19 +335,19 @@ export default function Users() {
     );
   }, { scope: pageRef });
 
-  const kpiActiveCount = users.filter((item) => (item.role === 'kpi_only' || item.role === 'dual') && item.status === 'Aktif').length;
-  const ikuAndDualCount = users.filter((item) => (item.role === 'iku_only' || item.role === 'dual') && item.status === 'Aktif').length;
+  const kpiActiveCount = users.filter((item) => item.role === 'kpi_only' && item.status === 'Aktif').length;
+  const spiCount = users.filter((item) => item.role === 'spi' && item.status === 'Aktif').length;
 
   return (
     <section ref={pageRef} className="users-page">
       <div className="users-header">
         <div className="users-header-copy users-head-anim">
           <div className="ent-eyebrow">
-            <ShieldCheck size={12} /> DIREKTORI & HAK AKSES PENGGUNA
+            <ShieldCheck size={12} /> KELOMPOK MENU AKUN · MANAJEMEN PENGGUNA KPI
           </div>
-          <h1 className="users-title">Pengaturan Pengguna</h1>
+          <h1 className="users-title">Manajemen Pengguna</h1>
           <p className="users-subtitle">
-            Kelola akun akses PERFORMA ITPLN, penugasan Kode PIC baris indikator KPI, peran ganda IKU &amp; KPI, dan otoritas audit PRP.
+            Kelola akun khusus Portal KPI ITPLN, pemisahan tegas akun Admin dan Unit PRP, penugasan Kode PIC unit kerja, akses SPI, serta pantau timestamp login terakhir.
           </p>
         </div>
         <button className="users-action users-head-anim" type="button" onClick={openCreate}>
@@ -387,9 +397,9 @@ export default function Users() {
           <small>Terkunci per kode PIC indikator</small>
         </div>
         <div className="users-stat">
-          <span>Akun Otoritas 8 IKU</span>
-          <strong>{ikuAndDualCount.toString().padStart(2, '0')}</strong>
-          <small>Termasuk akun peran ganda aktif</small>
+          <span>Akun Unit SPI</span>
+          <strong>{spiCount.toString().padStart(2, '0')}</strong>
+          <small>Rekap tervalidasi &amp; input mandiri SPI</small>
         </div>
         <button
           type="button"
@@ -438,11 +448,11 @@ export default function Users() {
           <table className="users-table">
             <thead>
               <tr>
-                <th>Identitas Pengguna & Unit</th>
+                <th>Identitas Pengguna &amp; Unit</th>
                 <th>Peran Otoritas</th>
                 <th>Hak Input PIC / Cakupan</th>
-                <th>Aktivitas Terakhir</th>
-                <th>Status & Tindakan</th>
+                <th>Waktu Login Terakhir</th>
+                <th>Status &amp; Tindakan</th>
               </tr>
             </thead>
             <tbody>
@@ -708,11 +718,9 @@ export default function Users() {
                     value={editing.role}
                     onChange={(e) => setEditing({ ...editing, role: e.target.value })}
                   >
-                    <option value="iku_only">Otoritas IKU</option>
-                    <option value="kpi_only">Otoritas KPI (Unit Kerja / PIC Utama)</option>
-                    <option value="spi">Verifikasi SPI (Auditor View-Only)</option>
-                    <option value="dual">Peran Ganda (IKU &amp; KPI)</option>
-                    <option value="superadmin_prp">Superadmin PRP</option>
+                      <option value="kpi_only">Unit Kerja KPI (PIC Utama)</option>
+                      <option value="spi">Satuan Pengawasan Intern (SPI)</option>
+                      <option value="superadmin_prp">Admin</option>
                   </select>
                 </label>
 

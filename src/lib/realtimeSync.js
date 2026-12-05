@@ -8,8 +8,15 @@ import {
   dispatchOsNotification,
   checkForAppUpdate,
 } from './pwaNotifications.js';
+import {
+  readTabSessionUser,
+  readTabAccessToken,
+  writeTabAccessToken,
+  emitConcurrentSessionAlert,
+  emitSessionRevoked,
+  summarizeUserAgent,
+} from './sessionIsolation.js';
 
-const TOKEN_STORAGE_KEY = 'performa_access_token';
 const BROADCAST_STORAGE_KEY = 'prp_broadcasts_v1';
 const BROADCAST_EVENT = 'prp-broadcasts-updated';
 const REALTIME_STATUS_EVENT = 'prp-realtime-status';
@@ -19,7 +26,6 @@ const SYNCED_STORE_KEYS = [
   'prp_kpi_distribution_v1',
   'prp_kpi_config',
   'prp_kpi_validation_rules',
-  'prp_iku_submissions_v1',
   'prp_periods',
   'prp_system_config',
   'prp_organization',
@@ -62,28 +68,15 @@ export function subscribeRealtimeStatus(callback) {
 }
 
 export function getAccessToken() {
-  try {
-    return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
+  return readTabAccessToken();
 }
 
 export function setAccessToken(token) {
-  try {
-    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    else localStorage.removeItem(TOKEN_STORAGE_KEY);
-  } catch {
-    // Abaikan jika localStorage tidak tersedia
-  }
+  writeTabAccessToken(token);
 }
 
 function getCurrentUserFromStorage() {
-  try {
-    return JSON.parse(localStorage.getItem('performa_user') || 'null');
-  } catch {
-    return null;
-  }
+  return readTabSessionUser();
 }
 
 function dispatchStoreRefreshEvents(changedKeys = []) {
@@ -259,13 +252,42 @@ function mergeRemoteStoreWithLocal(key, remoteVal) {
       if ((!Array.isArray(remoteVal.forms) || remoteVal.forms.length === 0) && Array.isArray(localVal.forms) && localVal.forms.length > 0) {
         return localVal;
       }
-      const userEmail = String(getCurrentUserFromStorage()?.email || '').trim().toLowerCase();
+      const activeUser = getCurrentUserFromStorage();
+      const userEmail = String(activeUser?.email || '').trim().toLowerCase();
       if (!userEmail) return remoteVal;
 
+      const isCallerAdmin = activeUser?.role === 'superadmin_prp';
       const suffix = `:${userEmail}`;
-      const nextDrafts = { ...(remoteVal.drafts || {}) };
-      const nextSubmissions = { ...(remoteVal.submissions || {}) };
-      const nextEvidence = { ...(remoteVal.evidence || {}) };
+      // Bila tab saat ini bukan Admin (misal Unit di Tab 1 dan Admin di Tab 2),
+      // pertahankan entri milik unit lain yang sudah ada di localStorage agar tab Admin tidak kehilangan data.
+      const nextDrafts = isCallerAdmin
+        ? { ...(remoteVal.drafts || {}) }
+        : { ...(localVal.drafts || {}), ...(remoteVal.drafts || {}) };
+      const nextSubmissions = isCallerAdmin
+        ? { ...(remoteVal.submissions || {}) }
+        : { ...(localVal.submissions || {}), ...(remoteVal.submissions || {}) };
+      const nextEvidence = isCallerAdmin
+        ? { ...(remoteVal.evidence || {}) }
+        : { ...(localVal.evidence || {}), ...(remoteVal.evidence || {}) };
+
+      if (!isCallerAdmin) {
+        // Sinkronkan penghapusan draf/bukti milik akun ini sendiri apabila server telah menghapusnya (mis. setelah submit)
+        for (const k of Object.keys(nextDrafts)) {
+          if (k.toLowerCase().endsWith(suffix) && !Object.prototype.hasOwnProperty.call(remoteVal.drafts || {}, k)) {
+            delete nextDrafts[k];
+          }
+        }
+        for (const k of Object.keys(nextSubmissions)) {
+          if (k.toLowerCase().endsWith(suffix) && !Object.prototype.hasOwnProperty.call(remoteVal.submissions || {}, k)) {
+            delete nextSubmissions[k];
+          }
+        }
+        for (const k of Object.keys(nextEvidence)) {
+          if (k.toLowerCase().endsWith(suffix) && !Object.prototype.hasOwnProperty.call(remoteVal.evidence || {}, k)) {
+            delete nextEvidence[k];
+          }
+        }
+      }
 
       for (const [k, locSub] of Object.entries(localVal.submissions || {})) {
         if (!k.toLowerCase().endsWith(suffix) || !locSub) continue;
@@ -367,7 +389,10 @@ export async function loginViaBackend(email, password) {
   try {
     const res = await fetch('/api/v1/auth/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Tab-Isolated': '1',
+      },
       body: JSON.stringify({ email, password }),
     });
     const contentType = res.headers.get('content-type') || '';
@@ -391,6 +416,7 @@ export async function loginViaBackend(email, password) {
       success: true,
       user: data.user,
       accessToken: data.accessToken,
+      concurrentSessions: data.concurrentSessions || null,
     };
   } catch {
     return { handledByBackend: false };
@@ -411,7 +437,10 @@ export async function logoutViaBackend() {
   try {
     await fetch('/api/v1/auth/logout', {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        'X-Tab-Isolated': '1',
+      },
     });
   } catch {
     // Abaikan jika sedang offline
@@ -589,11 +618,9 @@ async function flushPendingStorePush() {
   const storesPayload = {};
   const expectedVersions = {};
   for (const key of keysToPush) {
-    if (user.role === 'spi') continue;
     if (key === 'prp_spi_audit_v1') continue;
+    if (user.role === 'spi' && key !== 'prp_kpi_distribution_v1' && key !== 'prp_notifications_v1') continue;
     if (SUPERADMIN_ONLY_SET.has(key) && user.role !== 'superadmin_prp') continue;
-    if (key === 'prp_iku_submissions_v1' && user.role === 'kpi_only') continue;
-    if (key === 'prp_kpi_distribution_v1' && user.role === 'iku_only') continue;
     try {
       const raw = localStorage.getItem(key);
       if (raw !== null) {
@@ -1045,6 +1072,42 @@ export function connectRealtimeEngine() {
         saveLocalBroadcastsCache(filtered, false);
       } catch {
         // Abaikan
+      }
+    });
+
+    es.addEventListener('session:concurrent', (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        const user = getCurrentUserFromStorage();
+        if (!user?.email || String(data.email || '').toLowerCase() !== user.email.toLowerCase()) return;
+        const deviceInfo = summarizeUserAgent(data.userAgent || '');
+        emitConcurrentSessionAlert({
+          email: user.email,
+          activeCount: data.activeCount || 2,
+          otherDevice: data.ip ? `${deviceInfo} · IP ${data.ip}` : deviceInfo,
+          otherIp: data.ip || '',
+          detectedAt: data.at || new Date().toISOString(),
+          reason: `Akun ${user.email} baru saja digunakan login pada sesi lain secara bersamaan.`,
+        });
+        dispatchOsNotification({
+          id: `conc_${user.email}_${Math.floor(Date.now() / 5000)}`,
+          title: 'Peringatan Keamanan: Login Sesi Lain Terdeteksi',
+          body: `Akun ${user.email} aktif bersamaan pada ${data.activeCount || 2} sesi (${deviceInfo}).`,
+          priority: 'URGENT',
+          url: '/internal/profile',
+          actionLabel: 'Periksa Sesi Aktif',
+        });
+      } catch {
+        // Abaikan
+      }
+    });
+
+    es.addEventListener('session:revoked', (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        emitSessionRevoked(data?.reason || 'Sesi ini telah diakhiri dari sesi atau perangkat lain.');
+      } catch {
+        emitSessionRevoked('Sesi ini telah diakhiri dari sesi atau perangkat lain.');
       }
     });
 

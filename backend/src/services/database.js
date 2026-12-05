@@ -16,40 +16,56 @@ const DEFAULT_DB_PATH = process.env.PERFORMA_DB_PATH
 
 export const SEED_ACCOUNTS = Object.freeze([
   {
-    id: 'user-dual',
+    id: 'user-admin',
     code: '01',
     email: 'admin@itpln.ac.id',
     password: 'password',
-    name: 'Direktorat Perencanaan & Pengembangan (PRP)',
-    shortName: 'Direktorat PRP',
+    name: 'Admin',
+    shortName: 'Admin',
     role: 'superadmin_prp',
-    roleTitle: 'Superadmin Direktorat PRP',
-    badge: 'DIREKTORAT PRP',
-    allowedPortals: ['iku', 'kpi'],
+    roleTitle: 'Admin',
+    badge: 'ADMIN',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Administrator Sistem KPI',
+    avatar: 'ADM',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-kpi-prp',
+    code: '02',
+    email: 'prp.unit@itpln.ac.id',
+    password: 'password',
+    name: 'Pusat Perencanaan dan Pengembangan (PRP)',
+    shortName: 'Unit PRP',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja PRP',
+    badge: 'UNIT: PRP',
+    allowedPortals: ['kpi'],
     picCodes: ['PRP'],
-    unit: 'Direktorat Perencanaan & Pengembangan (PRP)',
+    unit: 'Pusat Perencanaan dan Pengembangan (PRP)',
     avatar: 'PRP',
     status: 'Aktif',
   },
   {
-    id: 'user-iku',
-    code: '02',
-    email: 'iku@itpln.ac.id',
+    id: 'user-kpi-spi',
+    code: '03',
+    email: 'spi@itpln.ac.id',
     password: 'password',
-    name: 'Biro Administrasi Akademik (BAA)',
-    shortName: 'BAA',
-    role: 'iku_only',
-    roleTitle: 'Unit Kerja BAA (8 IKU)',
-    badge: 'UNIT: BAA',
-    allowedPortals: ['iku'],
-    picCodes: ['BAA'],
-    unit: 'Biro Administrasi Akademik (BAA)',
-    avatar: 'BAA',
+    name: 'Satuan Pengawasan Internal (SPI)',
+    shortName: 'SPI',
+    role: 'spi',
+    roleTitle: 'Satuan Pengawasan Internal (SPI)',
+    badge: 'UNIT SPI',
+    allowedPortals: ['kpi'],
+    picCodes: ['SPI'],
+    unit: 'Satuan Pengawasan Internal (SPI)',
+    avatar: 'SPI',
     status: 'Aktif',
   },
   {
     id: 'user-kpi-ppa',
-    code: '03',
+    code: '04',
     email: 'ppa@itpln.ac.id',
     password: 'password',
     name: 'Pusat Pelayanan Akademik (PPA)',
@@ -65,7 +81,7 @@ export const SEED_ACCOUNTS = Object.freeze([
   },
   {
     id: 'user-kpi-bakt',
-    code: '04',
+    code: '05',
     email: 'bakt@itpln.ac.id',
     password: 'password',
     name: 'Biro Akuntansi (BAKT)',
@@ -81,7 +97,7 @@ export const SEED_ACCOUNTS = Object.freeze([
   },
   {
     id: 'user-kpi-bag',
-    code: '05',
+    code: '06',
     email: 'bag@itpln.ac.id',
     password: 'password',
     name: 'Biro Anggaran (BAG)',
@@ -97,7 +113,7 @@ export const SEED_ACCOUNTS = Object.freeze([
   },
   {
     id: 'user-kpi-bku',
-    code: '06',
+    code: '07',
     email: 'bku@itpln.ac.id',
     password: 'password',
     name: 'Biro Keuangan (BKU)',
@@ -113,7 +129,7 @@ export const SEED_ACCOUNTS = Object.freeze([
   },
   {
     id: 'user-kpi-pjm',
-    code: '07',
+    code: '08',
     email: 'pjm@itpln.ac.id',
     password: 'password',
     name: 'Pusat Jaminan Mutu (PJM)',
@@ -125,22 +141,6 @@ export const SEED_ACCOUNTS = Object.freeze([
     picCodes: ['PJM'],
     unit: 'Pusat Jaminan Mutu (PJM)',
     avatar: 'PJM',
-    status: 'Aktif',
-  },
-  {
-    id: 'user-kpi-prp',
-    code: '08',
-    email: 'prp.unit@itpln.ac.id',
-    password: 'password',
-    name: 'Unit Pelaporan Manajemen PRP',
-    shortName: 'Pelaporan PRP',
-    role: 'kpi_only',
-    roleTitle: 'Unit Pelaporan PRP',
-    badge: 'UNIT: PRP',
-    allowedPortals: ['kpi'],
-    picCodes: ['PRP'],
-    unit: 'Unit Pelaporan Manajemen (PRP)',
-    avatar: 'UPR',
     status: 'Aktif',
   },
   {
@@ -303,22 +303,6 @@ export const SEED_ACCOUNTS = Object.freeze([
     avatar: 'WBS',
     status: 'Aktif',
   },
-  {
-    id: 'user-kpi-spi',
-    code: '19',
-    email: 'spi@itpln.ac.id',
-    password: 'password',
-    name: 'Satuan Pengawasan Internal (SPI)',
-    shortName: 'SPI',
-    role: 'spi',
-    roleTitle: 'Verifikasi SPI (Auditor View-Only)',
-    badge: 'VERIFIKASI SPI',
-    allowedPortals: ['kpi', 'iku'],
-    picCodes: [],
-    unit: 'Satuan Pengawasan Internal (SPI)',
-    avatar: 'SPI',
-    status: 'Aktif',
-  },
 ]);
 
 let dbInstance = null;
@@ -395,6 +379,7 @@ export function getDatabase(customPath = null) {
       avatar TEXT,
       status TEXT NOT NULL DEFAULT 'Aktif',
       must_change_password INTEGER NOT NULL DEFAULT 0,
+      last_login_at TEXT,
       updated_at TEXT NOT NULL
     );
 
@@ -470,6 +455,11 @@ export function getDatabase(customPath = null) {
   } catch {
     // Kolom sudah tersedia pada basis data eksisting
   }
+  try {
+    db.exec('ALTER TABLE users ADD COLUMN last_login_at TEXT');
+  } catch {
+    // Kolom sudah tersedia pada basis data eksisting
+  }
 
   dbInstance = db;
   currentDbPath = targetPath;
@@ -495,21 +485,55 @@ export function closeDatabase() {
 
 const sharedDefaultPasswordHash = hashPassword('password', 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
 
+function applyKpiRoleSeparationMigrations(db) {
+  db.prepare("DELETE FROM users WHERE email = 'iku@itpln.ac.id' OR role = 'iku_only'").run();
+  db.prepare("DELETE FROM sessions WHERE email = 'iku@itpln.ac.id'").run();
+  db.prepare(`
+    UPDATE users
+    SET name = 'Admin',
+        short_name = 'Admin',
+        role = 'superadmin_prp',
+        role_title = 'Admin',
+        badge = 'ADMIN',
+        allowed_portals_json = '["kpi"]',
+        pic_codes_json = '[]',
+        unit = 'Administrator Sistem KPI',
+        avatar = 'ADM'
+    WHERE email = 'admin@itpln.ac.id'
+  `).run();
+  db.prepare(`
+    UPDATE users
+    SET name = 'Pusat Perencanaan dan Pengembangan (PRP)',
+        short_name = 'Unit PRP',
+        role = 'kpi_only',
+        role_title = 'Unit Kerja PRP',
+        badge = 'UNIT: PRP',
+        allowed_portals_json = '["kpi"]',
+        pic_codes_json = '["PRP"]',
+        unit = 'Pusat Perencanaan dan Pengembangan (PRP)',
+        avatar = 'PRP'
+    WHERE email = 'prp.unit@itpln.ac.id'
+  `).run();
+  db.prepare(`
+    UPDATE users
+    SET role = 'spi',
+        role_title = 'Satuan Pengawasan Internal (SPI)',
+        badge = 'UNIT SPI',
+        allowed_portals_json = '["kpi"]',
+        pic_codes_json = '["SPI"]',
+        name = 'Satuan Pengawasan Internal (SPI)',
+        short_name = 'SPI',
+        unit = 'Satuan Pengawasan Internal (SPI)',
+        avatar = 'SPI'
+    WHERE email = 'spi@itpln.ac.id'
+  `).run();
+}
+
 function seedDefaultAccounts(db) {
   const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM users').get();
   const seedMarker = db.prepare("SELECT 1 FROM kv_store WHERE store_key = 'prp_seed_initialized_v1'").get();
   if (seedMarker || (countRow && countRow.cnt > 0)) {
-    db.prepare(`
-      UPDATE users
-      SET role = 'spi',
-          role_title = 'Auditor SPI (View Only & Audit)',
-          badge = 'AUDITOR SPI',
-          pic_codes_json = '[]',
-          name = 'Satuan Pengawasan Intern (SPI)',
-          short_name = 'Auditor SPI',
-          unit = 'Satuan Pengawasan Intern (SPI)'
-      WHERE email = 'spi@itpln.ac.id' AND role != 'spi'
-    `).run();
+    applyKpiRoleSeparationMigrations(db);
     if (!seedMarker) {
       const now = new Date().toISOString();
       db.prepare(`
@@ -548,17 +572,7 @@ function seedDefaultAccounts(db) {
         now,
       );
     }
-    db.prepare(`
-      UPDATE users
-      SET role = 'spi',
-          role_title = 'Auditor SPI (View Only & Audit)',
-          badge = 'AUDITOR SPI',
-          pic_codes_json = '[]',
-          name = 'Satuan Pengawasan Intern (SPI)',
-          short_name = 'Auditor SPI',
-          unit = 'Satuan Pengawasan Intern (SPI)'
-      WHERE email = 'spi@itpln.ac.id' AND role != 'spi'
-    `).run();
+    applyKpiRoleSeparationMigrations(db);
     db.prepare(`
       INSERT OR IGNORE INTO kv_store (store_key, payload_json, version, checksum, updated_by, updated_at)
       VALUES ('prp_seed_initialized_v1', 'true', 1, 'seeded', 'system', ?)
@@ -599,6 +613,7 @@ function rowToUser(row) {
     avatar: row.avatar,
     status: row.status,
     mustChangePassword: Boolean(row.must_change_password),
+    lastLoginAt: row.last_login_at || null,
     updatedAt: row.updated_at,
   };
 }
@@ -680,13 +695,11 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
       const mustChangePw = typeof u.mustChangePassword === 'boolean'
         ? (u.mustChangePassword ? 1 : 0)
         : (existing ? Number(existing.must_change_password) || 0 : 0);
-      const role = ['superadmin_prp', 'iku_only', 'kpi_only', 'dual', 'spi'].includes(u.role) ? u.role : 'kpi_only';
-      const portals = role === 'superadmin_prp' || role === 'dual' || role === 'spi'
-        ? ['iku', 'kpi']
-        : role === 'iku_only'
-          ? ['iku']
-          : ['kpi'];
-      const picCodes = Array.isArray(u.picCodes) ? u.picCodes : [];
+      const role = ['superadmin_prp', 'kpi_only', 'dual', 'spi'].includes(u.role) ? u.role : 'kpi_only';
+      const portals = ['kpi'];
+      const picCodes = role === 'superadmin_prp'
+        ? []
+        : (Array.isArray(u.picCodes) ? u.picCodes : []);
       upsertStmt.run(
         email,
         u.id || `user-${idx + 1}`,
@@ -775,6 +788,14 @@ export function changeUserPasswordByEmail(email, newPassword, keepJti = null) {
   return rowToUser(db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail));
 }
 
+export function recordUserLoginTimestamp(email, loginIso = new Date().toISOString()) {
+  if (!email) return null;
+  const cleanEmail = String(email).trim().toLowerCase();
+  const db = getDatabase();
+  db.prepare('UPDATE users SET last_login_at = ? WHERE email = ?').run(loginIso, cleanEmail);
+  return rowToUser(db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail));
+}
+
 export function createSessionRecord({ jti, email, role, ip, userAgent, expiresAt }) {
   const db = getDatabase();
   const nowSec = Math.floor(Date.now() / 1000);
@@ -787,6 +808,28 @@ export function createSessionRecord({ jti, email, role, ip, userAgent, expiresAt
     INSERT OR REPLACE INTO sessions (jti, email, role, ip, user_agent, created_at, expires_at, revoked_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
   `).run(jti, email.toLowerCase(), role, ip || '', userAgent || '', new Date().toISOString(), expiresAt);
+}
+
+export function listActiveSessionsForEmail(email, excludeJti = null) {
+  if (!email) return [];
+  const cleanEmail = String(email).trim().toLowerCase();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const db = getDatabase();
+  const rows = db
+    .prepare('SELECT jti, email, role, ip, user_agent AS userAgent, created_at AS createdAt, expires_at AS expiresAt FROM sessions WHERE email = ? AND revoked_at IS NULL AND expires_at >= ? ORDER BY created_at DESC')
+    .all(cleanEmail, nowSec);
+  return excludeJti ? rows.filter((r) => r.jti !== excludeJti) : rows;
+}
+
+export function revokeOtherSessionsForEmail(email, keepJti) {
+  if (!email) return 0;
+  const cleanEmail = String(email).trim().toLowerCase();
+  const db = getDatabase();
+  const nowIso = new Date().toISOString();
+  const info = keepJti
+    ? db.prepare('UPDATE sessions SET revoked_at = ? WHERE email = ? AND jti != ? AND revoked_at IS NULL').run(nowIso, cleanEmail, keepJti)
+    : db.prepare('UPDATE sessions SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL').run(nowIso, cleanEmail);
+  return Number(info?.changes) || 0;
 }
 
 export function revokeSessionRecord(jti) {

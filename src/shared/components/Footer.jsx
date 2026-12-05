@@ -43,7 +43,7 @@ export default function Footer() {
               </div>
             </div>
             <p style={{ color: '#C5DEE8', fontSize: '0.84rem', lineHeight: 1.72, margin: '0 0 1.15rem' }}>
-              Portal evaluasi Indikator Kinerja Utama (IKU) Perguruan Tinggi dan Key Performance Indicator (KPI) Operasional Unit serta Fakultas di lingkungan Institut Teknologi PLN.
+              Portal evaluasi, pengesahan Admin, dan rekapitulasi audit SPI atas Key Performance Indicator (KPI) Operasional Unit Kerja, Biro, serta Fakultas di lingkungan Institut Teknologi PLN.
             </p>
             <div
               style={{
@@ -55,23 +55,21 @@ export default function Footer() {
                 textTransform: 'uppercase',
               }}
             >
-              SPMI · DIREKTORAT PRP ITPLN
+              SPMI · TATA KELOLA KPI ITPLN
             </div>
           </div>
 
           <div>
             <h3 style={{ color: '#ffffff', marginBottom: '0.65rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', textTransform: 'uppercase', letterSpacing: '0.12em', fontWeight: 600 }}>
-              NAVIGASI PORTAL &amp; REGULASI
+              NAVIGASI PORTAL KPI
             </h3>
             <ul style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', columnGap: '1.25rem', rowGap: '0.15rem' }}>
-              <li><Link to="/about" style={footerLinkStyle}>Tentang 8 IKU</Link></li>
-              <li><Link to="/iku-list" style={footerLinkStyle}>Katalog Indikator IKU</Link></li>
               <li><Link to="/framework" style={footerLinkStyle}>Kerangka Strategis PDCA</Link></li>
-              <li><Link to="/guide" style={footerLinkStyle}>Panduan Pengisian</Link></li>
-              <li><Link to="/documents" style={footerLinkStyle}>Dokumen &amp; Kepmendikbud</Link></li>
+              <li><Link to="/guide" style={footerLinkStyle}>Panduan Pengisian KPI</Link></li>
+              <li><Link to="/documents" style={footerLinkStyle}>Spesifikasi &amp; Dokumen KPI</Link></li>
               <li><Link to="/glossary" style={footerLinkStyle}>Glosarium Kinerja</Link></li>
               <li><Link to="/faq" style={footerLinkStyle}>Pusat Bantuan &amp; FAQ</Link></li>
-              <li><Link to="/login" style={{ ...footerLinkStyle, color: '#ffffff', fontWeight: 700 }}>Portal Masuk Kinerja</Link></li>
+              <li><Link to="/login" style={{ ...footerLinkStyle, color: '#ffffff', fontWeight: 700 }}>Portal Masuk KPI</Link></li>
             </ul>
           </div>
 
@@ -102,7 +100,7 @@ export default function Footer() {
           }}
         >
           <span>&copy; {CURRENT_YEAR} INSTITUT TEKNOLOGI PLN. SELURUH HAK CIPTA DILINDUNGI.</span>
-          <span>PERFORMA · DIREKTORAT PERENCANAAN &amp; PENGEMBANGAN</span>
+          <span>PERFORMA KPI · SISTEM EVALUASI KINERJA UNIT ITPLN</span>
         </div>
       </div>
     </footer>

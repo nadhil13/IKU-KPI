@@ -12,79 +12,79 @@ const Y_NODES = [85, 210, 335];
 const ROLES_DATA = [
   {
     id: '01',
-    title: 'Otoritas Khusus IKU',
-    tag: 'IKU ONLY',
-    desc: 'Akun dialihkan khusus ke ruang kerja 8 IKU Kementerian. Akses menuju lembar kerja KPI internal dikunci selama sesi berlangsung.',
+    title: 'Akun Unit Kerja & Unit PRP',
+    tag: 'UNIT KERJA KPI',
+    desc: 'Akun unit standar (termasuk akun Unit PRP yang terpisah penuh dari Admin) difokuskan murni menginput capaian dan eviden KPI unitnya sendiri.',
     iku: {
       unlocked: true,
       mode: 'BACA & INPUT',
-      actionText: 'Input & Evaluasi 8 IKU',
-      code: 'RUANG KERJA AKTIF',
+      actionText: 'Inputan KPI & Dashboard Unit',
+      code: '4 MENU STANDAR',
       metrics: [
-        { label: 'Pengisian Realisasi & Bukti Tautan', val: 'AKTIF' },
-        { label: 'Cakupan Evaluasi Indikator Makro', val: '8 IKU' },
+        { label: 'Input Realisasi & Unggah Bukti Eviden', val: 'AKTIF' },
+        { label: 'Notifikasi Catatan Revisi Realtime', val: 'OTOMATIS' },
       ],
     },
     kpi: {
       unlocked: false,
       mode: 'TERKUNCI',
-      actionText: 'Akses Dibatasi Otoritas',
+      actionText: 'Pengesahan Terpusat di Admin',
       code: 'ISOLASI 403',
       metrics: [
-        { label: 'Lembar Kerja KPI Fakultas & Unit', val: 'TERKUNCI' },
-        { label: 'Evaluasi Perspektif A, B, C, D', val: 'NONAKTIF' },
+        { label: 'Pengesahan & Batal Sahkan Lintas Unit', val: 'TERKUNCI' },
+        { label: 'Rekapitulasi Audit Seluruh Unit', val: 'NONAKTIF' },
       ],
     },
   },
   {
     id: '02',
-    title: 'Otoritas Khusus KPI',
-    tag: 'KPI ONLY',
-    desc: 'Akun difokuskan pada pengisian KPI operasional unit dan fakultas ITPLN. Modul 8 IKU Kementerian dikunci dari sesi ini.',
+    title: 'Akun Satuan Pengawasan Intern',
+    tag: 'UNIT SPI',
+    desc: 'SPI menginput target KPI mandiri unitnya (D.6) serta hanya melihat dan mengunduh rekapitulasi eviden unit lain setelah disahkan Admin.',
     iku: {
-      unlocked: false,
-      mode: 'TERKUNCI',
-      actionText: 'Akses Dibatasi Otoritas',
-      code: 'ISOLASI 403',
+      unlocked: true,
+      mode: 'BACA & INPUT',
+      actionText: 'Input Mandiri KPI SPI',
+      code: 'INDIKATOR SPI',
       metrics: [
-        { label: 'Pengisian Realisasi & Bukti Tautan', val: 'TERKUNCI' },
-        { label: 'Cakupan Evaluasi Indikator Makro', val: 'NONAKTIF' },
+        { label: 'Pengisian Target & Realisasi KPI SPI', val: 'AKTIF' },
+        { label: 'Isolasi Edit Data Unit Kerja Lain', val: 'READ-ONLY' },
       ],
     },
     kpi: {
       unlocked: true,
-      mode: 'BACA & INPUT',
-      actionText: 'Input & Evaluasi KPI Unit',
-      code: 'RUANG KERJA AKTIF',
+      mode: 'PASCA-VALIDASI',
+      actionText: 'Pratinjau Eviden & Ekspor Excel/PDF',
+      code: 'SETELAH DISAHKAN',
       metrics: [
-        { label: 'Lembar Kerja KPI Fakultas & Unit', val: 'AKTIF' },
-        { label: 'Evaluasi Perspektif A, B, C, D', val: '4 ASPEK' },
+        { label: 'Data Unit Sebelum Disahkan Admin', val: 'DISEMBUNYIKAN' },
+        { label: 'Unduh Eviden & Ekspor Excel/PDF', val: 'AKTIF' },
       ],
     },
   },
   {
     id: '03',
-    title: 'Integrator Utama PRP',
-    tag: 'SUPERADMIN PRP',
-    desc: 'Direktorat PRP memegang otoritas verifikasi lintas modul dan dapat berpindah antara Control Center, 8 IKU, serta KPI Unit.',
+    title: 'Akun Admin Terpusat',
+    tag: 'ADMIN',
+    desc: 'Otoritas penuh meninjau isian seluruh unit, memberi catatan koreksi per baris eviden, mengesahkan data, serta membatalkan pengesahan.',
     iku: {
       unlocked: true,
       mode: 'AKSES PENUH',
-      actionText: 'Verifikasi & Persetujuan IKU',
-      code: 'OTORITAS ROOT',
+      actionText: 'Desainer Koordinat Excel A-L',
+      code: 'OTORITAS ADMIN',
       metrics: [
-        { label: 'Verifikasi Bukti & Persetujuan Unit', val: 'AKTIF' },
-        { label: 'Cakupan Evaluasi Indikator Makro', val: '8 IKU' },
+        { label: 'Sinkronisasi Koordinat Sel Excel (E3)', val: 'AKTIF' },
+        { label: 'Audit Trail Login & Kebijakan Sistem', val: 'AKTIF' },
       ],
     },
     kpi: {
       unlocked: true,
       mode: 'AKSES PENUH',
-      actionText: 'Desainer Formula & Review KPI',
-      code: 'OTORITAS ROOT',
+      actionText: 'Review, Sahkan & Batal Sahkan',
+      code: 'OTORITAS ADMIN',
       metrics: [
-        { label: 'Desainer Tabel & Formula KPI', val: 'AKTIF' },
-        { label: 'Review Submission Seluruh Unit', val: 'TERBUKA' },
+        { label: 'Koreksi Eviden & Batal Sahkan Unit', val: 'TERPUSAT' },
+        { label: 'Panel Notifikasi Global & Ekspor PDF', val: 'AKTIF' },
       ],
     },
   },
@@ -389,9 +389,9 @@ export default function EnterpriseArchitecture() {
               margin: '0 0 0.85rem',
             }}
           >
-            Menyelaraskan 8 IKU Kementerian
+            Pemisahan Tegas Otoritas
             <br />
-            dengan KPI operasional ITPLN.
+            Admin, Unit Kerja, dan SPI.
           </h2>
 
           <p
@@ -404,7 +404,7 @@ export default function EnterpriseArchitecture() {
               maxWidth: '600px',
             }}
           >
-            Satu gerbang autentikasi terpadu yang memisahkan otoritas pelaporan standar makro kementerian dan evaluasi mikro unit kerja.
+            Setiap sesi tab peramban terisolasi secara mandiri sehingga akun Unit, SPI, dan Admin tidak saling menimpa sesi login.
           </p>
         </div>
 
@@ -666,7 +666,7 @@ export default function EnterpriseArchitecture() {
                     }}
                   />
                   <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', color: current.iku.unlocked ? '#C5DEE8' : '#475569' }}>
-                    Dimensi Makro · Kemendikbudristek
+                    Ruang Kerja Pengisian · Lembar KPI
                   </span>
                 </div>
 
@@ -688,7 +688,7 @@ export default function EnterpriseArchitecture() {
 
               <div className="plane-anim-content" style={{ marginBottom: '0.85rem' }}>
                 <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: '1.22rem', fontWeight: 800, letterSpacing: '-0.025em', color: current.iku.unlocked ? '#ffffff' : '#334155' }}>
-                  8 Indikator Kinerja Utama (IKU)
+                  Lembar Kerja &amp; Koordinat KPI
                 </div>
               </div>
 
@@ -744,7 +744,7 @@ export default function EnterpriseArchitecture() {
                     }}
                   />
                   <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', color: current.kpi.unlocked ? '#C5DEE8' : '#475569' }}>
-                    Dimensi Mikro · Internal ITPLN
+                    Tata Kelola Validasi · Pengesahan &amp; SPI
                   </span>
                 </div>
 
@@ -766,7 +766,7 @@ export default function EnterpriseArchitecture() {
 
               <div className="plane-anim-content" style={{ marginBottom: '0.85rem' }}>
                 <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: '1.22rem', fontWeight: 800, letterSpacing: '-0.025em', color: current.kpi.unlocked ? '#ffffff' : '#334155' }}>
-                  Key Performance Indicator (KPI)
+                  Pengesahan Admin &amp; Rekapitulasi SPI
                 </div>
               </div>
 

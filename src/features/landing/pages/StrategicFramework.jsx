@@ -8,40 +8,40 @@ import { useGSAP } from '@gsap/react';
 gsap.registerPlugin(ScrollTrigger);
 
 const IKU_PILLARS = [
-  { code: 'IKU.01', icon: <Briefcase size={20} />, title: 'Lulusan Mendapat Pekerjaan Layak', desc: 'Lulusan bekerja dengan masa tunggu singkat, melanjutkan studi pascasarjana, atau berwirausaha mandiri.' },
-  { code: 'IKU.02', icon: <Globe size={20} />, title: 'Pengalaman Mahasiswa di Luar Kampus', desc: 'Mahasiswa memperoleh rekognisi SKS melalui magang industri energi/PLN, riset terapan, proyek desa, atau pertukaran pelajar.' },
-  { code: 'IKU.03', icon: <Users size={20} />, title: 'Dosen Berkegiatan di Luar Kampus', desc: 'Dosen tetap melaksanakan tridharma di kampus mitra, bekerja sebagai praktisi industri, atau membina mahasiswa berprestasi.' },
-  { code: 'IKU.04', icon: <BookOpen size={20} />, title: 'Praktisi Mengajar di Dalam Kampus', desc: 'Pengajar berkualifikasi doktor, bersertifikat kompetensi profesi, atau berasal dari praktisi industri ketenagalistrikan.' },
-  { code: 'IKU.05', icon: <TrendingUp size={20} />, title: 'Hasil Kerja Dosen Digunakan Masyarakat', desc: 'Publikasi ilmiah bereputasi, paten rekayasa energi, dan karya terapan dosen yang dimanfaatkan industri maupun masyarakat.' },
-  { code: 'IKU.06', icon: <Target size={20} />, title: 'Kemitraan Program Studi', desc: 'Kerja sama aktif program studi dengan BUMN, industri ketenagalistrikan, lembaga riset, dan perguruan tinggi mitra.' },
-  { code: 'IKU.07', icon: <Award size={20} />, title: 'Kelas Kolaboratif dan Partisipatif', desc: 'Evaluasi mata kuliah berbasis pemecahan studi kasus industri (Case Method) atau proyek kelompok (Team-Based Project).' },
-  { code: 'IKU.08', icon: <ShieldCheck size={20} />, title: 'Program Studi Berstandar Internasional', desc: 'Program studi memperoleh akreditasi atau sertifikasi internasional yang diakui Kemendikbudristek (IABEE, ASIIN, ABET).' },
+  { code: 'ASPEK A', icon: <TrendingUp size={20} />, title: 'Perspektif Keberlanjutan & Finansial', desc: 'Pertumbuhan pendapatan, kemandirian pendanaan riset/kerja sama, dan efisiensi pengelolaan anggaran unit kerja ITPLN.' },
+  { code: 'ASPEK B', icon: <Users size={20} />, title: 'Perspektif Mahasiswa & Pemangku Kepentingan', desc: 'Mutu layanan akademik, kepuasan mahasiswa, kemitraan industri energi, serta daya serap lulusan.' },
+  { code: 'ASPEK C', icon: <Briefcase size={20} />, title: 'Perspektif Proses Bisnis Internal', desc: 'Kepatuhan kalender akademik, transformasi sistem digital BPTI, publikasi riset LPPM, dan layanan operasional biro.' },
+  { code: 'ASPEK D', icon: <ShieldCheck size={20} />, title: 'Perspektif Tata Kelola, SDM & Audit SPI', desc: 'Pengembangan kompetensi SDM, kepatuhan pelaporan unit, tindak lanjut audit internal, serta target mandiri KPI SPI (D.6).' },
+  { code: 'KOORD E-L', icon: <BookOpen size={20} />, title: 'Sinkronisasi Koordinat Sel Excel', desc: 'Setiap baris dan kolom KPI disinkronkan mengikuti koordinat kolom A s.d. L (seperti E3, F3, G3) untuk akurasi penarikan rumus.' },
+  { code: 'TARGET 100%', icon: <Target size={20} />, title: 'Standar Capaian & Penanda Evaluasi', desc: 'Target standar capaian kinerja ditetapkan 100%. Indikator dengan capaian di bawah 100% ditandai otomatis sebagai Perlu Evaluasi.' },
+  { code: 'VALIDASI', icon: <Award size={20} />, title: 'Pengesahan Terpusat & Batal Sahkan', desc: 'Admin meninjau eviden per baris, mengesahkan capaian unit, atau membatalkan pengesahan bila diperlukan unggah ulang berkas.' },
+  { code: 'AUDIT SPI', icon: <Globe size={20} />, title: 'Visibilitas Pasca-Validasi di SPI', desc: 'Data capaian dan berkas eviden unit kerja hanya tampil di akun SPI setelah disahkan oleh Admin dan dapat diekspor ke Excel/PDF.' },
 ];
 
 const PDCA_STEPS = [
   {
     phase: 'PLAN',
-    actor: 'Rektorat & Direktorat PRP',
-    title: 'Penetapan Target & Bobot',
-    text: 'Direktorat PRP menyusun kontrak kinerja tahunan, menetapkan target 8 IKU serta bobot 4 perspektif KPI untuk setiap fakultas dan unit.',
+    actor: 'Admin Terpusat',
+    title: 'Desain Tabel & Koordinat Excel',
+    text: 'Admin menyusun struktur indikator 4 perspektif KPI, bobot, rumus otomatis, dan penugasan kode PIC untuk periode 2025/2026.',
   },
   {
     phase: 'DO',
-    actor: 'Fakultas, Prodi, & Unit PIC',
-    title: 'Pelaporan & Bukti Tautan',
-    text: 'Setiap PIC unit menginput capaian aktual ke lembar kerja dan melampirkan tautan dokumen bukti pendukung (HTTPS) pada periode aktif.',
+    actor: 'Unit Kerja, Unit PRP & SPI',
+    title: 'Pengisian Mandiri & Bukti Eviden',
+    text: 'Setiap akun unit kerja (termasuk Unit PRP dan input mandiri KPI SPI) mengisi realisasi dan mengunggah berkas/tautan eviden.',
   },
   {
     phase: 'CHECK',
-    actor: 'Verifikator Direktorat PRP',
-    title: 'Pemeriksaan & Verifikasi Bukti',
-    text: 'Tim verifikator PRP memeriksa kelengkapan setiap tautan bukti, memberikan status persetujuan atau catatan revisi per indikator.',
+    actor: 'Admin Verifikator',
+    title: 'Review Per Baris, Sahkan & Batal Sahkan',
+    text: 'Admin memverifikasi tautan bukti, mengirim catatan revisi realtime bila dokumen belum sesuai, mengesahkan, atau membatalkan pengesahan.',
   },
   {
     phase: 'ACT',
-    actor: 'Rapat Tinjauan Manajemen',
-    title: 'Evaluasi & Tindak Lanjut Mutu',
-    text: 'Pimpinan institusi membahas hasil rekapitulasi capaian pada Rapat Tinjauan Manajemen (RTM) untuk perbaikan sasaran periode berikutnya.',
+    actor: 'Unit SPI & Manajemen',
+    title: 'Rekapitulasi Audit & Evaluasi <100%',
+    text: 'SPI meninjau serta mengunduh eviden unit yang telah disahkan Admin dan mengekspor rekapitulasi Excel/PDF untuk evaluasi manajemen.',
   },
 ];
 
@@ -265,7 +265,7 @@ export default function StrategicFramework() {
               margin: '0 auto',
             }}
           >
-            Struktur kerja siklus penjaminan mutu Institut Teknologi PLN yang menyatukan sasaran 8 Indikator Kinerja Utama Kementerian dengan evaluasi 4 perspektif KPI Operasional Unit.
+            Struktur kerja siklus penjaminan mutu Institut Teknologi PLN yang mengatur perencanaan, pengisian mandiri unit, pengesahan Admin, serta rekapitulasi audit SPI atas 4 perspektif KPI.
           </p>
         </div>
 
@@ -287,13 +287,13 @@ export default function StrategicFramework() {
           }}
         >
           <div className="sf-stat-item" style={{ flex: 1, padding: '1.65rem 1.75rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', borderRight: '1px solid #D8E4EA' }}>
-            <div className="ent-mono" style={{ fontSize: '2.5rem', fontWeight: 700, color: '#072534', letterSpacing: '-0.04em', lineHeight: 1 }}>08</div>
-            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 600, color: '#475569', letterSpacing: '0.1em', textTransform: 'uppercase', marginTop: 8 }}>Indikator IKU</div>
+            <div className="ent-mono" style={{ fontSize: '2.5rem', fontWeight: 700, color: '#072534', letterSpacing: '-0.04em', lineHeight: 1 }}>04</div>
+            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 600, color: '#475569', letterSpacing: '0.1em', textTransform: 'uppercase', marginTop: 8 }}>Perspektif KPI</div>
           </div>
 
           <div className="sf-stat-item" style={{ flex: 1, padding: '1.65rem 1.75rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', borderRight: '1px solid #D8E4EA' }}>
-            <div className="ent-mono" style={{ fontSize: '2.5rem', fontWeight: 700, color: '#094E68', letterSpacing: '-0.04em', lineHeight: 1 }}>04</div>
-            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 600, color: '#475569', letterSpacing: '0.1em', textTransform: 'uppercase', marginTop: 8 }}>Perspektif KPI</div>
+            <div className="ent-mono" style={{ fontSize: '2.5rem', fontWeight: 700, color: '#094E68', letterSpacing: '-0.04em', lineHeight: 1 }}>100%</div>
+            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 600, color: '#475569', letterSpacing: '0.1em', textTransform: 'uppercase', marginTop: 8 }}>Standar Capaian</div>
           </div>
 
           <div className="sf-stat-item" style={{ flex: 1, padding: '1.65rem 1.75rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
@@ -317,7 +317,7 @@ export default function StrategicFramework() {
                 marginBottom: '1rem',
               }}
             >
-              KEPMENDIKBUDRISTEK 210/M/2023
+              STANDAR EVALUASI KPI ITPLN
             </div>
 
             <h2
@@ -330,24 +330,24 @@ export default function StrategicFramework() {
                 color: '#072534',
               }}
             >
-              Delapan Pilar
+              Arsitektur Evaluasi
               <br />
-              Indikator Utama.
+              &amp; Tata Kelola KPI.
             </h2>
 
             <p style={{ fontSize: '0.94rem', lineHeight: 1.72, color: '#334155', margin: '0 0 1.75rem' }}>
-              Parameter evaluasi kinerja perguruan tinggi yang diturunkan ke fakultas, program studi, dan lembaga pelaksana di lingkungan ITPLN.
+              Parameter evaluasi kinerja operasional unit kerja, biro, fakultas, dan lembaga di lingkungan Institut Teknologi PLN.
             </p>
 
-            <Link to="/iku-list" className="ent-btn ent-btn-primary" style={{ minHeight: '44px' }}>
-              Lihat Formula &amp; Target <ArrowRight size={14} />
+            <Link to="/guide" className="ent-btn ent-btn-primary" style={{ minHeight: '44px' }}>
+              Baca SOP Pengisian KPI <ArrowRight size={14} />
             </Link>
           </div>
         </div>
 
         <div className="sf-pillars-track">
-          {IKU_PILLARS.map((iku, idx) => (
-            <Link key={iku.code} to={`/iku-list#iku-${idx + 1}`} className="sf-pillar-card">
+          {IKU_PILLARS.map((iku) => (
+            <Link key={iku.code} to="/guide" className="sf-pillar-card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                 <div
                   style={{

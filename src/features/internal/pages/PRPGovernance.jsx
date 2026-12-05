@@ -1,31 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, ClipboardCheck, Download, History, Plus, RotateCcw, Settings2, Table2, Upload } from 'lucide-react';
+import { Bell, Calendar, ClipboardCheck, Download, History, Plus, RotateCcw, Settings2, Table2, Upload } from 'lucide-react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { useGSAP } from '@gsap/react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { readMergedUsers } from '../../auth/authAccounts';
 import KPITableDesigner from '../../kpi/components/KPITableDesigner';
 import KPISubmissionInbox from '../../kpi/components/KPISubmissionInbox';
 import AllSubmissionsTable from '../components/AllSubmissionsTable';
 import SystemSettings from '../components/SystemSettings';
 import { readAudit, readSystemConfig, writeAudit } from '../adminStore';
-import { pushRealtimeNotification } from '../notificationStore';
+import {
+  pushRealtimeNotification,
+  readEmailOutbox,
+  readNotifications,
+  subscribeNotifications,
+} from '../notificationStore';
 import { useAuth } from '../../auth/hooks/useAuth';
 
 gsap.registerPlugin(ScrollTrigger);
 
 const DEFAULT_PERIODS = [
-  { id: '2026', label: 'Tahun Akademik 2026/2027', start: '2026-01-01', end: '2027-12-31', status: 'Active', inputOpen: true },
-  { id: '2025/2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Archived', inputOpen: false },
+  { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
   { id: '2024/2025', label: 'Tahun Akademik 2024/2025', start: '2024-08-01', end: '2025-07-31', status: 'Archived', inputOpen: false },
 ];
 
 const TABS = [
-  { idx: '01', id: 'kpi-builder', label: 'Desainer Tabel KPI', desc: 'Struktur & formula', icon: Table2 },
-  { idx: '02', id: 'submissions', label: 'Pusat Review Unit', desc: 'Inbox IKU & KPI', icon: ClipboardCheck },
-  { idx: '03', id: 'periods', label: 'Periode & Tenggat', desc: 'Siklus akademik', icon: Calendar },
-  { idx: '04', id: 'audit', label: 'Audit Trail', desc: 'Jejak aktivitas', icon: History },
-  { idx: '05', id: 'settings', label: 'Kebijakan Sistem', desc: 'Parameter global', icon: Settings2 },
+  { idx: '01', id: 'kpi-builder', label: 'Desainer Tabel KPI', desc: 'Struktur & sel Excel', icon: Table2 },
+  { idx: '02', id: 'submissions', label: 'Pusat Review & Pengesahan', desc: 'Sahkan & Batal Sahkan', icon: ClipboardCheck },
+  { idx: '03', id: 'notifications', label: 'Panel Notifikasi Global', desc: 'Riwayat pengajuan & revisi', icon: Bell },
+  { idx: '04', id: 'periods', label: 'Periode & Tenggat', desc: 'Siklus 2025/2026', icon: Calendar },
+  { idx: '05', id: 'audit', label: 'Audit Trail', desc: 'Login & aktivitas', icon: History },
+  { idx: '06', id: 'settings', label: 'Kebijakan Sistem', desc: 'Maintenance mode', icon: Settings2 },
 ];
 
 const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
@@ -171,8 +177,12 @@ export default function PRPGovernance() {
     setSearchParams({ tab: tabId }, { replace: true });
   };
 
-  const [periods, setPeriods] = useState(() => readJSON('prp_periods', DEFAULT_PERIODS));
+  const [periods, setPeriods] = useState(() => readJSON('prp_periods', DEFAULT_PERIODS).filter((p) => !/\b2027\b/.test(String(p.id || ''))));
   const [audit, setAudit] = useState(() => readJSON('prp_audit', []));
+  const [globalNotifs, setGlobalNotifs] = useState(() => readNotifications());
+  const [emailOutbox, setEmailOutbox] = useState(() => readEmailOutbox());
+  const [notifKindFilter, setNotifKindFilter] = useState('');
+  const [notifSearch, setNotifSearch] = useState('');
   const [feedback, setFeedback] = useState('');
   const [search, setSearch] = useState('');
   const [auditFilter, setAuditFilter] = useState({ action: '', actor: '', from: '', to: '' });
@@ -181,15 +191,53 @@ export default function PRPGovernance() {
   useEffect(() => {
     const refresh = () => {
       setAudit(readAudit());
-      setPeriods(readJSON('prp_periods', DEFAULT_PERIODS));
+      setPeriods(readJSON('prp_periods', DEFAULT_PERIODS).filter((p) => !/\b2027\b/.test(String(p.id || ''))));
+      setGlobalNotifs(readNotifications());
+      setEmailOutbox(readEmailOutbox());
     };
+    const offNotif = subscribeNotifications(refresh);
     window.addEventListener('prp-admin-updated', refresh);
     window.addEventListener('storage', refresh);
     return () => {
+      offNotif();
       window.removeEventListener('prp-admin-updated', refresh);
       window.removeEventListener('storage', refresh);
     };
   }, []);
+
+  const loginSummaryRows = useMemo(() => {
+    const mapByEmail = new Map();
+    audit.forEach((entry) => {
+      if (entry?.action !== 'LOGIN_BERHASIL' || !entry.actor || !entry.at) return;
+      const key = String(entry.actor).trim().toLowerCase();
+      if (!mapByEmail.has(key)) {
+        mapByEmail.set(key, entry);
+      }
+    });
+    return readMergedUsers()
+      .map((u) => {
+        const key = String(u.email || '').toLowerCase();
+        const latestAudit = mapByEmail.get(key);
+        const lastLoginAt = latestAudit?.at || u.lastLoginAt || null;
+        return {
+          email: u.email,
+          name: u.name,
+          unit: u.unit || u.name,
+          roleLabel: u.role === 'superadmin_prp' ? 'Admin' : u.role === 'spi' ? 'SPI' : `Unit (${(u.picCodes || []).join(', ') || 'KPI'})`,
+          lastLoginAt,
+        };
+      })
+      .sort((a, b) => String(b.lastLoginAt || '').localeCompare(String(a.lastLoginAt || '')));
+  }, [audit]);
+
+  const filteredGlobalNotifs = useMemo(() => {
+    const q = notifSearch.trim().toLowerCase();
+    return globalNotifs.filter((n) => {
+      if (notifKindFilter && n.kind !== notifKindFilter) return false;
+      if (!q) return true;
+      return `${n.title} ${n.message} ${n.actorName} ${n.actorEmail} ${n.targetValue} ${(n.targetEmails || []).join(' ')}`.toLowerCase().includes(q);
+    });
+  }, [globalNotifs, notifKindFilter, notifSearch]);
 
   const auditActions = useMemo(() => [...new Set(audit.map((item) => item.action).filter(Boolean))].sort(), [audit]);
   const auditActors = useMemo(() => [...new Set(audit.map((item) => item.actor).filter(Boolean))].sort(), [audit]);
@@ -350,6 +398,9 @@ export default function PRPGovernance() {
 
   const savePeriods = (next, detail = 'Periode evaluasi diperbarui') => {
     try {
+      if (next.some((p) => /\b2027\b/.test(`${p.id || ''} ${p.label || ''}`))) {
+        throw new Error('Konfigurasi periode 2027 ditunda terlebih dahulu agar fokus menyelesaikan periode berjalan (2025/2026).');
+      }
       validatePeriods(next);
       const previous = readJSON('prp_periods', DEFAULT_PERIODS);
       if (JSON.stringify(previous) === JSON.stringify(next)) return true;
@@ -841,9 +892,9 @@ export default function PRPGovernance() {
       `}</style>
 
       <div className="gov-meta-top gov-reveal">
-        <span style={{ color: '#094E68', fontWeight: 700 }}>DIREKTORAT PRP · TATA KELOLA SISTEM</span>
+        <span style={{ color: '#094E68', fontWeight: 700 }}>OTORITAS ADMIN · TATA KELOLA PORTAL KPI ITPLN</span>
         <span>
-          SIKLUS AKTIF: <strong style={{ color: '#072534' }}>{activePeriod?.label || 'Belum diatur'}</strong>
+          SIKLUS AKTIF: <strong style={{ color: '#072534' }}>{activePeriod?.label || 'Tahun Akademik 2025/2026'}</strong>
         </span>
       </div>
 
@@ -851,11 +902,11 @@ export default function PRPGovernance() {
         <div>
           <h1 className="gov-title">
             <span className="gov-title-mask">
-              <span className="gov-title-line">Konfigurasi &amp; Tata Kelola</span>
+              <span className="gov-title-line">Konfigurasi &amp; Tata Kelola KPI</span>
             </span>
           </h1>
           <p className="gov-lede gov-reveal">
-            Pengaturan struktur tabel dan formula KPI, pusat verifikasi submission lintas unit, manajemen siklus evaluasi akademik, serta audit kebijakan institusi.
+            Pengaturan struktur sel Excel tabel dinamis KPI, pusat review dan pengesahan capaian seluruh unit (termasuk Batal Sahkan), panel notifikasi global, audit trail login, serta mode pemeliharaan sistem.
           </p>
         </div>
         <div className="gov-reveal" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -928,19 +979,144 @@ export default function PRPGovernance() {
                       display: 'block',
                     }}
                   >
-                    Pusat Review Terpadu: IKU Kementerian &amp; KPI Operasional
+                    Pusat Review Tata Kelola Isian, Pengesahan, &amp; Batal Sahkan KPI Unit
                   </strong>
                   <span style={{ fontSize: '0.78rem', color: '#475569' }}>
-                    Verifikasi kelengkapan isian, tautan bukti pendukung HTTPS, serta persetujuan dan penguncian data unit.
+                    Periksa capaian dan bukti eviden seluruh unit, berikan catatan revisi per dokumen/baris, sahkan ke SPI, atau batalkan pengesahan (Batal Sahkan).
                   </span>
                 </div>
-                <Link to="/internal/iku-submissions" className="gov-button gov-button-primary">
-                  <ClipboardCheck size={14} />
-                  <span>Buka Review Submission IKU</span>
-                </Link>
+                <button type="button" className="gov-button" onClick={() => selectTab('notifications')}>
+                  <Bell size={14} />
+                  <span>Buka Panel Notifikasi Global ({globalNotifs.length})</span>
+                </button>
               </div>
               <AllSubmissionsTable onReviewKpi={(target) => setKpiSelected({ ...target })} />
               <KPISubmissionInbox selected={kpiSelected} onSelect={setKpiSelected} />
+            </div>
+          )}
+
+          {activeTab === 'notifications' && (
+            <div className="gov-table">
+              <div className="gov-table-head">
+                <div>
+                  <h2>Panel Notifikasi Global (Riwayat Pengajuan &amp; Catatan Revisi Terpusat)</h2>
+                  <span>
+                    {globalNotifs.length} aktivitas terekam · {globalNotifs.filter((n) => n.kind === 'SUBMISSION_STATUS').length} pengajuan masuk · {globalNotifs.filter((n) => n.kind === 'REVISION').length} catatan revisi/batal sahkan · {emailOutbox.length} log email tercatat
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="gov-button"
+                    onClick={() => {
+                      setNotifKindFilter('');
+                      setNotifSearch('');
+                    }}
+                  >
+                    <RotateCcw size={13} /> Reset Filter
+                  </button>
+                </div>
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
+                  gap: '0.65rem',
+                  padding: '0.9rem 1.25rem',
+                  background: '#F7FAFB',
+                  borderBottom: '1px solid #D8E4EA',
+                }}
+              >
+                <input
+                  className="gov-field"
+                  type="search"
+                  aria-label="Cari riwayat notifikasi global"
+                  placeholder="Cari unit kerja, judul pengajuan, atau isi catatan revisi..."
+                  value={notifSearch}
+                  onChange={(e) => setNotifSearch(e.target.value)}
+                />
+                <select
+                  className="gov-field"
+                  aria-label="Filter kategori notifikasi"
+                  value={notifKindFilter}
+                  onChange={(e) => setNotifKindFilter(e.target.value)}
+                >
+                  <option value="">Semua kategori aktivitas</option>
+                  <option value="SUBMISSION_STATUS">Pengajuan Data KPI Masuk (Submit Otomatis)</option>
+                  <option value="REVISION">Catatan Revisi Eviden / Baris &amp; Batal Sahkan</option>
+                  <option value="BROADCAST">Siaran Instruksi Admin</option>
+                  <option value="STRUCTURE_SYNC">Sinkronisasi Tabel &amp; Periode</option>
+                  <option value="SYSTEM">Pembaruan Status Sistem</option>
+                </select>
+              </div>
+
+              {filteredGlobalNotifs.length === 0 ? (
+                <div className="gov-placeholder">
+                  Belum ada rekaman notifikasi global yang cocok dengan filter saat ini. Setiap pengajuan unit dan catatan revisi eviden akan otomatis tercatat di sini.
+                </div>
+              ) : (
+                filteredGlobalNotifs.map((n) => {
+                  const isRev = n.kind === 'REVISION';
+                  const isSub = n.kind === 'SUBMISSION_STATUS';
+                  return (
+                    <div
+                      key={n.id}
+                      className="gov-audit-row"
+                      style={{
+                        background: isRev ? '#FFFBEB' : isSub ? '#F0FDF4' : '#FFFFFF',
+                      }}
+                    >
+                      <div>
+                        <strong
+                          style={{
+                            color: isRev ? '#92400E' : isSub ? '#166534' : '#094E68',
+                            fontSize: '0.72rem',
+                            fontFamily: 'var(--ent-mono)',
+                            display: 'block',
+                          }}
+                        >
+                          {isRev ? 'CATATAN_REVISI' : isSub ? 'PENGAJUAN_UNIT' : n.kind}
+                        </strong>
+                        <small style={{ display: 'block', color: '#475569', marginTop: '2px', fontSize: '0.71rem' }}>
+                          Oleh: {n.actorName || n.actorEmail || 'Sistem'}
+                        </small>
+                        {n.targetValue && (
+                          <small style={{ display: 'block', color: '#094E68', fontWeight: 700, fontSize: '0.69rem', marginTop: '2px' }}>
+                            Sasaran: {n.targetValue}
+                          </small>
+                        )}
+                      </div>
+                      <div>
+                        <strong style={{ display: 'block', color: '#072534', fontSize: '0.82rem', marginBottom: '0.2rem' }}>
+                          {n.title}
+                        </strong>
+                        <span style={{ color: '#334155', lineHeight: 1.5, display: 'block' }}>{n.message}</span>
+                        {n.actionUrl && (
+                          <Link
+                            to={n.actionUrl}
+                            style={{ display: 'inline-block', marginTop: '0.3rem', fontSize: '0.72rem', fontWeight: 700, color: '#094E68' }}
+                          >
+                            {n.actionLabel || 'Buka Rincian'}
+                          </Link>
+                        )}
+                      </div>
+                      <time
+                        className="gov-audit-time"
+                        dateTime={n.createdAt}
+                        style={{
+                          color: '#475569',
+                          fontFamily: 'var(--ent-mono)',
+                          fontSize: '0.71rem',
+                          fontVariantNumeric: 'tabular-nums',
+                          textAlign: 'right',
+                        }}
+                      >
+                        {Number.isFinite(Date.parse(n.createdAt)) ? new Date(n.createdAt).toLocaleString('id-ID') : n.createdAt}
+                      </time>
+                    </div>
+                  );
+                })
+              )}
             </div>
           )}
 
@@ -950,8 +1126,8 @@ export default function PRPGovernance() {
             <div className="gov-table">
               <div className="gov-table-head">
                 <div>
-                  <h2>Manajemen Periode Evaluasi</h2>
-                  <span>Hanya satu periode yang dapat berstatus Aktif untuk pengisian KPI dan IKU secara serentak</span>
+                  <h2>Manajemen Periode Evaluasi KPI (Fokus 2025/2026)</h2>
+                  <span>Konfigurasi data periode 2027 ditunda terlebih dahulu agar penyelesaian evaluasi periode berjalan 2025/2026 tuntas</span>
                 </div>
                 <button type="button" className="gov-button gov-button-primary" onClick={addPeriod}>
                   <Plus size={14} />
@@ -970,12 +1146,46 @@ export default function PRPGovernance() {
           )}
 
           {activeTab === 'audit' && (
-            <div className="gov-table">
-              <div className="gov-table-head">
-                <div>
-                  <h2>Log Audit Aktivitas Sistem</h2>
-                  <span>Rekam jejak perubahan konfigurasi, pengguna, dan keputusan review (maksimum 500 entri lokal)</span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+              <div className="gov-table">
+                <div className="gov-table-head">
+                  <div>
+                    <h2>Rekap Waktu Login Terakhir Pengguna (Admin, SPI, &amp; Unit Kerja)</h2>
+                    <span>Timestamp login terakhir setiap akun terdaftar pada Portal KPI ITPLN</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="gov-button"
+                    onClick={() => setAuditFilter((f) => ({ ...f, action: f.action === 'LOGIN_BERHASIL' ? '' : 'LOGIN_BERHASIL' }))}
+                  >
+                    <History size={14} />
+                    <span>{auditFilter.action === 'LOGIN_BERHASIL' ? 'Tampilkan Semua Aktivitas' : 'Saring Log Login Saja'}</span>
+                  </button>
                 </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.65rem', padding: '0.95rem 1.25rem' }}>
+                  {loginSummaryRows.slice(0, 8).map((u) => (
+                    <div key={u.email} style={{ padding: '0.7rem 0.85rem', borderRadius: '6px', border: '1px solid #D8E4EA', background: '#F7FAFB' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                        <strong style={{ fontSize: '0.78rem', color: '#072534' }}>{u.unit}</strong>
+                        <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.62rem', fontWeight: 800, color: '#094E68' }}>{u.roleLabel}</span>
+                      </div>
+                      <div style={{ fontSize: '0.69rem', color: '#475569', marginTop: '0.15rem' }}>{u.email}</div>
+                      <div style={{ fontSize: '0.71rem', fontWeight: 700, color: u.lastLoginAt ? '#166534' : '#64748B', marginTop: '0.3rem', fontFamily: 'var(--ent-mono)' }}>
+                        {u.lastLoginAt && Number.isFinite(Date.parse(u.lastLoginAt))
+                          ? `Login: ${new Date(u.lastLoginAt).toLocaleString('id-ID')}`
+                          : 'Belum tercatat login'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="gov-table">
+                <div className="gov-table-head">
+                  <div>
+                    <h2>Log Audit Aktivitas Sistem</h2>
+                    <span>Rekam jejak autentikasi pengguna, perubahan struktur KPI, keputusan pengesahan/batal sahkan, dan kebijakan sistem</span>
+                  </div>
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <button type="button" className="gov-button" onClick={() => selectTab('settings')}>
                     <Settings2 size={14} /> Kebijakan Sistem
@@ -1083,6 +1293,7 @@ export default function PRPGovernance() {
               ) : (
                 <div className="gov-placeholder">Tidak ada aktivitas audit yang sesuai dengan kriteria pencarian.</div>
               )}
+              </div>
             </div>
           )}
         </div>

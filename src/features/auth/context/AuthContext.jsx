@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Wrench, LogOut } from 'lucide-react';
 import { minimumPasswordLength, notifyAdminUpdated, readSystemConfig, writeAudit } from '../../internal/adminStore';
 import {
   connectRealtimeEngine,
@@ -8,15 +9,57 @@ import {
   updateOwnProfileViaBackend,
   changeOwnPasswordViaBackend,
 } from '../../../lib/realtimeSync';
+import {
+  readTabSessionUser,
+  writeTabSessionUser,
+  readTabWorkspace,
+  writeTabWorkspace,
+  readTabContext,
+  writeTabContext,
+  registerTabPresence,
+  clearTabPresence,
+  getConcurrentSessionAlert,
+  clearConcurrentSessionAlert,
+  emitConcurrentSessionAlert,
+  subscribeConcurrentSessionAlert,
+  subscribeSessionRevoked,
+  revokeOtherConcurrentSessions,
+  summarizeUserAgent,
+} from '../../../lib/sessionIsolation';
 import { AuthContext } from '../authContext';
 import { MOCK_ACCOUNTS, portalsForRole, readMergedUsers } from '../authAccounts';
 
-function isSessionConsistent(account, sessionUser) {
+function isAccountActiveAndConsistent(account, sessionUser) {
   if (!account || account.status !== 'Aktif') return false;
-  if (readSystemConfig().maintenanceMode && account.role !== 'superadmin_prp') return false;
   if (account.mustChangePassword && !sessionUser?.mustChangePassword) return false;
   if (account.password && sessionUser?.password && account.password !== sessionUser.password) return false;
   return true;
+}
+
+function recordLocalUserLoginTimestamp(email, loginIso) {
+  if (!email || typeof localStorage === 'undefined') return;
+  const cleanEmail = String(email).trim().toLowerCase();
+  try {
+    const raw = JSON.parse(localStorage.getItem('prp_users') || '[]');
+    const arr = Array.isArray(raw) ? raw : [];
+    let found = false;
+    const next = arr.map((u) => {
+      if (String(u?.email || '').toLowerCase() === cleanEmail) {
+        found = true;
+        return { ...u, lastLoginAt: loginIso, lastActivity: loginIso };
+      }
+      return u;
+    });
+    if (!found) {
+      const base = MOCK_ACCOUNTS.find((a) => a.email.toLowerCase() === cleanEmail);
+      if (base) {
+        next.push({ ...base, status: 'Aktif', lastLoginAt: loginIso, lastActivity: loginIso });
+      }
+    }
+    localStorage.setItem('prp_users', JSON.stringify(next));
+  } catch {
+    // Abaikan kegagalan penulisan metadata lokal
+  }
 }
 
 export function AuthProvider({ children }) {
@@ -26,26 +69,34 @@ export function AuthProvider({ children }) {
   const [confirmation, setConfirmation] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [submittingPassword, setSubmittingPassword] = useState(false);
+  const [systemConfigTick, setSystemConfigTick] = useState(0);
+  const [concurrentSessionAlert, setConcurrentSessionAlert] = useState(() => getConcurrentSessionAlert());
+  const [revokedNotice, setRevokedNotice] = useState('');
+
   const [currentUser, setCurrentUser] = useState(() => {
     try {
-      const savedUser = localStorage.getItem('performa_user');
-      const saved = savedUser ? JSON.parse(savedUser) : null;
+      const saved = readTabSessionUser();
       if (!saved?.email) return null;
       const account = readMergedUsers().find((user) => user.email === saved.email.toLowerCase());
-      return isSessionConsistent(account, saved) ? (saved.password && !account.password ? { ...account, password: saved.password } : account) : null;
+      return isAccountActiveAndConsistent(account, saved)
+        ? (saved.password && !account.password ? { ...account, password: saved.password } : account)
+        : null;
     } catch {
       return null;
     }
   });
 
+  // Revalidasi akun tab ini sendiri tanpa terpengaruh login/logout akun berbeda di tab lain
   useEffect(() => {
     const revalidate = (event) => {
-      if (event.type === 'storage' && event.key && !['prp_users', 'prp_system_config', 'performa_user'].includes(event.key)) return;
+      if (event?.type === 'storage' && event.key && !['prp_users', 'prp_system_config'].includes(event.key)) {
+        return;
+      }
+      setSystemConfigTick((v) => v + 1);
       setCurrentUser((previous) => {
         if (!previous) return null;
-        if (event.type === 'storage' && event.key === 'performa_user' && !event.newValue) return null;
         const account = readMergedUsers().find((user) => user.email === previous.email.toLowerCase());
-        if (!isSessionConsistent(account, previous)) return null;
+        if (!isAccountActiveAndConsistent(account, previous)) return null;
         const merged = previous.password && !account.password ? { ...account, password: previous.password } : account;
         return JSON.stringify(merged) === JSON.stringify(previous) ? previous : merged;
       });
@@ -58,97 +109,94 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
+  useEffect(() => subscribeConcurrentSessionAlert(setConcurrentSessionAlert), []);
+
   const [activeWorkspace, setActiveWorkspace] = useState(() => {
-    try {
-      const savedUserRaw = localStorage.getItem('performa_user');
-      const savedWorkspace = localStorage.getItem('performa_workspace');
-      if (savedUserRaw) {
-        const parsed = JSON.parse(savedUserRaw);
-        if (parsed.role === 'iku_only') return 'iku';
-        if (parsed.role === 'kpi_only' || parsed.role === 'spi' || parsed.role === 'superadmin_prp') return 'kpi';
-      }
-      return savedWorkspace === 'kpi' ? 'kpi' : 'iku';
-    } catch {
-      return 'iku';
-    }
+    const saved = readTabWorkspace();
+    return saved || 'kpi';
   });
 
   const [activeContext, setActiveContext] = useState(() => {
-    try {
-      const savedContext = localStorage.getItem('performa_context');
-      if (savedContext === 'prp' || savedContext === 'iku' || savedContext === 'kpi') return savedContext;
-      const savedUser = JSON.parse(localStorage.getItem('performa_user') || 'null');
-      return savedUser?.role === 'superadmin_prp' ? 'prp' : (savedUser?.role === 'kpi_only' || savedUser?.role === 'spi') ? 'kpi' : 'iku';
-    } catch {
-      return 'iku';
-    }
+    const savedCtx = readTabContext();
+    if (savedCtx === 'prp' || savedCtx === 'kpi') return savedCtx;
+    const savedUser = readTabSessionUser();
+    return savedUser?.role === 'superadmin_prp' ? 'prp' : 'kpi';
   });
 
   const effectiveWorkspace = useMemo(() => {
-    if (!currentUser) return activeWorkspace;
-    const portals = portalsForRole(currentUser.role);
-    if (currentUser.role === 'iku_only') return 'iku';
-    if (currentUser.role === 'kpi_only' || currentUser.role === 'spi') return 'kpi';
-    return portals.includes(activeWorkspace) ? activeWorkspace : (portals[0] || 'iku');
-  }, [currentUser, activeWorkspace]);
+    void activeWorkspace;
+    return 'kpi';
+  }, [activeWorkspace]);
 
   const effectiveContext = useMemo(() => {
-    if (!currentUser) return activeContext;
-    if (currentUser.role === 'superadmin_prp' && activeContext === 'prp') return 'prp';
-    const portals = portalsForRole(currentUser.role);
-    if (activeContext !== 'prp' && portals.includes(activeContext)) return activeContext;
-    return currentUser.role === 'superadmin_prp' ? 'prp' : (portals[0] || 'iku');
+    if (!currentUser) return activeContext || 'kpi';
+    if (currentUser.role === 'superadmin_prp') {
+      return activeContext === 'kpi' ? 'kpi' : 'prp';
+    }
+    return 'kpi';
   }, [currentUser, activeContext]);
 
   useEffect(() => {
-    if (currentUser) {
-      localStorage.setItem('performa_user', JSON.stringify(currentUser));
-    } else {
-      localStorage.removeItem('performa_user');
-    }
+    writeTabSessionUser(currentUser || null);
   }, [currentUser]);
 
   useEffect(() => {
-    if (effectiveWorkspace) {
-      localStorage.setItem('performa_workspace', effectiveWorkspace);
-    }
+    writeTabWorkspace(effectiveWorkspace);
   }, [effectiveWorkspace]);
 
   useEffect(() => {
-    localStorage.setItem('performa_context', effectiveContext);
+    writeTabContext(effectiveContext);
   }, [effectiveContext]);
 
-  const finalizeSessionForUser = (userObj) => {
+  const logout = useCallback(() => {
+    clearTabPresence();
+    logoutViaBackend();
+    setCurrentUser(null);
+    setActiveWorkspace('kpi');
+    setActiveContext('kpi');
+    writeTabSessionUser(null);
+    writeTabWorkspace('kpi');
+    writeTabContext('kpi');
+  }, []);
+
+  useEffect(() => {
+    return subscribeSessionRevoked((detail) => {
+      setRevokedNotice(detail?.reason || 'Sesi ini diakhiri dari perangkat atau tab lain.');
+      logout();
+    });
+  }, [logout]);
+
+  const finalizeSessionForUser = (userObj, accessToken = '', concurrentInfo = null) => {
     const normalizedRole = userObj.role || 'kpi_only';
+    const loginIso = new Date().toISOString();
     const sessionUser = {
       ...userObj,
-      allowedPortals: Array.isArray(userObj.allowedPortals) && userObj.allowedPortals.length > 0
-        ? userObj.allowedPortals
-        : portalsForRole(normalizedRole),
+      lastLoginAt: userObj.lastLoginAt || loginIso,
+      allowedPortals: ['kpi'],
     };
+    setRevokedNotice('');
     setCurrentUser(sessionUser);
-    writeAudit('LOGIN_BERHASIL', 'Login berhasil', sessionUser.email);
+    writeTabSessionUser(sessionUser);
+    recordLocalUserLoginTimestamp(sessionUser.email, sessionUser.lastLoginAt);
+    writeAudit(
+      'LOGIN_BERHASIL',
+      `Login berhasil (${sessionUser.role === 'superadmin_prp' ? 'Admin' : (sessionUser.unit || sessionUser.name)}) pada ${new Date(loginIso).toLocaleString('id-ID')}`,
+      sessionUser.email,
+    );
 
-    if (normalizedRole === 'iku_only') {
-      setActiveWorkspace('iku');
-      setActiveContext('iku');
-      return {
-        success: true,
-        user: sessionUser,
-        requiresWorkspaceChoice: false,
-        targetWorkspace: 'iku',
-      };
-    }
+    registerTabPresence(sessionUser, accessToken);
 
-    if (normalizedRole === 'kpi_only' || normalizedRole === 'spi') {
-      setActiveWorkspace('kpi');
-      setActiveContext('kpi');
-      return {
-        success: true,
-        user: sessionUser,
-        requiresWorkspaceChoice: false,
-        targetWorkspace: 'kpi',
-      };
+    if (concurrentInfo && Number(concurrentInfo.count) > 1) {
+      const other = Array.isArray(concurrentInfo.otherSessions) ? concurrentInfo.otherSessions[0] : null;
+      const devLabel = summarizeUserAgent(other?.userAgent || '');
+      emitConcurrentSessionAlert({
+        email: sessionUser.email,
+        activeCount: concurrentInfo.count,
+        otherDevice: other?.ip ? `${devLabel} · IP ${other.ip}` : devLabel,
+        otherIp: other?.ip || '',
+        detectedAt: loginIso,
+        reason: `Akun ${sessionUser.email} sudah sedang login dan aktif di sesi lain.`,
+      });
     }
 
     if (normalizedRole === 'superadmin_prp') {
@@ -162,11 +210,13 @@ export function AuthProvider({ children }) {
       };
     }
 
+    setActiveWorkspace('kpi');
+    setActiveContext('kpi');
     return {
       success: true,
       user: sessionUser,
-      requiresWorkspaceChoice: true,
-      targetWorkspace: null,
+      requiresWorkspaceChoice: false,
+      targetWorkspace: 'kpi',
     };
   };
 
@@ -175,19 +225,27 @@ export function AuthProvider({ children }) {
     const cleanPass = password || '';
 
     const matchedUser = readMergedUsers().find(
-      (acc) => acc.email.toLowerCase() === cleanEmail
+      (acc) => acc.email.toLowerCase() === cleanEmail,
     );
 
     const maintenanceBlocked = readSystemConfig().maintenanceMode && matchedUser?.role !== 'superadmin_prp';
     const passwordMatches = Boolean(
-      matchedUser && typeof matchedUser.password === 'string' && matchedUser.password.length > 0 && cleanPass === matchedUser.password
+      matchedUser && typeof matchedUser.password === 'string' && matchedUser.password.length > 0 && cleanPass === matchedUser.password,
     );
 
-    if (!matchedUser || matchedUser.status !== 'Aktif' || !passwordMatches || maintenanceBlocked) {
+    if (maintenanceBlocked) {
+      writeAudit('LOGIN_GAGAL', 'Login ditolak karena mode pemeliharaan sistem aktif', cleanEmail);
+      return {
+        success: false,
+        message: 'Sistem sedang dalam pemeliharaan. Hanya Admin yang dapat masuk saat pembaruan berlangsung.',
+      };
+    }
+
+    if (!matchedUser || matchedUser.status !== 'Aktif' || !passwordMatches) {
       writeAudit('LOGIN_GAGAL', 'Login ditolak', cleanEmail);
       return {
         success: false,
-        message: 'Email atau kata sandi tidak sesuai atau akun sedang nonaktif.'
+        message: 'Email atau kata sandi tidak sesuai atau akun sedang nonaktif.',
       };
     }
 
@@ -195,9 +253,22 @@ export function AuthProvider({ children }) {
 
     loginViaBackend(cleanEmail, cleanPass).then((res) => {
       if (res?.handledByBackend && !res.success) {
+        clearTabPresence();
         setCurrentUser(null);
-        localStorage.removeItem('performa_user');
+        writeTabSessionUser(null);
         return;
+      }
+      if (res?.concurrentSessions?.count > 1) {
+        const other = res.concurrentSessions.otherSessions?.[0];
+        const devLabel = summarizeUserAgent(other?.userAgent || '');
+        emitConcurrentSessionAlert({
+          email: cleanEmail,
+          activeCount: res.concurrentSessions.count,
+          otherDevice: other?.ip ? `${devLabel} · IP ${other.ip}` : devLabel,
+          otherIp: other?.ip || '',
+          detectedAt: new Date().toISOString(),
+          reason: `Akun ${cleanEmail} sudah sedang login dan aktif di sesi lain.`,
+        });
       }
       connectRealtimeEngine();
     });
@@ -216,14 +287,14 @@ export function AuthProvider({ children }) {
     }
 
     const matchedUser = readMergedUsers().find(
-      (acc) => acc.email.toLowerCase() === cleanEmail
+      (acc) => acc.email.toLowerCase() === cleanEmail,
     );
     const maintenanceBlocked = readSystemConfig().maintenanceMode && matchedUser?.role !== 'superadmin_prp';
     if (maintenanceBlocked) {
       writeAudit('LOGIN_GAGAL', 'Login ditolak karena mode pemeliharaan', cleanEmail);
       return {
         success: false,
-        message: 'Sistem sedang dalam pemeliharaan. Hanya Superadmin PRP yang dapat masuk.',
+        message: 'Sistem sedang dalam pemeliharaan. Hanya Admin yang dapat masuk saat pembaruan berlangsung.',
       };
     }
 
@@ -238,27 +309,23 @@ export function AuthProvider({ children }) {
       }
       const mergedUser = { ...(matchedUser || {}), ...(backendRes.user || {}) };
       delete mergedUser.password;
-      const result = finalizeSessionForUser(mergedUser);
-      return result;
+      return finalizeSessionForUser(mergedUser, backendRes.accessToken, backendRes.concurrentSessions);
     }
 
     return login(cleanEmail, cleanPass);
   };
 
-  const completeDualLogin = (user, chosenWorkspace) => {
+  const completeDualLogin = (user) => {
     const targetUser = user || currentUser;
-    const validChoice = chosenWorkspace === 'kpi' ? 'kpi' : 'iku';
-    if (!targetUser || !portalsForRole(targetUser.role).includes(validChoice)) return;
+    if (!targetUser) return;
     setCurrentUser(targetUser);
-    setActiveWorkspace(validChoice);
-    setActiveContext(validChoice);
+    setActiveWorkspace('kpi');
+    setActiveContext(targetUser.role === 'superadmin_prp' ? 'prp' : 'kpi');
   };
 
-  const switchWorkspace = (workspace) => {
-    if (['dual', 'superadmin_prp'].includes(currentUser?.role) && (workspace === 'iku' || workspace === 'kpi')) {
-      setActiveWorkspace(workspace);
-      setActiveContext(workspace);
-    }
+  const switchWorkspace = () => {
+    setActiveWorkspace('kpi');
+    setActiveContext(currentUser?.role === 'superadmin_prp' ? 'prp' : 'kpi');
   };
 
   const enterPRP = () => {
@@ -270,7 +337,7 @@ export function AuthProvider({ children }) {
     const safe = Object.fromEntries(
       ['name', 'shortName', 'avatar', 'unit']
         .filter((key) => typeof changes[key] === 'string')
-        .map((key) => [key, changes[key].trim()])
+        .map((key) => [key, changes[key].trim()]),
     );
     const account = readMergedUsers().find((user) => user.email === currentUser.email.toLowerCase()) || currentUser;
     const next = { ...account, ...safe };
@@ -289,11 +356,15 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (!currentUser?.email) return undefined;
+    registerTabPresence(currentUser, getAccessToken());
     let cleanup = () => {};
     let active = true;
     if (!getAccessToken() && currentUser.password) {
-      loginViaBackend(currentUser.email, currentUser.password).then(() => {
-        if (active) cleanup = connectRealtimeEngine();
+      loginViaBackend(currentUser.email, currentUser.password).then((res) => {
+        if (active) {
+          registerTabPresence(currentUser, res?.accessToken || getAccessToken());
+          cleanup = connectRealtimeEngine();
+        }
       });
     } else {
       cleanup = connectRealtimeEngine();
@@ -304,37 +375,10 @@ export function AuthProvider({ children }) {
     };
   }, [currentUser?.email, currentUser?.password]);
 
-  const logout = () => {
-    const hadBackendToken = Boolean(getAccessToken());
-    logoutViaBackend();
-    setCurrentUser(null);
-    setActiveWorkspace('iku');
-    setActiveContext('iku');
-    localStorage.removeItem('performa_user');
-    localStorage.removeItem('performa_workspace');
-    localStorage.removeItem('performa_context');
-    localStorage.removeItem('performa_access_token');
-    localStorage.removeItem('prp_access_token');
-    localStorage.removeItem('performa_seen_notif_ids_v1');
-    localStorage.removeItem('prp_spi_audit_v1');
-    if (hadBackendToken) {
-      [
-        'prp_kpi_distribution_v1',
-        'prp_iku_submissions_v1',
-        'prp_notifications_v1',
-        'prp_email_outbox_v1',
-        'prp_broadcasts_v1',
-        'prp_audit',
-      ].forEach((k) => localStorage.removeItem(k));
-    }
-  };
-
   const canAccess = (portal) => {
     if (!currentUser) return false;
     if (portal === 'admin') return currentUser.role === 'superadmin_prp';
-    if (['dual', 'superadmin_prp'].includes(currentUser.role)) return true;
-    if (portal === 'iku' && currentUser.role === 'iku_only') return true;
-    if (portal === 'kpi' && (currentUser.role === 'kpi_only' || currentUser.role === 'spi')) return true;
+    if (portal === 'kpi') return ['superadmin_prp', 'kpi_only', 'spi', 'dual'].includes(currentUser.role);
     return false;
   };
 
@@ -370,7 +414,7 @@ export function AuthProvider({ children }) {
       mergedUsers.push(nextUser);
     }
     localStorage.setItem('prp_users', JSON.stringify(mergedUsers));
-    localStorage.setItem('performa_user', JSON.stringify(nextUser));
+    writeTabSessionUser(nextUser);
     setCurrentUser(nextUser);
     writeAudit('PASSWORD_DIUBAH', 'Kata sandi diubah melalui halaman profil', nextUser.email);
     notifyAdminUpdated();
@@ -378,6 +422,11 @@ export function AuthProvider({ children }) {
   };
 
   const isSuperadmin = currentUser?.role === 'superadmin_prp';
+  const sysConfig = useMemo(() => {
+    void systemConfigTick;
+    return readSystemConfig();
+  }, [systemConfigTick]);
+  const isMaintenanceLockedForUser = Boolean(currentUser && sysConfig.maintenanceMode && !isSuperadmin);
 
   const value = {
     currentUser,
@@ -393,7 +442,13 @@ export function AuthProvider({ children }) {
     logout,
     canAccess,
     isSuperadmin,
-    mockAccounts: MOCK_ACCOUNTS
+    mockAccounts: MOCK_ACCOUNTS,
+    portalsForRole,
+    concurrentSessionAlert,
+    dismissConcurrentAlert: clearConcurrentSessionAlert,
+    revokeOtherSessions: revokeOtherConcurrentSessions,
+    revokedNotice,
+    clearRevokedNotice: () => setRevokedNotice(''),
   };
 
   const changePassword = async (event) => {
@@ -458,7 +513,50 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider value={value}>
-      {currentUser?.mustChangePassword ? (
+      {isMaintenanceLockedForUser ? (
+        <main
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: '#F7FAFB',
+            display: 'grid',
+            placeItems: 'center',
+            padding: '1.5rem',
+          }}
+        >
+          <section
+            aria-label="Pemberitahuan pemeliharaan sistem"
+            style={{
+              background: '#FFFFFF',
+              border: '1px solid #094E68',
+              borderRadius: '8px',
+              boxShadow: '0 20px 48px rgba(7, 37, 52, 0.12)',
+              padding: '2rem',
+              width: 'min(480px, 100%)',
+              display: 'grid',
+              gap: '1rem',
+            }}
+          >
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', color: '#92400E', fontFamily: 'var(--ent-mono)', fontSize: '0.72rem', fontWeight: 800 }}>
+              <Wrench size={16} />
+              <span>MODE PEMELIHARAAN SISTEM AKTIF</span>
+            </div>
+            <h1 style={{ margin: 0, fontSize: '1.35rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}>
+              Pembaruan Portal KPI Sedang Berlangsung
+            </h1>
+            <p style={{ margin: 0, color: '#334155', fontSize: '0.88rem', lineHeight: 1.65 }}>
+              {sysConfig.maintenanceMessage || 'Administrator sedang menjalankan pemeliharaan atau sinkronisasi pembaruan sistem. Selama mode ini aktif, akses pengisian unit dijeda sementara agar integritas data tetap terjaga.'}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', marginTop: '0.5rem' }}>
+              <button type="button" className="ent-btn ent-btn-primary" style={{ minHeight: '44px' }} onClick={logout}>
+                <LogOut size={15} />
+                <span>Keluar dari Sesi</span>
+              </button>
+            </div>
+          </section>
+        </main>
+      ) : currentUser?.mustChangePassword ? (
         <main
           style={{
             position: 'fixed',

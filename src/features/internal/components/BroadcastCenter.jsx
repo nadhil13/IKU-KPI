@@ -86,7 +86,7 @@ const QUICK_TEMPLATES = [
     targetValue: 'bakt@itpln.ac.id',
     title: 'Tindak Lanjut Revisi & Bukti Capaian Khusus Unit Anda',
     message:
-      'Mohon segera memeriksa catatan revisi dari Admin PRP dan memperbarui angka capaian serta lampiran bukti pada baris indikator milik unit Anda.',
+      'Mohon segera memeriksa catatan revisi dari Admin dan memperbarui angka capaian serta lampiran bukti pada baris indikator milik unit Anda.',
     actionUrl: '/internal/kpi',
     actionLabel: 'Buka Indikator Unit Anda',
   },
@@ -96,23 +96,11 @@ const QUICK_TEMPLATES = [
     priority: 'IMPORTANT',
     targetType: 'ALL',
     targetValue: '',
-    title: 'Kelengkapan Bukti Capaian (Evidence) Wajib Per Baris Indikator',
+    title: 'Kelengkapan Bukti Capaian (Eviden) Wajib Per Baris Indikator',
     message:
-      'Setiap baris indikator wajib dilampiri dokumen resmi (unggah PDF/gambar atau tautan penyimpanan berkas HTTPS) sebelum diverifikasi oleh Direktorat PRP.',
+      'Setiap baris indikator wajib dilampiri dokumen resmi (unggah PDF/gambar atau tautan penyimpanan berkas HTTPS) sebelum disahkan oleh Admin.',
     actionUrl: '/internal/kpi',
     actionLabel: 'Periksa Bukti Capaian',
-  },
-  {
-    id: 'tpl-iku-reminder',
-    label: 'Pengingat Capaian 8 IKU',
-    priority: 'IMPORTANT',
-    targetType: 'ROLE',
-    targetValue: 'iku_only',
-    title: 'Pemutakhiran Data Realisasi 8 Indikator Kinerja Utama (IKU)',
-    message:
-      'Mohon segera memperbarui angka capaian aktual dan tautan bukti pendukung pada 8 Indikator Kinerja Utama untuk keperluan rapat tinjauan manajemen.',
-    actionUrl: '/internal/iku-submissions',
-    actionLabel: 'Buka Pengajuan IKU',
   },
 ];
 
@@ -124,10 +112,10 @@ function getActiveKpiUnitAccountCount() {
 
 function formatBroadcastTargetLabel(b, kpiCount = getActiveKpiUnitAccountCount()) {
   if (!b) return 'Semua Akun';
-  if (b.targetType === 'ALL') return 'Semua Akun (IKU & PIC KPI)';
+  if (b.targetType === 'ALL') return 'Seluruh Akun Portal KPI';
   if (b.targetType === 'ROLE') {
-    return b.targetValue === 'iku_only'
-      ? 'Otoritas Khusus IKU'
+    return b.targetValue === 'spi'
+      ? 'Satuan Pengawasan Intern (SPI)'
       : `Seluruh Unit PIC KPI (${kpiCount} Akun/Unit)`;
   }
   if (b.targetType === 'PIC') return `Khusus PIC: ${b.targetValue}`;
@@ -669,9 +657,9 @@ export function BroadcastComposerModal({ open, onClose }) {
                     fontWeight: 600,
                   }}
                 >
-                  <option value="ALL">Semua Akun (Seluruh PIC KPI &amp; IKU)</option>
-                  <option value="ROLE">Berdasarkan Kelompok Peran (PIC KPI / IKU)</option>
-                  <option value="PIC">Spesifik Kode Unit PIC KPI (BAKT, PPA, LPPM, dll.)</option>
+                  <option value="ALL">Seluruh Akun Portal KPI (Unit Kerja &amp; SPI)</option>
+                  <option value="ROLE">Berdasarkan Kelompok Peran (Unit Kerja / SPI)</option>
+                  <option value="PIC">Spesifik Kode Unit PIC KPI (BAKT, PPA, PRP, LPPM, dll.)</option>
                   <option value="USER">Spesifik Akun Email Pengguna</option>
                 </select>
               </label>
@@ -696,7 +684,7 @@ export function BroadcastComposerModal({ open, onClose }) {
                     <option value="kpi_only">
                       Seluruh Unit PIC KPI ({getActiveKpiUnitAccountCount()} Akun/Unit Kerja)
                     </option>
-                    <option value="iku_only">Otoritas Khusus IKU Institusi</option>
+                    <option value="spi">Satuan Pengawasan Intern (SPI)</option>
                   </select>
                 </label>
               )}

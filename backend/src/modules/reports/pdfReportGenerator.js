@@ -1,0 +1,470 @@
+/**
+ * Generator Laporan PDF 1.4 & Excel Backend tanpa ketergantungan pustaka eksternal.
+ * Menghasilkan dokumen biner application/pdf A4 Landscape berstandar ISO 32000-1
+ * lengkap dengan anotasi tautan klik langsung (/URI) untuk bukti pendukung (eviden).
+ */
+
+function toAsciiSafe(input) {
+  return String(input ?? '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2022/g, '*')
+    .replace(/\u00B7/g, '|')
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapePdfLiteral(text) {
+  return toAsciiSafe(text)
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
+}
+
+function escapeHtml(value, isExcel = false) {
+  const raw = String(value ?? '');
+  const safe = isExcel && /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
+  return safe
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function wrapText(text, maxCharsPerLine = 40, maxLines = 4) {
+  const clean = toAsciiSafe(text);
+  if (!clean) return ['-'];
+  const words = clean.split(' ');
+  const lines = [];
+  let current = '';
+  for (const word of words) {
+    if (!current) {
+      current = word.length > maxCharsPerLine ? word.slice(0, maxCharsPerLine) : word;
+      continue;
+    }
+    if ((current + ' ' + word).length <= maxCharsPerLine) {
+      current += ' ' + word;
+    } else {
+      lines.push(current);
+      current = word.length > maxCharsPerLine ? word.slice(0, maxCharsPerLine) : word;
+      if (lines.length >= maxLines - 1) break;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  return lines.length > 0 ? lines : ['-'];
+}
+
+function fmtNum(val, decimals = 2) {
+  const n = Number(val);
+  if (val === null || val === undefined || val === '' || !Number.isFinite(n)) return '-';
+  return n.toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: decimals });
+}
+
+export function classifyEvidenceLink(rawUrl = '', kind = 'link', fileName = '') {
+  const trimmed = String(rawUrl || '').trim();
+  if (kind === 'file' && (fileName || trimmed.startsWith('data:'))) {
+    return {
+      valid: true,
+      provider: 'Berkas Unggahan Sistem',
+      normalizedUrl: '',
+      canOpenDirectly: true,
+    };
+  }
+  if (!trimmed) {
+    return { valid: false, provider: 'Kosong', normalizedUrl: '', canOpenDirectly: false, reason: 'Tautan bukti belum diisi.' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, provider: 'Format Tidak Valid', normalizedUrl: '', canOpenDirectly: false, reason: 'Format URL tidak valid. Gunakan awalan https://.' };
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return { valid: false, provider: 'Protokol Ditolak', normalizedUrl: '', canOpenDirectly: false, reason: 'Hanya tautan HTTPS resmi tanpa kredensial yang diizinkan.' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  let provider = 'Tautan Web Eksternal';
+  if (host.includes('drive.google.com') || host.includes('docs.google.com')) provider = 'Google Drive / Docs';
+  else if (host.includes('sharepoint.com') || host.includes('onedrive.live.com') || host.includes('1drv.ms')) provider = 'Microsoft OneDrive / SharePoint';
+  else if (host.includes('dropbox.com')) provider = 'Dropbox Cloud';
+  else if (host.endsWith('itpln.ac.id')) provider = 'Repositori Resmi ITPLN';
+
+  return {
+    valid: true,
+    provider,
+    normalizedUrl: parsed.toString(),
+    canOpenDirectly: true,
+  };
+}
+
+/**
+ * Menghasilkan Buffer PDF 1.4 A4 Landscape (841.89 x 595.28 pt).
+ */
+export function generateKpiPdfBuffer(reportPayload = {}) {
+  const PAGE_W = 841.89;
+  const PAGE_H = 595.28;
+  const MARGIN_X = 28;
+  const TABLE_W = PAGE_W - MARGIN_X * 2; // ~785.89 pt
+
+  const title = reportPayload.title || 'LAPORAN CAPAIAN KEY PERFORMANCE INDICATOR (KPI)';
+  const institution = reportPayload.institution || 'INSTITUT TEKNOLOGI PLN - PERFORMA ITPLN';
+  const period = String(reportPayload.period || '2025/2026');
+  const scopeLabel = reportPayload.scopeLabel || 'Unit Kerja';
+  const generatedBy = reportPayload.generatedBy || 'Sistem PERFORMA ITPLN';
+  const generatedAt = reportPayload.generatedAt || new Date().toLocaleString('id-ID');
+  const totalScore = reportPayload.totalScore !== undefined ? fmtNum(reportPayload.totalScore, 2) : '-';
+  const approvalStatus = reportPayload.approvalStatus || 'Tercatat Sistem';
+  const rows = Array.isArray(reportPayload.rows) ? reportPayload.rows : [];
+
+  // Definisi kolom tabel A4 Landscape (total = 785.89 pt)
+  const cols = [
+    { key: 'coord', label: 'Sel', w: 34, chars: 6 },
+    { key: 'code', label: 'Kode', w: 38, chars: 7 },
+    { key: 'indikator', label: 'Indikator Kinerja KPI', w: 192, chars: 36 },
+    { key: 'pic', label: 'PIC', w: 56, chars: 10 },
+    { key: 'bobot', label: 'Bobot', w: 40, chars: 7 },
+    { key: 'target', label: 'Target (100%)', w: 66, chars: 12 },
+    { key: 'realisasi', label: 'Isian Realisasi', w: 96, chars: 18 },
+    { key: 'capaian', label: 'Capaian (%)', w: 58, chars: 10 },
+    { key: 'evaluasi', label: 'Status Evaluasi', w: 84, chars: 15 },
+    { key: 'skor', label: 'Skor', w: 40, chars: 7 },
+    { key: 'eviden', label: 'Bukti Eviden', w: 81.89, chars: 15 },
+  ];
+
+  const pages = [];
+  let currentOps = [];
+  let currentLinks = [];
+  let cursorY = 0;
+
+  const drawHeaderOnNewPage = (isFirstPage) => {
+    currentOps = [];
+    currentLinks = [];
+
+    // Banner atas Prussian Petrol Navy (#094E68 -> 0.035, 0.306, 0.408)
+    currentOps.push('0.035 0.306 0.408 rg');
+    currentOps.push(`${MARGIN_X} ${PAGE_H - 64} ${TABLE_W.toFixed(2)} 40 re f`);
+
+    currentOps.push('BT /F2 12 Tf 1 1 1 rg');
+    currentOps.push(`${MARGIN_X + 12} ${PAGE_H - 42} Td (${escapePdfLiteral(title)}) Tj ET`);
+
+    currentOps.push('BT /F1 8 Tf 0.77 0.87 0.91 rg');
+    currentOps.push(`${MARGIN_X + 12} ${PAGE_H - 55} Td (${escapePdfLiteral(`${institution} | Periode: ${period} | Dicetak: ${generatedAt}`)}) Tj ET`);
+
+    cursorY = PAGE_H - 76;
+
+    if (isFirstPage) {
+      // Strip ringkasan metadata laporan
+      currentOps.push('0.969 0.980 0.984 rg');
+      currentOps.push(`${MARGIN_X} ${cursorY - 26} ${TABLE_W.toFixed(2)} 24 re f`);
+      currentOps.push('0.796 0.835 0.882 RG 0.6 w');
+      currentOps.push(`${MARGIN_X} ${cursorY - 26} ${TABLE_W.toFixed(2)} 24 re S`);
+
+      const summaryLine = `Cakupan: ${scopeLabel}   |   Status: ${approvalStatus}   |   Total Skor KPI: ${totalScore}   |   Standar Target: 100% (< 100% Ditandai Evaluasi)   |   Oleh: ${generatedBy}`;
+      currentOps.push('BT /F2 8 Tf 0.027 0.145 0.204 rg');
+      currentOps.push(`${MARGIN_X + 8} ${cursorY - 17} Td (${escapePdfLiteral(summaryLine)}) Tj ET`);
+      cursorY -= 34;
+    }
+
+    // Header Kolom Tabel
+    const headerH = 20;
+    currentOps.push('0.929 0.953 0.965 rg');
+    currentOps.push(`${MARGIN_X} ${cursorY - headerH} ${TABLE_W.toFixed(2)} ${headerH} re f`);
+    currentOps.push('0.392 0.455 0.545 RG 0.7 w');
+    currentOps.push(`${MARGIN_X} ${cursorY - headerH} ${TABLE_W.toFixed(2)} ${headerH} re S`);
+
+    let colX = MARGIN_X;
+    for (const col of cols) {
+      currentOps.push('BT /F2 7.2 Tf 0.027 0.145 0.204 rg');
+      currentOps.push(`${(colX + 3).toFixed(2)} ${(cursorY - 13).toFixed(2)} Td (${escapePdfLiteral(col.label)}) Tj ET`);
+      colX += col.w;
+      currentOps.push('0.796 0.835 0.882 RG 0.5 w');
+      currentOps.push(`${colX.toFixed(2)} ${(cursorY - headerH).toFixed(2)} m ${colX.toFixed(2)} ${cursorY.toFixed(2)} l S`);
+    }
+    cursorY -= headerH;
+  };
+
+  const commitPage = () => {
+    pages.push({ ops: currentOps, links: currentLinks });
+  };
+
+  drawHeaderOnNewPage(true);
+
+  if (rows.length === 0) {
+    currentOps.push('BT /F1 9 Tf 0.278 0.333 0.412 rg');
+    currentOps.push(`${MARGIN_X + 12} ${cursorY - 24} Td (Belum ada baris data KPI yang tersedia atau disahkan pada cakupan laporan ini.) Tj ET`);
+  } else {
+    let lastSection = '';
+    for (const row of rows) {
+      const sectionHeader = row.sectionCode ? `PERSPEKTIF ${row.sectionCode}: ${row.sectionTitle || ''}` : '';
+      if (sectionHeader && sectionHeader !== lastSection) {
+        if (cursorY - 22 < 42) {
+          commitPage();
+          drawHeaderOnNewPage(false);
+        }
+        const secH = 16;
+        currentOps.push('0.035 0.306 0.408 rg');
+        currentOps.push(`${MARGIN_X} ${(cursorY - secH).toFixed(2)} ${TABLE_W.toFixed(2)} ${secH} re f`);
+        currentOps.push('BT /F2 7.5 Tf 1 1 1 rg');
+        currentOps.push(`${MARGIN_X + 6} ${(cursorY - 11).toFixed(2)} Td (${escapePdfLiteral(sectionHeader)}) Tj ET`);
+        cursorY -= secH;
+        lastSection = sectionHeader;
+      }
+
+      const ratioNum = row.ratioPercent !== null && row.ratioPercent !== undefined && row.ratioPercent !== ''
+        ? Number(row.ratioPercent)
+        : null;
+      const hasRatio = ratioNum !== null && Number.isFinite(ratioNum);
+      const needsEval = hasRatio && ratioNum < 100;
+      const evalText = !hasRatio
+        ? 'Belum Diisi'
+        : needsEval
+          ? 'Perlu Evaluasi (<100%)'
+          : 'Tercapai (>=100%)';
+
+      const evList = Array.isArray(row.evidences) ? row.evidences : [];
+      const primaryHttpEv = evList.find((e) => e?.url && /^https?:\/\//i.test(String(e.url).trim()));
+      const evLabel = evList.length === 0
+        ? 'Belum ada'
+        : primaryHttpEv
+          ? `Buka Tautan (${evList.length})`
+          : `Berkas (${evList.length})`;
+
+      const cellLines = {
+        coord: [row.excelCoord || '-'],
+        code: [row.code || '-'],
+        indikator: wrapText(row.indikator || '-', cols[2].chars, 4),
+        pic: wrapText(row.picLabel || row.primaryPic || '-', cols[3].chars, 3),
+        bobot: [fmtNum(row.bobot, 2)],
+        target: wrapText(row.targetLabel || fmtNum(row.targetNum, 2), cols[5].chars, 2),
+        realisasi: wrapText(row.realisasiSummary || '-', cols[6].chars, 3),
+        capaian: [hasRatio ? `${fmtNum(ratioNum, 2)}%` : '-'],
+        evaluasi: wrapText(evalText, cols[8].chars, 2),
+        skor: [fmtNum(row.weightedScore, 2)],
+        eviden: wrapText(evLabel, cols[10].chars, 2),
+      };
+
+      const maxLines = Math.max(...Object.values(cellLines).map((arr) => arr.length), 1);
+      const rowH = Math.max(18, maxLines * 9.5 + 7);
+
+      if (cursorY - rowH < 38) {
+        commitPage();
+        drawHeaderOnNewPage(false);
+      }
+
+      if (needsEval) {
+        // Latar tipis penanda evaluasi (<100%)
+        currentOps.push('1 0.984 0.922 rg');
+        currentOps.push(`${MARGIN_X} ${(cursorY - rowH).toFixed(2)} ${TABLE_W.toFixed(2)} ${rowH.toFixed(2)} re f`);
+      }
+
+      currentOps.push('0.847 0.894 0.918 RG 0.45 w');
+      currentOps.push(`${MARGIN_X} ${(cursorY - rowH).toFixed(2)} ${TABLE_W.toFixed(2)} ${rowH.toFixed(2)} re S`);
+
+      let colX = MARGIN_X;
+      for (const col of cols) {
+        const lines = cellLines[col.key] || ['-'];
+        let rgb = '0.027 0.145 0.204';
+        let font = '/F1';
+        if (col.key === 'coord' || col.key === 'code') {
+          font = '/F3';
+          rgb = '0.035 0.306 0.408';
+        } else if (col.key === 'capaian' || col.key === 'evaluasi') {
+          font = '/F2';
+          if (hasRatio) {
+            rgb = ratioNum >= 100
+              ? '0.086 0.396 0.204'
+              : ratioNum >= 90
+                ? '0.573 0.251 0.055'
+                : '0.725 0.110 0.110';
+          } else {
+            rgb = '0.278 0.333 0.412';
+          }
+        } else if (col.key === 'eviden' && primaryHttpEv) {
+          font = '/F2';
+          rgb = '0.055 0.455 0.502';
+          currentLinks.push({
+            rect: [colX + 1, cursorY - rowH + 1, colX + col.w - 1, cursorY - 1],
+            url: String(primaryHttpEv.url).trim(),
+          });
+        }
+
+        lines.forEach((ln, idx) => {
+          const textY = cursorY - 10 - idx * 9.2;
+          currentOps.push(`BT ${font} 7 Tf ${rgb} rg`);
+          currentOps.push(`${(colX + 3).toFixed(2)} ${textY.toFixed(2)} Td (${escapePdfLiteral(ln)}) Tj ET`);
+        });
+
+        colX += col.w;
+        currentOps.push('0.886 0.910 0.941 RG 0.35 w');
+        currentOps.push(`${colX.toFixed(2)} ${(cursorY - rowH).toFixed(2)} m ${colX.toFixed(2)} ${cursorY.toFixed(2)} l S`);
+      }
+
+      cursorY -= rowH;
+    }
+  }
+
+  commitPage();
+
+  // Rakitan objek PDF 1.4
+  const objects = [];
+  const addObj = (body) => {
+    objects.push(body);
+    return objects.length;
+  };
+
+  const fontRegularId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  const fontBoldId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+  const fontMonoId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>');
+
+  const pagesRootPlaceholderIndex = objects.length;
+  const pagesRootId = addObj(''); // diisi setelah seluruh halaman selesai dibuat
+  const pageIds = [];
+
+  pages.forEach((pg, pageIdx) => {
+    const footerLine = `PERFORMA ITPLN - Dokumen Resmi Evaluasi KPI | Halaman ${pageIdx + 1} dari ${pages.length}`;
+    const fullStream = [
+      ...pg.ops,
+      'BT /F1 7.2 Tf 0.278 0.333 0.412 rg',
+      `${MARGIN_X} 18 Td (${escapePdfLiteral(footerLine)}) Tj ET`,
+    ].join('\n');
+    const streamBytes = Buffer.byteLength(fullStream, 'latin1');
+    const contentId = addObj(`<< /Length ${streamBytes} >>\nstream\n${fullStream}\nendstream`);
+
+    const annotIds = pg.links.map((lnk) => {
+      const [x1, y1, x2, y2] = lnk.rect.map((n) => n.toFixed(2));
+      const safeUri = lnk.url.replace(/\\/g, '\\\\').replace(/\(/g, '%28').replace(/\)/g, '%29');
+      return addObj(
+        `<< /Type /Annot /Subtype /Link /Rect [${x1} ${y1} ${x2} ${y2}] /Border [0 0 0] /A << /S /URI /URI (${safeUri}) >> >>`,
+      );
+    });
+
+    const annotsEntry = annotIds.length > 0 ? ` /Annots [${annotIds.map((id) => `${id} 0 R`).join(' ')}]` : '';
+    const pageId = addObj(
+      `<< /Type /Page /Parent ${pagesRootId} 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 ${fontRegularId} 0 R /F2 ${fontBoldId} 0 R /F3 ${fontMonoId} 0 R >> >> /Contents ${contentId} 0 R${annotsEntry} >>`,
+    );
+    pageIds.push(pageId);
+  });
+
+  objects[pagesRootPlaceholderIndex] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`;
+  const catalogId = addObj(`<< /Type /Catalog /Pages ${pagesRootId} 0 R >>`);
+  const infoId = addObj(
+    `<< /Title (${escapePdfLiteral(title)}) /Creator (PERFORMA ITPLN Backend PDF Engine) /Producer (PERFORMA ITPLN Node PDF 1.4) >>`,
+  );
+
+  const chunks = [Buffer.from('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n', 'binary')];
+  let byteOffset = chunks[0].length;
+  const offsets = [0];
+
+  objects.forEach((body, i) => {
+    offsets.push(byteOffset);
+    const objStr = `${i + 1} 0 obj\n${body}\nendobj\n`;
+    const buf = Buffer.from(objStr, 'latin1');
+    chunks.push(buf);
+    byteOffset += buf.length;
+  });
+
+  const xrefOffset = byteOffset;
+  const xrefLines = [`xref\n0 ${objects.length + 1}\n0000000000 65535 f `];
+  for (let i = 1; i <= objects.length; i += 1) {
+    xrefLines.push(`${String(offsets[i]).padStart(10, '0')} 00000 n `);
+  }
+  const trailer = `${xrefLines.join('\n')}\ntrailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R /Info ${infoId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  chunks.push(Buffer.from(trailer, 'latin1'));
+
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Menghasilkan dokumen Excel (.xls) terformat dari backend lengkap dengan koordinat sel Excel dan tautan klik bukti.
+ */
+export function generateKpiExcelBuffer(reportPayload = {}) {
+  const title = reportPayload.title || 'REKAPITULASI CAPAIAN KEY PERFORMANCE INDICATOR (KPI) - PERFORMA ITPLN';
+  const period = String(reportPayload.period || '2025/2026');
+  const scopeLabel = reportPayload.scopeLabel || 'Seluruh Unit Disahkan';
+  const totalScore = reportPayload.totalScore !== undefined ? fmtNum(reportPayload.totalScore, 2) : '-';
+  const approvalStatus = reportPayload.approvalStatus || 'Disahkan Admin';
+  const rows = Array.isArray(reportPayload.rows) ? reportPayload.rows : [];
+
+  const bodyHtml = rows
+    .map((row) => {
+      const ratioNum = row.ratioPercent !== null && row.ratioPercent !== undefined && row.ratioPercent !== ''
+        ? Number(row.ratioPercent)
+        : null;
+      const hasRatio = ratioNum !== null && Number.isFinite(ratioNum);
+      const needsEval = hasRatio && ratioNum < 100;
+      const statusText = !hasRatio
+        ? 'Belum Diisi'
+        : needsEval
+          ? 'Perlu Evaluasi (< 100%)'
+          : 'Tercapai (>= 100%)';
+      const color = !hasRatio ? '#475569' : ratioNum >= 100 ? '#166534' : ratioNum >= 90 ? '#92400E' : '#B91C1C';
+      const evLinks = (Array.isArray(row.evidences) ? row.evidences : [])
+        .map((ev) => {
+          const lbl = escapeHtml(ev.label || ev.fileName || 'Bukti Eviden', true);
+          if (ev.url && /^https?:\/\//i.test(String(ev.url).trim())) {
+            return `<a href="${escapeHtml(String(ev.url).trim())}">${lbl}</a>`;
+          }
+          return `${lbl} (${escapeHtml(ev.fileName || 'Berkas Lokal', true)})`;
+        })
+        .join(' | ');
+
+      return `<tr style="${needsEval ? 'background:#FFFBEB;' : ''}">
+        <td style="font-family:Consolas,monospace;font-weight:bold;">${escapeHtml(row.excelCoord || '-', true)}</td>
+        <td style="font-family:Consolas,monospace;font-weight:bold;">${escapeHtml(row.code || '-', true)}</td>
+        <td>${escapeHtml(row.indikator || '-', true)}</td>
+        <td>${escapeHtml(row.picLabel || row.primaryPic || '-', true)}</td>
+        <td style="text-align:right;">${escapeHtml(fmtNum(row.bobot, 2))}</td>
+        <td style="text-align:right;">${escapeHtml(row.targetLabel || fmtNum(row.targetNum, 2), true)}</td>
+        <td>${escapeHtml(row.realisasiSummary || '-', true)}</td>
+        <td style="text-align:right;font-weight:bold;color:${color};">${hasRatio ? escapeHtml(`${fmtNum(ratioNum, 2)}%`) : '-'}</td>
+        <td style="font-weight:bold;color:${color};">${escapeHtml(statusText, true)}</td>
+        <td style="text-align:right;font-weight:bold;">${escapeHtml(fmtNum(row.weightedScore, 2))}</td>
+        <td>${escapeHtml(row.note || '-', true)}</td>
+        <td>${evLinks || 'Belum ada bukti'}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const html = `\ufeff<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    body { font-family: Arial, sans-serif; font-size: 11px; color: #072534; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #94A3B8; padding: 6px 8px; vertical-align: top; }
+    th { background: #094E68; color: #FFFFFF; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h2>${escapeHtml(title)}</h2>
+  <p><strong>Periode:</strong> ${escapeHtml(period)} | <strong>Cakupan:</strong> ${escapeHtml(scopeLabel)} | <strong>Status:</strong> ${escapeHtml(approvalStatus)} | <strong>Skor KPI:</strong> ${escapeHtml(totalScore)}</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Koordinat Sel Excel</th>
+        <th>Kode</th>
+        <th>Indikator Kinerja KPI</th>
+        <th>PIC Utama &amp; Co-PIC</th>
+        <th>Bobot (F)</th>
+        <th>Target 100% (G)</th>
+        <th>Isian Realisasi (E)</th>
+        <th>Capaian % (J)</th>
+        <th>Status Evaluasi</th>
+        <th>Skor (K)</th>
+        <th>Catatan / Koreksi</th>
+        <th>Tautan &amp; Berkas Eviden</th>
+      </tr>
+    </thead>
+    <tbody>${bodyHtml}</tbody>
+  </table>
+</body>
+</html>`;
+
+  return Buffer.from(html, 'utf8');
+}

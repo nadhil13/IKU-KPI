@@ -62,14 +62,15 @@ function invokeApi(method, url, { body = null, token = '', ip = '127.0.0.1' } = 
       },
       end(chunk) {
         if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-        const raw = Buffer.concat(chunks).toString('utf8');
+        const buffer = Buffer.concat(chunks);
+        const raw = buffer.toString('utf8');
         let json = null;
         try {
           json = raw ? JSON.parse(raw) : null;
         } catch {
           json = null;
         }
-        resolve({ status: statusCode, headers, raw, json });
+        resolve({ status: statusCode, headers, raw, buffer, json });
       },
     };
 
@@ -443,11 +444,12 @@ test('Hosting Production Gate: Vercel Serverless Gateway, PWA Manifest & Service
   const path = await import('node:path');
   const vercelHandler = (await import('../api/v1/[...route].js')).default;
   const { syncActiveFormWithPublishedSections } = await import('../backend/src/modules/kpi/kpiAccessPolicy.js');
-  const { validateAndMergeIkuSubmissionsForUnit } = await import('../backend/src/modules/iku/ikuAccessPolicy.js');
+  const { generateKpiPdfBuffer, generateKpiExcelBuffer } = await import('../backend/src/modules/reports/index.js');
 
   assert.equal(typeof vercelHandler, 'function');
   assert.equal(typeof syncActiveFormWithPublishedSections, 'function');
-  assert.equal(typeof validateAndMergeIkuSubmissionsForUnit, 'function');
+  assert.equal(typeof generateKpiPdfBuffer, 'function');
+  assert.equal(typeof generateKpiExcelBuffer, 'function');
 
   // 1. Verifikasi manifest.json untuk instalasi PWA di Android & iPhone (standalone + shortcuts + maskable icon)
   const manifestRaw = fs.readFileSync(path.resolve('public/manifest.json'), 'utf8');
@@ -506,26 +508,26 @@ test('Keamanan Profil, Kata Sandi, Hapus User, Isolasi Role dual, dan Sanitasi B
   });
   assert.equal(newPwLogin.status, 200);
 
-  // 2. Superadmin mendaftarkan akun role dual & prp_users harus tersanitasi (tanpa plaintext password) saat bootstrap
+  // 2. Admin mendaftarkan akun unit kpi_only baru & prp_users harus tersanitasi (tanpa plaintext password) saat bootstrap
   const syncUsersRes = await invokeApi('POST', '/api/v1/sync/push', {
     token: adminToken,
     body: {
       stores: {
         prp_users: [
           {
-            email: 'dual.test@itpln.ac.id',
-            name: 'Akun Dual Uji',
-            unit: 'Unit Penguji Dual',
-            role: 'dual',
+            email: 'unit.test@itpln.ac.id',
+            name: 'Akun Unit KPI Uji',
+            unit: 'Unit Penguji KPI',
+            role: 'kpi_only',
             status: 'Aktif',
             picCodes: ['BAKT'],
-            password: 'RahasiaDual#2026',
+            password: 'RahasiaUnit#2026',
           },
         ],
         prp_kpi_distribution_v1: {
           forms: [
             {
-              id: 'form_dual',
+              id: 'form_unit_test',
               period: '2026',
               sections: [
                 {
@@ -547,61 +549,61 @@ test('Keamanan Profil, Kata Sandi, Hapus User, Isolasi Role dual, dan Sanitasi B
   });
   assert.equal(syncUsersRes.status, 200);
   const storedUsers = syncUsersRes.json.stores.prp_users || [];
-  const savedDual = storedUsers.find((u) => u.email === 'dual.test@itpln.ac.id');
-  assert.ok(savedDual);
-  assert.equal(savedDual.password, undefined);
+  const savedUnit = storedUsers.find((u) => u.email === 'unit.test@itpln.ac.id');
+  assert.ok(savedUnit);
+  assert.equal(savedUnit.password, undefined);
 
   const bootstrapRes = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
   assert.equal(bootstrapRes.status, 200);
-  const bootDual = (bootstrapRes.json.stores.prp_users || []).find((u) => u.email === 'dual.test@itpln.ac.id');
-  assert.ok(bootDual);
-  assert.equal(bootDual.password, undefined);
+  const bootUnit = (bootstrapRes.json.stores.prp_users || []).find((u) => u.email === 'unit.test@itpln.ac.id');
+  assert.ok(bootUnit);
+  assert.equal(bootUnit.password, undefined);
 
-  // 3. Login akun role dual: boleh isi baris BAKT, ditolak 403 saat menyentuh baris PPA
-  const dualLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'dual.test@itpln.ac.id', password: 'RahasiaDual#2026' },
+  // 3. Login akun kpi_only: boleh isi baris BAKT, ditolak 403 saat menyentuh baris PPA
+  const unitLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'unit.test@itpln.ac.id', password: 'RahasiaUnit#2026' },
   });
-  assert.equal(dualLogin.status, 200);
-  const dualToken = dualLogin.json.accessToken;
+  assert.equal(unitLogin.status, 200);
+  const unitToken = unitLogin.json.accessToken;
 
-  const dualForbiddenPush = await invokeApi('POST', '/api/v1/sync/push', {
-    token: dualToken,
+  const unitForbiddenPush = await invokeApi('POST', '/api/v1/sync/push', {
+    token: unitToken,
     body: {
       stores: {
         prp_kpi_distribution_v1: {
           ...syncUsersRes.json.stores.prp_kpi_distribution_v1,
           drafts: {
-            'form_dual:dual.test@itpln.ac.id': { values: { a_1a_num: '88' }, notes: {} },
+            'form_unit_test:unit.test@itpln.ac.id': { values: { a_1a_num: '88' }, notes: {} },
           },
         },
       },
     },
   });
-  assert.equal(dualForbiddenPush.status, 403);
+  assert.equal(unitForbiddenPush.status, 403);
 
-  const dualAllowedPush = await invokeApi('POST', '/api/v1/sync/push', {
-    token: dualToken,
+  const unitAllowedPush = await invokeApi('POST', '/api/v1/sync/push', {
+    token: unitToken,
     body: {
       stores: {
         prp_kpi_distribution_v1: {
           ...syncUsersRes.json.stores.prp_kpi_distribution_v1,
           drafts: {
-            'form_dual:dual.test@itpln.ac.id': { values: { a_1b_num: '91' }, notes: {} },
+            'form_unit_test:unit.test@itpln.ac.id': { values: { a_1b_num: '91' }, notes: {} },
           },
         },
       },
     },
   });
-  assert.equal(dualAllowedPush.status, 200);
+  assert.equal(unitAllowedPush.status, 200);
 
-  // 4. Hapus user hanya oleh superadmin & tidak boleh hapus akun sendiri
-  const nonAdminDel = await invokeApi('DELETE', '/api/v1/users/dual.test@itpln.ac.id', { token: dualToken });
+  // 4. Hapus user hanya oleh Admin & tidak boleh hapus akun sendiri
+  const nonAdminDel = await invokeApi('DELETE', '/api/v1/users/unit.test@itpln.ac.id', { token: unitToken });
   assert.equal(nonAdminDel.status, 403);
 
   const selfDel = await invokeApi('DELETE', '/api/v1/users/admin@itpln.ac.id', { token: adminToken });
   assert.equal(selfDel.status, 400);
 
-  const validDel = await invokeApi('DELETE', '/api/v1/users/dual.test@itpln.ac.id', { token: adminToken });
+  const validDel = await invokeApi('DELETE', '/api/v1/users/unit.test@itpln.ac.id', { token: adminToken });
   assert.equal(validDel.status, 200);
 });
 
@@ -694,19 +696,34 @@ test('Isolasi Privasi Data Antar-Unit (Unit Data Privacy), Otoritas Read-Only Au
   assert.ok(ppaDist.submissions['form_privacy_2026:ppa@itpln.ac.id']);
   assert.equal(ppaDist.submissions['form_privacy_2026:bpka@itpln.ac.id'], undefined);
 
-  // 4. Verifikasi SPI (Auditor View-Only): melihat data komprehensif lintas unit & evidence seperti Admin,
-  //    sambil tetap menampilkan ringkasan progres validasi Renbang (0% -> 50% -> 100%)
+  // 4. Penyembunyian Data Sebelum Validasi di SPI:
+  //    Saat PPA dan BPKA masih SUBMITTED (belum disahkan Admin), SPI TIDAK boleh melihat submission maupun eviden unit lain!
   const spiBootInitial = await invokeApi('GET', '/api/v1/bootstrap', { token: spiToken });
   assert.equal(spiBootInitial.status, 200);
   const spiDistInitial = spiBootInitial.json.stores.prp_kpi_distribution_v1;
   assert.equal(spiDistInitial.forms[0].renbangValidationSummary.isValidated100, false);
-  assert.ok(spiDistInitial.submissions['form_privacy_2026:ppa@itpln.ac.id']);
-  assert.ok(spiDistInitial.submissions['form_privacy_2026:bpka@itpln.ac.id']);
-  assert.ok(spiDistInitial.evidence['form_privacy_2026:ppa@itpln.ac.id']);
-  assert.ok(spiDistInitial.evidence['form_privacy_2026:bpka@itpln.ac.id']);
+  assert.equal(spiDistInitial.submissions['form_privacy_2026:ppa@itpln.ac.id'], undefined);
+  assert.equal(spiDistInitial.submissions['form_privacy_2026:bpka@itpln.ac.id'], undefined);
+  assert.equal(spiDistInitial.evidence['form_privacy_2026:ppa@itpln.ac.id'], undefined);
+  assert.equal(spiDistInitial.evidence['form_privacy_2026:bpka@itpln.ac.id'], undefined);
 
+  // 4b. Setelah Admin mengesahkan PPA (APPROVED), SPI HANYA melihat data & eviden PPA, sedangkan BPKA (SUBMITTED) tetap disembunyikan
   const halfValidatedWorkflow = {
     ...seedWorkflow,
+    forms: [
+      {
+        ...seedWorkflow.forms[0],
+        sections: [
+          ...seedWorkflow.forms[0].sections,
+          {
+            code: 'D',
+            items: [
+              { id: 'D_6', no: '6', pics: ['SPI'], subrows: [{ key: 'd_6_done', label: 'PKPT SPI' }] },
+            ],
+          },
+        ],
+      },
+    ],
     submissions: {
       ...seedWorkflow.submissions,
       'form_privacy_2026:ppa@itpln.ac.id': {
@@ -723,9 +740,14 @@ test('Isolasi Privasi Data Antar-Unit (Unit Data Privacy), Otoritas Read-Only Au
   const spiDistHalf = spiBootHalf.json.stores.prp_kpi_distribution_v1;
   assert.equal(spiDistHalf.forms[0].renbangValidationSummary.isValidated100, false);
   assert.equal(spiDistHalf.forms[0].renbangValidationSummary.progressPercent, 50);
+  assert.ok(spiDistHalf.submissions['form_privacy_2026:ppa@itpln.ac.id']);
+  assert.ok(spiDistHalf.evidence['form_privacy_2026:ppa@itpln.ac.id']);
+  assert.equal(spiDistHalf.submissions['form_privacy_2026:bpka@itpln.ac.id'], undefined);
+  assert.equal(spiDistHalf.evidence['form_privacy_2026:bpka@itpln.ac.id'], undefined);
 
+  // 4c. Setelah seluruh unit disahkan Admin (APPROVED), SPI dapat melihat dan mengunduh seluruh rekapitulasi
   const fullValidatedWorkflow = {
-    ...seedWorkflow,
+    ...halfValidatedWorkflow,
     submissions: {
       'form_privacy_2026:ppa@itpln.ac.id': {
         ...seedWorkflow.submissions['form_privacy_2026:ppa@itpln.ac.id'],
@@ -750,16 +772,50 @@ test('Isolasi Privasi Data Antar-Unit (Unit Data Privacy), Otoritas Read-Only Au
   assert.ok(spiDistUnlocked.submissions['form_privacy_2026:ppa@itpln.ac.id']);
   assert.ok(spiDistUnlocked.submissions['form_privacy_2026:bpka@itpln.ac.id']);
 
-  // 4d. Akun Verifikasi SPI dibatasi ketat Read-Only: ditolak (403) mengedit data, status, maupun umpan balik audit
-  const spiMutateAttempt = await invokeApi('POST', '/api/v1/sync/push', {
+  // 4d. SPI diizinkan menginput KPI mandirinya sendiri (D_6), tetapi ditolak keras (403) saat mengubah data milik unit lain
+  const spiSelfAllowed = await invokeApi('POST', '/api/v1/sync/push', {
     token: spiToken,
     body: {
       stores: {
-        prp_kpi_distribution_v1: seedWorkflow,
+        prp_kpi_distribution_v1: {
+          ...spiDistUnlocked,
+          drafts: {
+            'form_privacy_2026:spi@itpln.ac.id': {
+              values: { d_6_done: '12' },
+              notes: { D_6: 'PKPT SPI selesai' },
+            },
+          },
+          submissions: {
+            'form_privacy_2026:spi@itpln.ac.id': {
+              status: 'SUBMITTED',
+              values: { d_6_done: '12' },
+              notes: { D_6: 'PKPT SPI selesai' },
+            },
+          },
+        },
       },
     },
   });
-  assert.equal(spiMutateAttempt.status, 403);
+  assert.equal(spiSelfAllowed.status, 200);
+  assert.ok(spiSelfAllowed.json.stores.prp_kpi_distribution_v1.submissions['form_privacy_2026:spi@itpln.ac.id']);
+
+  const spiForeignMutateAttempt = await invokeApi('POST', '/api/v1/sync/push', {
+    token: spiToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          ...spiDistUnlocked,
+          drafts: {
+            'form_privacy_2026:spi@itpln.ac.id': {
+              values: { ppa_val: '9999' },
+              notes: {},
+            },
+          },
+        },
+      },
+    },
+  });
+  assert.equal(spiForeignMutateAttempt.status, 403);
 
   const spiAuditFeedbackAttempt = await invokeApi('POST', '/api/v1/spi/audit', {
     token: spiToken,
@@ -819,7 +875,9 @@ test('Isolasi Privasi Data Antar-Unit (Unit Data Privacy), Otoritas Read-Only Au
     },
   });
   assert.equal(notifSync.status, 200);
-  assert.equal(notifSync.json.stores.prp_notifications_v1.length, 1);
+  // 1 notifikasi otomatis dari submit D_6 SPI + 1 notifikasi revisi dari Admin = 2
+  assert.ok(notifSync.json.stores.prp_notifications_v1.length >= 1);
+  assert.ok(notifSync.json.stores.prp_notifications_v1.some((n) => n.id === 'notif-rev-bpka-1'));
   assert.equal(notifSync.json.stores.prp_email_outbox_v1.length, 1);
 });
 
@@ -1051,4 +1109,159 @@ test('Proteksi endpoint /api/v1/bootstrap & SSE tanpa login (401), wajib current
   assert.ok(Buffer.isBuffer(encrypted.body) && encrypted.body.length > 86);
   const vapidHeader = createVapidAuthHeader('https://fcm.googleapis.com/fcm/send/fake-endpoint-bpti');
   assert.ok(vapidHeader.authorization.startsWith('vapid t='));
+});
+
+test('Deteksi Login Sesi Ganda Realtime, Pemutusan Sesi Lain (revoke-others), Ekspor PDF/Excel Backend, dan Verifikasi Tautan Eviden', async () => {
+  // 1. Login Admin di Tab A dan Unit BPTI di Tab B (dua akun berbeda tidak saling menendang)
+  const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'admin@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(adminLogin.status, 200);
+  assert.equal(adminLogin.json.user.name, 'Admin');
+  assert.equal(adminLogin.json.user.roleTitle, 'Admin');
+  assert.ok(adminLogin.json.user.lastLoginAt);
+  const adminToken = adminLogin.json.accessToken;
+
+  const bptiSession1 = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'bpti@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(bptiSession1.status, 200);
+  assert.equal(bptiSession1.json.concurrentSessions.detected, false);
+  const bptiToken1 = bptiSession1.json.accessToken;
+
+  // 2. BPTI login kedua kali di sesi/perangkat lain -> langsung terdeteksi sesi ganda secara realtime
+  const bptiSession2 = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'bpti@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(bptiSession2.status, 200);
+  assert.equal(bptiSession2.json.concurrentSessions.detected, true);
+  assert.ok(bptiSession2.json.concurrentSessions.count >= 2);
+  const bptiToken2 = bptiSession2.json.accessToken;
+
+  const meCheck1 = await invokeApi('GET', '/api/v1/auth/me', { token: bptiToken1 });
+  assert.equal(meCheck1.status, 200);
+  assert.ok(meCheck1.json.activeSessionsCount >= 2);
+
+  // Sesi Admin tetap aktif penuh dan tidak terdampak
+  const adminMeCheck = await invokeApi('GET', '/api/v1/auth/me', { token: adminToken });
+  assert.equal(adminMeCheck.status, 200);
+
+  // 3. BPTI pada sesi 2 memutus sesi lain (revoke-others) -> bptiToken1 dicabut (401), bptiToken2 & adminToken tetap aktif (200)
+  const revokeRes = await invokeApi('POST', '/api/v1/auth/sessions/revoke-others', { token: bptiToken2 });
+  assert.equal(revokeRes.status, 200);
+  assert.ok(revokeRes.json.revokedCount >= 1);
+
+  const meRevoked = await invokeApi('GET', '/api/v1/auth/me', { token: bptiToken1 });
+  assert.equal(meRevoked.status, 401);
+
+  const meStillActive = await invokeApi('GET', '/api/v1/auth/me', { token: bptiToken2 });
+  assert.equal(meStillActive.status, 200);
+  assert.equal(meStillActive.json.activeSessionsCount, 1);
+
+  // 4. Siapkan form KPI dengan 1 unit APPROVED (PPA) dan 1 unit SUBMITTED (BPTI) untuk menguji Ekspor PDF & Excel Backend
+  await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          activeFormId: 'form_report_2026',
+          forms: [
+            {
+              id: 'form_report_2026',
+              period: '2026',
+              sections: [
+                {
+                  id: 'S_A',
+                  code: 'A',
+                  title: 'PERSPEKTIF KEBERLANJUTAN',
+                  totalWeight: 50,
+                  items: [
+                    {
+                      id: 'A_1',
+                      no: '1',
+                      indikator: 'Mahasiswa Baru Reguler',
+                      bobot: 50,
+                      targetNum: 100,
+                      primaryPic: 'PPA',
+                      pics: ['PPA'],
+                      picDisplay: 'PPA',
+                      calcType: 'single_target',
+                      subrows: [{ key: 'ppa_num', label: 'Realisasi Maba' }],
+                    },
+                  ],
+                },
+                {
+                  id: 'S_C',
+                  code: 'C',
+                  title: 'PERSPEKTIF PROSES BISNIS INTERNAL',
+                  totalWeight: 50,
+                  items: [
+                    {
+                      id: 'C_1',
+                      no: '1',
+                      indikator: 'Uptime Layanan Sistem Informasi',
+                      bobot: 50,
+                      targetNum: 100,
+                      primaryPic: 'BPTI',
+                      pics: ['BPTI'],
+                      picDisplay: 'BPTI',
+                      calcType: 'single_target',
+                      subrows: [{ key: 'bpti_num', label: 'Uptime BPTI' }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          drafts: {},
+          submissions: {
+            'form_report_2026:ppa@itpln.ac.id': { status: 'APPROVED', values: { ppa_num: '100' }, notes: { A_1: 'Tercapai 100%' } },
+            'form_report_2026:bpti@itpln.ac.id': { status: 'SUBMITTED', values: { bpti_num: '75' }, notes: { C_1: 'Masih 75%' } },
+          },
+          evidence: {
+            'form_report_2026:ppa@itpln.ac.id': [
+              { id: 'ev_ppa_pdf', indicatorId: 'A_1', kind: 'link', label: 'SK Maba PPA', url: 'https://drive.itpln.ac.id/sk-ppa-2026', status: 'VERIFIED' },
+            ],
+            'form_report_2026:bpti@itpln.ac.id': [
+              { id: 'ev_bpti_pdf', indicatorId: 'C_1', kind: 'link', label: 'Log Uptime BPTI', url: 'https://drive.itpln.ac.id/uptime-bpti-2026', status: 'PENDING' },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  const pdfAdminRes = await invokeApi('GET', '/api/v1/reports/kpi/pdf?period=2026', { token: adminToken });
+  assert.equal(pdfAdminRes.status, 200);
+  assert.match(pdfAdminRes.headers['content-type'] || '', /application\/pdf/);
+  assert.equal(pdfAdminRes.buffer.subarray(0, 8).toString('ascii'), '%PDF-1.4');
+  assert.ok(pdfAdminRes.raw.includes('%%EOF'));
+  assert.ok(pdfAdminRes.raw.includes('https://drive.itpln.ac.id/sk-ppa-2026'));
+
+  // SPI mengunduh Excel & PDF: hanya boleh memuat data unit yang sudah APPROVED (PPA), bukan BPTI yang masih SUBMITTED
+  const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'spi@itpln.ac.id', password: 'password' },
+  });
+  const spiToken = spiLogin.json.accessToken;
+
+  const excelSpiRes = await invokeApi('GET', '/api/v1/reports/kpi/excel?period=2026', { token: spiToken });
+  assert.equal(excelSpiRes.status, 200);
+  assert.match(excelSpiRes.headers['content-type'] || '', /application\/vnd\.ms-excel/);
+  assert.ok(excelSpiRes.raw.includes('https://drive.itpln.ac.id/sk-ppa-2026'));
+  assert.equal(excelSpiRes.raw.includes('https://drive.itpln.ac.id/uptime-bpti-2026'), false);
+
+  // 5. Endpoint Verifikasi Tautan & Berkas Eviden (/api/v1/evidence/verify-link)
+  const badHttpVerify = await invokeApi('POST', '/api/v1/evidence/verify-link', {
+    token: adminToken,
+    body: { url: 'http://insecure.example.com/doc.pdf' },
+  });
+  assert.equal(badHttpVerify.status, 400);
+  assert.equal(badHttpVerify.json.valid, false);
+
+  const inlinePdfVerify = await invokeApi('POST', '/api/v1/evidence/verify-link', {
+    token: adminToken,
+    body: { dataUrl: `data:application/pdf;base64,${Buffer.from('%PDF-1.4 bukti').toString('base64')}` },
+  });
+  assert.equal(inlinePdfVerify.status, 200);
+  assert.equal(inlinePdfVerify.json.valid, true);
 });

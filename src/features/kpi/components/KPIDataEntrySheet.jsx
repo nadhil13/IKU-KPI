@@ -45,8 +45,14 @@ import {
   computeKpiItem, subscribeKpiConfig, readPublishedKpiConfig, normalizeKpiSections,
   canUserEditKpiItem, getUserPicCodes, formatPicDisplay, normalizePicCodes, readKpiValidationRules, createId,
   getKpiAchievementMeta, resolveItemPicRoles, isUserCoPicOnKpiItem, clampInstitutionTotalScore,
-  buildKpiCellDirectory,
+  buildKpiCellDirectory, computeKpiExcelRowMap, formatPresetExcelFormula, toExcelFormulaExpr,
 } from '../kpiSchema';
+import {
+  downloadKpiExcelViaBackend,
+  downloadKpiPdfViaBackend,
+  verifyEvidenceLinkLocally,
+  verifyEvidenceLinkViaBackend,
+} from '../../../lib/reportClient';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -105,9 +111,9 @@ const WORKFLOW_STATUS = {
 const WORKFLOW_LABELS = {
   [WORKFLOW_STATUS.NOT_STARTED]: 'Belum Diisi',
   [WORKFLOW_STATUS.DRAFT]: 'Sedang Dikerjakan',
-  [WORKFLOW_STATUS.SUBMITTED]: 'Sudah Dikirim ke Pusat',
+  [WORKFLOW_STATUS.SUBMITTED]: 'Menunggu Review Admin',
   [WORKFLOW_STATUS.NEEDS_REVISION]: 'Perlu Revisi',
-  [WORKFLOW_STATUS.APPROVED]: 'Disetujui PRP',
+  [WORKFLOW_STATUS.APPROVED]: 'Disahkan Admin',
   [WORKFLOW_STATUS.OVERDUE]: 'Terlambat',
 };
 
@@ -162,8 +168,9 @@ export default function KPIDataEntrySheet(props) {
     return readKpiWorkflow();
   }, [revision, shouldEnsureDefault]);
 
-  const isUnit = (currentUser?.role === 'kpi_only' || currentUser?.role === 'dual') && !props.sectionsOverride;
-  const isSpiMode = currentUser?.role === 'spi';
+  const isSelfInputSpi = Boolean(props.spiSelfInputMode) && currentUser?.role === 'spi';
+  const isUnit = (currentUser?.role === 'kpi_only' || currentUser?.role === 'dual' || isSelfInputSpi) && !props.sectionsOverride;
+  const isSpiMode = currentUser?.role === 'spi' && !isSelfInputSpi;
   const isAdminPrp = currentUser?.role === 'superadmin_prp';
 
   const adminFormId = props.adminUnitContext?.formId;
@@ -264,6 +271,8 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
   const [editUrl, setEditUrl] = useState(evidence?.url || '');
   const [editDesc, setEditDesc] = useState(evidence?.description || '');
   const [replacementFile, setReplacementFile] = useState(null);
+  const [linkProbeResult, setLinkProbeResult] = useState(null);
+  const [linkProbing, setLinkProbing] = useState(false);
 
   if (evidenceSyncKey !== prevSyncKey) {
     setPrevSyncKey(evidenceSyncKey);
@@ -275,6 +284,8 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
     setEditUrl(evidence?.url || '');
     setEditDesc(evidence?.description || '');
     setReplacementFile(null);
+    setLinkProbeResult(null);
+    setLinkProbing(false);
   }
 
   useEffect(() => {
@@ -458,16 +469,64 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
               style={{ width: '100%', height: '68dvh', border: '1px solid #D8E4EA', borderRadius: '6px', background: '#FFFFFF' }}
             />
           ) : (
-            <div style={{ padding: '1.5rem', background: '#FFFFFF', border: '1px solid #D8E4EA', borderRadius: '8px', textAlign: 'center', maxWidth: '460px' }}>
-              <p style={{ margin: '0 0 0.75rem', fontSize: '0.82rem', color: '#334155' }}>
-                Bukti ini berupa tautan penyimpanan eksternal dan dibuka pada tab baru peramban.
+            <div style={{ padding: '1.5rem', background: '#FFFFFF', border: '1px solid #D8E4EA', borderRadius: '8px', textAlign: 'center', maxWidth: '520px', display: 'flex', flexDirection: 'column', gap: '0.75rem', alignItems: 'center' }}>
+              {(() => {
+                const localCheck = evidence.url ? verifyEvidenceLinkLocally(evidence.url) : null;
+                const activeCheck = linkProbeResult || localCheck;
+                return activeCheck ? (
+                  <div
+                    style={{
+                      padding: '0.55rem 0.85rem',
+                      borderRadius: '6px',
+                      background: activeCheck.valid ? '#F0FDF4' : '#FEF2F2',
+                      border: `1px solid ${activeCheck.valid ? '#86EFAC' : '#FCA5A5'}`,
+                      color: activeCheck.valid ? '#14532D' : '#7F1D1D',
+                      fontSize: '0.75rem',
+                      fontWeight: 700,
+                      width: '100%',
+                    }}
+                  >
+                    <div>{activeCheck.provider || 'Tautan Eksternal'} · {activeCheck.valid ? 'Protokol HTTPS Terverifikasi' : activeCheck.reason}</div>
+                    {linkProbeResult && (
+                      <div style={{ fontSize: '0.7rem', marginTop: '0.2rem', fontWeight: 600 }}>
+                        {linkProbeResult.reachable
+                          ? `Server tujuan merespons aktif (HTTP ${linkProbeResult.httpStatus || 200}).`
+                          : (linkProbeResult.probeNote || 'Silakan klik Buka Tautan untuk memeriksa akses dokumen.')}
+                      </div>
+                    )}
+                  </div>
+                ) : null;
+              })()}
+              <p style={{ margin: 0, fontSize: '0.82rem', color: '#334155', lineHeight: 1.5 }}>
+                Bukti ini berupa tautan dokumen penyimpanan eksternal dan dapat diverifikasi atau dibuka langsung pada tab baru peramban.
               </p>
-              {evidence.url && (
-                <a href={evidence.url} target="_blank" rel="noopener noreferrer" className="clean-btn clean-btn-primary" style={{ textDecoration: 'none' }}>
-                  <ExternalLink size={14} />
-                  <span>Buka {evidence.label}</span>
-                </a>
-              )}
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                {evidence.url && (
+                  <button
+                    type="button"
+                    className="clean-btn"
+                    disabled={linkProbing}
+                    onClick={async () => {
+                      setLinkProbing(true);
+                      try {
+                        const res = await verifyEvidenceLinkViaBackend(evidence.url, true);
+                        setLinkProbeResult(res);
+                      } finally {
+                        setLinkProbing(false);
+                      }
+                    }}
+                  >
+                    <ShieldCheck size={14} />
+                    <span>{linkProbing ? 'Memverifikasi...' : 'Verifikasi Tautan Eviden'}</span>
+                  </button>
+                )}
+                {evidence.url && (
+                  <a href={evidence.url} target="_blank" rel="noopener noreferrer" className="clean-btn clean-btn-primary" style={{ textDecoration: 'none' }}>
+                    <ExternalLink size={14} />
+                    <span>Buka {evidence.label}</span>
+                  </a>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -1340,7 +1399,7 @@ function KPIEntryContent({
   const adminUnitProxy = useMemo(
     () => (isAdminUnitReview
       ? {
-        role: 'kpi_only',
+        role: adminUnitContext.email?.toLowerCase() === 'spi@itpln.ac.id' ? 'spi' : 'kpi_only',
         status: 'Aktif',
         email: adminUnitContext.email,
         unit: adminUnitContext.unitName || adminUnitContext.email,
@@ -1370,6 +1429,12 @@ function KPIEntryContent({
     () => (sectionsOverride ? normalizeKpiSections(hydrateSectionsWithDefaultPics(sectionsOverride)) : getGovernedKpiSections()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [governanceRevision, sectionsOverride]
+  );
+
+  const excelRowMap = useMemo(() => computeKpiExcelRowMap(governedSections), [governedSections]);
+  const cellDirectory = useMemo(
+    () => buildKpiCellDirectory(governedSections, {}, { skipDerivedOutputs: true }),
+    [governedSections],
   );
 
   const orderedKeys = useMemo(
@@ -2559,9 +2624,9 @@ function KPIEntryContent({
     }
 
     setActionConfirmDialog({
-      title: 'Kirim Submission KPI ke Sistem Pusat',
-      message: `Kirim seluruh capaian dan bukti dukung unit Anda untuk ditinjau oleh Direktorat PRP? Selama proses review, isian baris akan dikunci sementara.`,
-      confirmLabel: 'Ya, Submit ke Sistem Pusat',
+      title: 'Kirim Pengajuan KPI ke Sistem Pusat',
+      message: 'Kirim seluruh capaian dan bukti dukung unit Anda untuk ditinjau serta disahkan oleh Admin? Selama proses review, isian baris akan dikunci sementara.',
+      confirmLabel: 'Ya, Submit ke Admin',
       danger: false,
       onConfirm: executeSubmitNow,
     });
@@ -2851,9 +2916,32 @@ function KPIEntryContent({
     return html;
   };
 
-  const handleExportExcel = () => {
-    const tableRowsHtml = buildDocumentRowsHtml(true);
+  const handleExportExcel = async () => {
     const periodTag = periodStatusMeta?.year || activeForm?.period || '2026';
+    try {
+      const exportEv = Object.values(ownEvidenceByItem || {}).flat().concat(
+        !isUnitMode ? Object.values(integratedBoard?.evidenceByItem || {}).flat() : [],
+      );
+      await downloadKpiExcelViaBackend({
+        period: periodTag,
+        confirmedOnly: isSpiMode,
+        title: `Laporan Evaluasi KPI ITPLN Periode ${periodTag}`,
+        unitLabel: isUnitMode
+          ? (unitUser?.unit || userPicCodes.join(', ') || 'Unit Kerja')
+          : isSpiMode
+            ? 'Rekapitulasi Tervalidasi SPI'
+            : 'Rekapitulasi Konsolidasi Admin',
+        sections: exportableSections,
+        values,
+        notes,
+        evidence: exportEv,
+      });
+      showToast('Berkas Excel KPI berhasil diunduh.');
+      return;
+    } catch {
+      // Fallback ke template Excel browser bila offline
+    }
+    const tableRowsHtml = buildDocumentRowsHtml(true);
 
     const excelTemplate = `
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
@@ -2915,7 +3003,31 @@ function KPIEntryContent({
     URL.revokeObjectURL(url);
   };
 
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
+    const periodTag = periodStatusMeta?.year || activeForm?.period || '2026';
+    try {
+      const exportEv = Object.values(ownEvidenceByItem || {}).flat().concat(
+        !isUnitMode ? Object.values(integratedBoard?.evidenceByItem || {}).flat() : [],
+      );
+      await downloadKpiPdfViaBackend({
+        period: periodTag,
+        confirmedOnly: isSpiMode,
+        title: `Laporan Evaluasi Capaian KPI ITPLN - Periode ${periodTag}`,
+        unitLabel: isUnitMode
+          ? (unitUser?.unit || userPicCodes.join(', ') || 'Unit Kerja')
+          : isSpiMode
+            ? 'Rekapitulasi Tervalidasi SPI'
+            : 'Rekapitulasi Konsolidasi Admin',
+        sections: exportableSections,
+        values,
+        notes,
+        evidence: exportEv,
+      });
+      showToast('Dokumen PDF Laporan KPI berhasil diunduh dari backend.');
+      return;
+    } catch {
+      // Fallback cetak lokal bila server tidak aktif
+    }
     const printWin = window.open('', '_blank', 'width=1240,height=880');
     if (!printWin) {
       showToast('Pop-up diblokir browser. Izinkan pop-up pada bilah alamat untuk mengunduh dokumen PDF.');
@@ -2936,7 +3048,6 @@ function KPIEntryContent({
             <div class="summary-val">${formatIndonesianNumber(sec.secScore, 2)} Poin</div>
           </div>`).join('');
     const sectionSubtitle = exportableSections.map((sec) => `${escapeHtml(sec.title)} (${escapeHtml(sec.weightDisplay ?? sec.totalWeight)})`).join(' • ');
-    const periodTag = periodStatusMeta?.year || activeForm?.period || '2026';
 
     printWin.document.write(`
       <!DOCTYPE html>
@@ -3453,11 +3564,11 @@ ${sectionSummaryHtml}
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
               <strong style={{ color: isSpiMode ? '#072534' : workflowStatusTone.color, fontSize: '0.86rem' }}>
                 {isSpiMode
-                  ? 'Verifikasi SPI (Auditor Read-Only & Unduh Bukti)'
+                  ? 'Rekapitulasi SPI (Hanya Lihat & Unduh Bukti Tervalidasi)'
                   : isAdminUnitReview
-                    ? `Mode Review & Edit Unit PRP: ${adminUnitContext.unitName || adminUnitContext.email}`
+                    ? `Mode Review & Edit Unit Admin: ${adminUnitContext.unitName || adminUnitContext.email}`
                     : isAdminPrp && !isUnitMode
-                      ? 'Kendali Penuh Admin PRP (Full Access & Override Edit)'
+                      ? 'Kendali Penuh Admin (Full Access & Override Edit)'
                       : workflowStatusLabel}
               </strong>
               {periodStatusMeta && (
@@ -3542,7 +3653,7 @@ ${sectionSummaryHtml}
               className="clean-btn clean-btn-primary"
             >
               <Save size={14} />
-              <span>Simpan Override Admin PRP</span>
+              <span>Simpan Override Admin</span>
             </button>
           )}
           {!isLocked && isUnitMode && (
@@ -4086,38 +4197,40 @@ ${sectionSummaryHtml}
           )}
 
           <HorizontalTableViewport panLabel={`Geser tabel Bagian ${sec.code}`}>
-            <table className="clean-editorial-table" style={{ minWidth: '1440px' }}>
+            <table className="clean-editorial-table" style={{ minWidth: '1480px' }}>
               <colgroup>
-                <col style={{ width: '50px' }} />
-                <col style={{ width: '185px' }} />
-                <col style={{ width: '205px' }} />
+                <col style={{ width: '58px' }} />
+                <col style={{ width: '190px' }} />
                 <col style={{ width: '132px' }} />
-                <col style={{ width: '215px' }} />
-                <col style={{ width: '142px' }} />
-                <col style={{ width: '64px' }} />
-                <col style={{ width: '92px' }} />
+                <col style={{ width: '205px' }} />
+                <col style={{ width: '148px' }} />
+                <col style={{ width: '68px' }} />
+                <col style={{ width: '94px' }} />
                 <col style={{ width: '80px' }} />
-                <col style={{ width: '118px' }} />
+                <col style={{ width: '195px' }} />
+                <col style={{ width: '124px' }} />
                 <col style={{ width: '275px' }} />
               </colgroup>
 
               <thead>
                 <tr>
-                  <th style={{ textAlign: 'center' }}>NO</th>
-                  <th>INDIKATOR KINERJA</th>
-                  <th>FORMULA</th>
-                  <th style={{ textAlign: 'center' }}>PENANGGUNG JAWAB (PIC)</th>
-                  <th>RUMUSAN MENCAPAI CAPAIAN</th>
+                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[A]</span>NO</th>
+                  <th><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[B]</span>INDIKATOR KINERJA</th>
+                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[C]</span>PENANGGUNG JAWAB (PIC)</th>
+                  <th><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[D]</span>RUMUSAN CAPAIAN</th>
                   <th style={{ textAlign: 'right', background: '#EDF3F6', color: '#072534' }}>
+                    <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[E]</span>
                     ISIAN
                   </th>
-                  <th style={{ textAlign: 'center' }}>BOBOT</th>
-                  <th style={{ textAlign: 'center' }}>NILAI 100% (TARGET)</th>
-                  <th style={{ textAlign: 'center' }}>SATUAN</th>
+                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[F]</span>BOBOT</th>
+                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[G]</span>TARGET 100%</th>
+                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[H]</span>SATUAN</th>
+                  <th><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[I]</span>FORMULA EXCEL</th>
                   <th style={{ textAlign: 'right', background: '#EDF3F6', color: '#072534' }}>
+                    <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[J · K]</span>
                     CAPAIAN &amp; SKOR
                   </th>
-                  <th>BUKTI CAPAIAN &amp; KETERANGAN</th>
+                  <th><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[L]</span>BUKTI EVIDEN &amp; CATATAN</th>
                 </tr>
               </thead>
 
@@ -4137,6 +4250,11 @@ ${sectionSummaryHtml}
                   && highlightedPicsSet.has(picRoles.primaryPic.toLowerCase());
                 const isNewlySyncedRow = newlySyncedItemIds.has(item.id);
                 const contributor = contributorMapOverride?.[item.id] || integratedBoard?.contributorsByItem?.[item.id] || null;
+                const itemExcelMeta = excelRowMap.itemRowInfo.get(item.id);
+                const itemStartRow = itemExcelMeta?.startRow || null;
+                const itemExcelFormula = item.calcType === 'custom' && item.formulaExpr
+                  ? `=${toExcelFormulaExpr(item.formulaExpr, itemExcelMeta, cellDirectory.legacyToExcel)}`
+                  : `=${formatPresetExcelFormula(item.calcType, itemExcelMeta)}`;
 
                 return (
                   <tbody
@@ -4147,6 +4265,8 @@ ${sectionSummaryHtml}
                     style={isNewlySyncedRow ? { boxShadow: 'inset 4px 0 0 #0E7480', backgroundColor: '#F0FDF4' } : undefined}
                   >
                     {item.parsedSubs.map((sub, sIdx) => {
+                      const subExcelRow = itemExcelMeta?.subRows?.[sIdx] || (itemStartRow ? itemStartRow + sIdx : null);
+                      const cellCoordE = subExcelRow ? `E${subExcelRow}` : '';
                       const coPicValue = isUnitMode && canEditRow && !isLocked && !sub.raw
                         ? (integratedBoard?.values?.[sub.key] || '')
                         : '';
@@ -4165,7 +4285,12 @@ ${sectionSummaryHtml}
                                   background: isHighlightedForReview ? '#F0FDF4' : '#FFFFFF',
                                 }}
                               >
-                                {item.no}
+                                <div>{item.no}</div>
+                                {itemStartRow && (
+                                  <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569', fontWeight: 700, marginTop: '2px' }}>
+                                    Baris {itemStartRow}
+                                  </div>
+                                )}
                               </td>
 
                               <td
@@ -4201,7 +4326,7 @@ ${sectionSummaryHtml}
                                         color: '#094E68',
                                       }}
                                     >
-                                      · Baru (Realtime PRP)
+                                      · Baru (Realtime Admin)
                                     </span>
                                   )}
                                 </div>
@@ -4216,22 +4341,6 @@ ${sectionSummaryHtml}
                                   >
                                     {item.extraNote}
                                   </div>
-                                )}
-                              </td>
-
-                              <td
-                                rowSpan={rowCount}
-                                style={{
-                                  color: '#334155',
-                                  fontSize: '0.78rem',
-                                  background: '#FFFFFF',
-                                }}
-                              >
-                                {item.formula}
-                                {item.calcType === 'custom' && (
-                                  <small style={{ display: 'block', marginTop: '.4rem', color: '#475569' }}>
-                                    {describeKpiFormula(item.formulaExpr, item.subrows, buildKpiCellDirectory(governedSections).labels)}
-                                  </small>
                                 )}
                               </td>
 
@@ -4313,7 +4422,12 @@ ${sectionSummaryHtml}
                               background: sub.isDenominator ? '#F7FAFB' : 'transparent',
                             }}
                           >
-                            {sub.label}
+                            <div>{sub.label}</div>
+                            {cellCoordE && (
+                              <span style={{ fontSize: '0.6rem', fontFamily: 'JetBrains Mono, monospace', color: '#0E7480', fontWeight: 700 }}>
+                                Sel [{cellCoordE}]
+                              </span>
+                            )}
                           </td>
 
                           <td
@@ -4323,7 +4437,7 @@ ${sectionSummaryHtml}
                               ref={(el) => (inputRefs.current[sub.key] = el)}
                               type="text"
                               inputMode={sub.isTextInput ? 'text' : 'decimal'}
-                              aria-label={`${sec.code}.${item.no} ${sub.label}${isUnitMode && !canEditRow ? ' (hanya lihat)' : ''}`}
+                              aria-label={`${cellCoordE ? `[${cellCoordE}] ` : ''}${sec.code}.${item.no} ${sub.label}${isUnitMode && !canEditRow ? ' (hanya lihat)' : ''}`}
                               aria-invalid={Boolean(sub.isInvalid)}
                               className="clean-sheet-input"
                               value={sub.raw}
@@ -4375,7 +4489,12 @@ ${sectionSummaryHtml}
                                 background: '#FFFFFF',
                               }}
                             >
-                              {item.bobotDisplay}
+                              <div>{item.bobotDisplay}</div>
+                              {itemStartRow && (
+                                <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
+                                  [F{itemStartRow}]
+                                </div>
+                              )}
                             </td>
                           )}
 
@@ -4389,7 +4508,12 @@ ${sectionSummaryHtml}
                                 background: '#FFFFFF',
                               }}
                             >
-                              {item.subrowTargets[sIdx] || ''}
+                              <div>{item.subrowTargets[sIdx] || ''}</div>
+                              {subExcelRow && (
+                                <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
+                                  [G{subExcelRow}]
+                                </div>
+                              )}
                             </td>
                           ) : (
                             sIdx === 0 && (
@@ -4403,7 +4527,12 @@ ${sectionSummaryHtml}
                                   background: '#FFFFFF',
                                 }}
                               >
-                                {item.targetDisplay}
+                                <div>{item.targetDisplay}</div>
+                                {itemStartRow && (
+                                  <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
+                                    [G{itemStartRow}]
+                                  </div>
+                                )}
                               </td>
                             )
                           )}
@@ -4420,6 +4549,27 @@ ${sectionSummaryHtml}
                                 }}
                               >
                                 {item.satuan}
+                              </td>
+
+                              <td
+                                rowSpan={rowCount}
+                                style={{
+                                  color: '#334155',
+                                  fontSize: '0.76rem',
+                                  background: '#FFFFFF',
+                                }}
+                              >
+                                <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '0.71rem', fontWeight: 700, color: '#094E68', marginBottom: '0.2rem' }}>
+                                  {itemExcelFormula}
+                                </div>
+                                <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                                  {item.formula}
+                                </div>
+                                {item.calcType === 'custom' && (
+                                  <small style={{ display: 'block', marginTop: '.3rem', color: '#475569' }}>
+                                    {describeKpiFormula(item.formulaExpr, item.subrows, cellDirectory.labels)}
+                                  </small>
+                                )}
                               </td>
 
                               <td
@@ -4445,6 +4595,11 @@ ${sectionSummaryHtml}
                                 {item.ratioPercent !== null && (
                                   <div style={{ fontSize: '0.64rem', fontWeight: 800, color: capMeta.color, marginTop: '1px' }}>
                                     {capMeta.label}
+                                  </div>
+                                )}
+                                {itemStartRow && (
+                                  <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569', marginTop: '2px' }}>
+                                    [J{itemStartRow} · K{itemStartRow}]
                                   </div>
                                 )}
 

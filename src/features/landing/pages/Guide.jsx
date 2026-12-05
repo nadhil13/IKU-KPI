@@ -10,35 +10,36 @@ gsap.registerPlugin(ScrollTrigger);
 const GUIDE_SECTIONS = [
   {
     idx: '01',
-    tag: 'INDIKATOR WAJIB KEMENTERIAN',
-    title: 'Pelaporan 8 Indikator Kinerja Utama (IKU)',
-    desc: 'Biro, fakultas, dan lembaga penanggung jawab (PIC) menginput capaian aktual beserta angka pembilang dan penyebut sesuai formula Kepmendikbudristek No. 210/M/2023.',
+    tag: 'AKUN UNIT KERJA & UNIT PRP',
+    title: 'Pengisian Mandiri KPI & Bukti Eviden (Koordinat Excel)',
+    desc: 'Setiap akun unit kerja standar (termasuk akun Unit PRP yang terpisah dari Admin) memiliki 4 menu utama: Buku Panduan, Profil Unit, Inputan KPI, dan Dashboard KPI Unit.',
     checklist: [
-      'Pilih periode evaluasi aktif pada ruang kerja 8 IKU.',
-      'Isi nilai capaian aktual, target tahunan, serta uraian ringkas kegiatan.',
-      'Lampirkan tautan bukti dokumen resmi berformat HTTPS (repositori institusi atau SK terpublikasi).',
-      'Kirim pengajuan setelah seluruh baris indikator memenuhi validasi numerik.',
+      'Pilih periode evaluasi aktif (2025/2026) pada menu Inputan KPI.',
+      'Isi angka realisasi sesuai koordinat sel Excel (kolom F) pada baris indikator milik kode PIC unit Anda.',
+      'Unggah berkas bukti dukung (PDF/gambar) atau lampirkan tautan penyimpanan cloud berformat HTTPS yang dapat diverifikasi.',
+      'Tekan tombol Kirim (Submit) agar notifikasi pengajuan tersinkronisasi otomatis ke dashboard Admin.',
     ],
   },
   {
     idx: '02',
-    tag: 'EVALUASI OPERASIONAL INTERNAL',
-    title: 'Pengisian Lembar Kerja KPI 4 Perspektif',
-    desc: 'Unit kerja dan dekanat mengisi target serta realisasi pada Perspektif Keberlanjutan (A), Mahasiswa (B), Bisnis Internal (C), dan Kepatuhan (D). Skor terhitung otomatis sesuai rumus bobot.',
+    tag: 'OTORITAS TERPUSAT ADMIN',
+    title: 'Pusat Review, Pengesahan, & Fitur Batal Sahkan',
+    desc: 'Seluruh peninjauan bukti dukung, pemberian catatan koreksi per baris, pengesahan capaian, hingga pembatalan pengesahan dilakukan terpusat di akun Admin.',
     checklist: [
-      'Masukkan angka realisasi pada sub-baris indikator yang ditugaskan ke kode PIC akun Anda dan lampirkan dokumen PDF/gambar atau tautan HTTPS.',
-      'Periksa hasil kalkulasi persentase capaian dan skor terbobot secara langsung sebelum menekan Submit.',
+      'Admin memverifikasi pratinjau berkas dan keaktifan tautan bukti dukung per indikator.',
+      'Apabila berkas belum sesuai, Admin memberikan catatan revisi spesifik yang langsung muncul secara realtime di akun unit terkait.',
+      'Apabila data yang sudah disahkan perlu diperbaiki ulang sebelum diaudit SPI, Admin dapat menekan tombol Batal Sahkan agar unit mengunggah perbaikan.',
     ],
   },
   {
     idx: '03',
-    tag: 'VERIFIKASI & PENETAPAN MUTU',
-    title: 'Pemeriksaan Bukti, Persetujuan PRP & Audit SPI',
-    desc: 'Verifikator Direktorat PRP meninjau keabsahan setiap bukti pendukung sebelum mengesahkan capaian unit, diikuti evaluasi kepatuhan oleh Satuan Pengawasan Intern (SPI).',
+    tag: 'AKUN SATUAN PENGAWASAN INTERN (SPI)',
+    title: 'Input Mandiri KPI SPI & Rekapitulasi Pasca-Validasi',
+    desc: 'Akun SPI memiliki 3 menu khusus: Buku Panduan, Input Mandiri KPI SPI, serta Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit.',
     checklist: [
-      'Setiap lampiran bukti diperiksa satu per satu oleh verifikator Direktorat PRP.',
-      'Jika bukti belum sesuai, pengajuan dikembalikan berstatus Perlu Revisi beserta catatan perbaikan spesifik per baris atau kolom.',
-      'Setelah validasi Renbang mencapai 100%, Tabel Audit KPI terbuka bagi Auditor SPI untuk pencatatan tindak lanjut temuan Bagian D.5.',
+      'Data capaian dan berkas eviden unit kerja lain disembunyikan dari SPI sebelum disahkan oleh Admin.',
+      'Setelah disahkan Admin, SPI dapat melakukan pratinjau, mengunduh eviden, dan mengekspor rekapitulasi ke Excel maupun PDF.',
+      'SPI juga melaporkan target indikator kinerjanya sendiri melalui menu Input Mandiri KPI SPI.',
     ],
   },
 ];
@@ -162,7 +163,7 @@ export default function Guide() {
                 maxWidth: 520,
               }}
             >
-              Tahapan kerja resmi bagi Unit PIC, Fakultas, Program Studi, dan Direktorat PRP dalam mengisi, melampirkan bukti pendukung, serta menyetujui capaian kinerja di lingkungan ITPLN.
+              Tahapan kerja resmi bagi Unit Kerja, Unit PRP, Satuan Pengawasan Intern (SPI), dan Admin dalam mengisi, memverifikasi bukti dukung, serta mengesahkan capaian KPI di lingkungan ITPLN.
             </p>
           </div>
         </div>
@@ -180,12 +181,12 @@ export default function Guide() {
               }}
             >
               <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 700, letterSpacing: '0.1em', color: '#0E7480', textTransform: 'uppercase', marginBottom: '0.75rem' }}>
-                TAHAPAN EVALUASI
+                TAHAPAN EVALUASI KPI
               </div>
               <ol style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', paddingLeft: '1.1rem', margin: 0, fontSize: '0.84rem', color: '#334155', fontWeight: 600 }}>
-                <li>Pelaporan 8 IKU Makro</li>
-                <li>Pengisian KPI 4 Perspektif</li>
-                <li>Verifikasi Direktorat PRP</li>
+                <li>Inputan KPI Unit &amp; Eviden</li>
+                <li>Review &amp; Pengesahan Admin</li>
+                <li>Rekapitulasi &amp; Input SPI</li>
               </ol>
             </div>
           </aside>
@@ -299,7 +300,7 @@ export default function Guide() {
 
           <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap' }}>
             <Link
-              to="/iku-list"
+              to="/framework"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -317,7 +318,7 @@ export default function Guide() {
                 textDecoration: 'none',
               }}
             >
-              Lihat Matriks 8 IKU <ArrowRight size={15} />
+              Lihat Kerangka PDCA <ArrowRight size={15} />
             </Link>
 
             <Link

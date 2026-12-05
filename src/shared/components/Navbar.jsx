@@ -48,7 +48,7 @@ export default function Navbar() {
 
   useEffect(() => {
     const handleScroll = () => {
-      const ids = ['beranda', 'iku', 'kpi', 'arsitektur'];
+      const ids = ['beranda', 'kpi', 'arsitektur'];
       const scrollPos = window.scrollY + 200;
       for (let i = ids.length - 1; i >= 0; i--) {
         const el = document.getElementById(ids[i]);
@@ -227,11 +227,11 @@ export default function Navbar() {
 
   const navLinks = [
     { label: 'Beranda', id: 'beranda' },
-    { label: 'Indikator IKU', id: 'iku' },
     { label: 'Indikator KPI', id: 'kpi' },
-    { label: 'Arsitektur', id: 'arsitektur' },
-    { label: 'Kerangka', id: 'framework', to: '/framework' },
-    { label: 'Dokumen', id: 'documents', to: '/documents' },
+    { label: 'Arsitektur Peran', id: 'arsitektur' },
+    { label: 'Kerangka PDCA', id: 'framework', to: '/framework' },
+    { label: 'Panduan', id: 'guide', to: '/guide' },
+    { label: 'Dokumen KPI', id: 'documents', to: '/documents' },
   ];
 
   return (
@@ -358,7 +358,7 @@ export default function Navbar() {
                   whiteSpace: 'nowrap',
                 }}
               >
-                IKU · KPI
+                PORTAL KPI
               </strong>
             </div>
             <span

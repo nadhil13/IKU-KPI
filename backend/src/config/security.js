@@ -212,12 +212,12 @@ export function extractTokenFromRequest(req, urlObj = null) {
   if (authHeader.toLowerCase().startsWith('bearer ')) {
     return authHeader.slice(7).trim();
   }
+  if (urlObj && urlObj.searchParams.get('token')) {
+    return urlObj.searchParams.get('token').trim();
+  }
   const cookies = parseCookies(req.headers?.cookie);
   if (cookies.performa_access_token) {
     return cookies.performa_access_token;
-  }
-  if (urlObj && urlObj.searchParams.get('token')) {
-    return urlObj.searchParams.get('token');
   }
   return null;
 }

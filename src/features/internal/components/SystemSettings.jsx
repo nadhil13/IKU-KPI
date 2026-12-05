@@ -46,6 +46,8 @@ export default function SystemSettings() {
       institutionName: config.institutionName.trim(),
       evidenceRequired: config.evidenceRequired,
       maintenanceMode: config.maintenanceMode,
+      maintenanceMessage: String(config.maintenanceMessage || '').trim()
+        || 'Portal KPI ITPLN sedang menjalani pemeliharaan terjadwal oleh Admin. Silakan coba kembali beberapa saat lagi.',
       minimumPasswordLength,
       submissionDeadline: config.submissionDeadline || '',
     };
@@ -55,9 +57,9 @@ export default function SystemSettings() {
       return;
     }
     try {
-      setConfig(saveSystemConfig(patch, currentUser?.name || currentUser?.email || 'Admin lokal'));
+      setConfig(saveSystemConfig(patch, currentUser?.name || currentUser?.email || 'Admin'));
       window.dispatchEvent(new CustomEvent('prp-admin-updated'));
-      setFeedback({ type: 'ok', text: 'Konfigurasi kebijakan sistem berhasil disimpan dan dicatat dalam audit.' });
+      setFeedback({ type: 'ok', text: `Konfigurasi kebijakan sistem disimpan (${patch.maintenanceMode ? 'Mode Pemeliharaan AKTIF' : 'Operasional Normal'}).` });
     } catch {
       setFeedback({ type: 'error', text: 'Penyimpanan gagal. Periksa ketersediaan penyimpanan peramban.' });
     }
@@ -180,14 +182,25 @@ export default function SystemSettings() {
             />
             <div>
               <strong style={{ display: 'block', fontSize: '0.84rem', color: '#072534' }}>
-                Mode pemeliharaan sistem
+                Mode pemeliharaan sistem ({config.maintenanceMode ? 'AKTIF' : 'NONAKTIF'})
               </strong>
               <span style={{ fontSize: '0.76rem', color: '#334155', lineHeight: 1.55 }}>
-                Batasi akses masuk hanya untuk akun Superadmin PRP dan bekukan sementara perubahan submission unit.
+                Batasi akses masuk hanya untuk akun Admin dan tampilkan layar pemeliharaan otomatis pada seluruh akun Unit Kerja maupun SPI saat pembaruan web berlangsung.
               </span>
             </div>
           </label>
         </div>
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
+          Pesan Pemberitahuan Mode Pemeliharaan (Ditampilkan ke Unit &amp; SPI saat aktif)
+          <textarea
+            className="ent-textarea"
+            rows={2}
+            value={config.maintenanceMessage || ''}
+            onChange={(event) => change('maintenanceMessage', event.target.value)}
+            placeholder="Tuliskan informasi jadwal pemeliharaan sistem..."
+          />
+        </label>
 
         <div
           style={{

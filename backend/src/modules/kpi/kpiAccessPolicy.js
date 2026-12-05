@@ -30,10 +30,14 @@ export function resolveRowPrimaryPic(item) {
 export function canCallerEditKpiRow(item, callerUser) {
   if (!callerUser || callerUser.status === 'Nonaktif') return false;
   if (callerUser.role === 'superadmin_prp') return true;
-  // Akun SPI bersifat ketat Hanya Lihat (Read-Only Auditor).
-  if (callerUser.role === 'spi') return false;
-  if (callerUser.role !== 'kpi_only' && callerUser.role !== 'dual') return false;
   const primaryPic = resolveRowPrimaryPic(item);
+  // Akun SPI hanya berwenang mengisi indikator milik unit SPI sendiri (primaryPic === 'SPI') apabila memiliki picCodes SPI.
+  if (callerUser.role === 'spi') {
+    if (!primaryPic || primaryPic !== 'SPI') return false;
+    const spiPics = new Set(normalizePicList(callerUser.picCodes || []));
+    return spiPics.has('SPI');
+  }
+  if (callerUser.role !== 'kpi_only' && callerUser.role !== 'dual') return false;
   if (!primaryPic) return true;
   const userPics = new Set(normalizePicList(callerUser.picCodes || []));
   // Hanya 1 PIC Utama yang memiliki wewenang tulis/input dokumen; Co-PIC bersifat informasi kolaborasi.
@@ -427,6 +431,7 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
   }
   if (callerUser.role === 'spi') {
     const forms = Array.isArray(workflow.forms) ? workflow.forms : [];
+    const formsById = new Map(forms.map((f) => [String(f.id), f]));
     const validationByFormId = {};
     const annotatedForms = forms.map((form) => {
       const valStatus = evaluateRenbangValidationForForm(form, workflow);
@@ -436,12 +441,65 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
         renbangValidationSummary: valStatus,
       };
     });
-    // SPI memperoleh tampilan data komprehensif setara Admin untuk pemeriksaan (termasuk berkas evidence),
-    // namun akses tulis diblokir penuh pada endpoint mutasi.
+
+    // Penyembunyian Data Sebelum Validasi Admin:
+    // Akun SPI HANYA menerima submissions & berkas eviden milik unit lain SETELAH disahkan oleh Admin (status APPROVED / LOCKED).
+    // Untuk indikator milik unit SPI sendiri (spi@itpln.ac.id), SPI tetap menerima draf/submission/eviden miliknya.
+    const spiEmail = String(callerUser.email || 'spi@itpln.ac.id').toLowerCase();
+    const filteredSubmissions = {};
+    const filteredEvidence = {};
+    const filteredDrafts = {};
+    const filteredOverrides = {};
+
+    for (const [entryKey, subVal] of Object.entries(workflow.submissions || {})) {
+      const { formId, email: keyEmail } = splitFormAndEmailKey(entryKey);
+      if (keyEmail === spiEmail) {
+        filteredSubmissions[entryKey] = subVal;
+        continue;
+      }
+      const formObj = formsById.get(String(formId));
+      const isApprovedByAdmin = subVal && (subVal.status === 'APPROVED' || subVal.status === 'LOCKED');
+      if (isApprovedByAdmin && !formObj?.renbangExplicitlyLocked) {
+        filteredSubmissions[entryKey] = subVal;
+      }
+    }
+
+    for (const [entryKey, evList] of Object.entries(workflow.evidence || {})) {
+      const { formId, email: keyEmail } = splitFormAndEmailKey(entryKey);
+      if (keyEmail === spiEmail) {
+        filteredEvidence[entryKey] = evList;
+        continue;
+      }
+      const formObj = formsById.get(String(formId));
+      const subVal = workflow.submissions?.[entryKey];
+      const isApprovedByAdmin = subVal && (subVal.status === 'APPROVED' || subVal.status === 'LOCKED');
+      if (isApprovedByAdmin && !formObj?.renbangExplicitlyLocked) {
+        filteredEvidence[entryKey] = evList;
+      }
+    }
+
+    for (const [entryKey, draftVal] of Object.entries(workflow.drafts || {})) {
+      const { email: keyEmail } = splitFormAndEmailKey(entryKey);
+      if (keyEmail === spiEmail) {
+        filteredDrafts[entryKey] = draftVal;
+      }
+    }
+
+    for (const [fId, ovrVal] of Object.entries(workflow.adminOverrides || {})) {
+      const formObj = formsById.get(String(fId));
+      if (formObj?.renbangValidatedFinal && !formObj?.renbangExplicitlyLocked) {
+        filteredOverrides[fId] = ovrVal;
+      }
+    }
+
     return {
       ...workflow,
       forms: annotatedForms,
       validationByFormId,
+      submissions: filteredSubmissions,
+      evidence: filteredEvidence,
+      drafts: filteredDrafts,
+      adminOverrides: filteredOverrides,
     };
   }
   const callerEmail = String(callerUser.email || '').toLowerCase();

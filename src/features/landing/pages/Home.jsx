@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, BookOpen, Compass, Layers, LogIn } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Compass, LogIn } from 'lucide-react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { useGSAP } from '@gsap/react';
@@ -9,40 +9,40 @@ import EnterpriseArchitecture from '../components/EnterpriseArchitecture';
 gsap.registerPlugin(ScrollTrigger);
 
 const CORPORATE_PILLARS = [
-  { idx: '01', target: 8, suffix: '', pad: true, label: 'Indikator Makro IKU', sub: 'Standar Kepmendikbudristek No. 210/M/2023' },
-  { idx: '02', target: 4, suffix: '', pad: true, label: 'Perspektif KPI Unit', sub: 'Keberlanjutan · Mahasiswa · Bisnis · Kepatuhan' },
-  { idx: '03', target: 4, suffix: '', pad: true, label: 'Peran Otoritas Sistem', sub: 'Superadmin PRP · Unit IKU · PIC Utama KPI · Verifikasi SPI' },
-  { idx: '04', target: 19, suffix: '', pad: true, label: 'Akun Unit Kerja Terdaftar', sub: 'Pemetaan 1 PIC Utama & Co-PIC per indikator + rantai audit SHA-256' },
+  { idx: '01', target: 4, suffix: '', pad: true, label: 'Perspektif KPI Unit', sub: 'Keberlanjutan · Mahasiswa · Bisnis Internal · Kepatuhan' },
+  { idx: '02', target: 100, suffix: '%', pad: false, label: 'Standar Target Capaian', sub: 'Capaian di bawah 100% ditandai otomatis untuk evaluasi' },
+  { idx: '03', target: 3, suffix: '', pad: true, label: 'Entitas Otoritas Sistem', sub: 'Admin Terpusat · Unit Kerja (Termasuk PRP) · Unit SPI' },
+  { idx: '04', target: 18, suffix: '', pad: true, label: 'Akun KPI Terdaftar', sub: 'Isolasi sesi multi-tab mandiri & rantai audit SHA-256' },
 ];
 
 const EDITORIAL_INDEX = [
   {
     code: '01',
-    tag: 'LANDASAN REGULASI',
-    title: 'Tentang 8 Indikator Kinerja Utama',
-    desc: 'Rasionalisasi strategis, visi transformasi pendidikan tinggi, serta landasan hukum kementerian.',
-    to: '/about',
-  },
-  {
-    code: '02',
     tag: 'METODOLOGI PDCA',
-    title: 'Kerangka Strategis Manajemen Kinerja',
-    desc: 'Siklus terpadu Plan-Do-Check-Act yang menyelaraskan target rektorat hingga unit pelaksana.',
+    title: 'Kerangka Strategis Manajemen KPI',
+    desc: 'Siklus terpadu Plan-Do-Check-Act yang menyelaraskan target 4 perspektif KPI hingga unit pelaksana.',
     to: '/framework',
   },
   {
-    code: '03',
+    code: '02',
     tag: 'PROSEDUR PELAPORAN',
-    title: 'Panduan Operasional & Verifikasi',
-    desc: 'Tata cara pelaporan capaian, pengunggahan tautan bukti pendukung, hingga alur persetujuan PRP.',
+    title: 'Panduan Input, Pengesahan & Batal Sahkan',
+    desc: 'Tata cara pengisian koordinat Excel, verifikasi tautan eviden, pengesahan Admin, serta audit SPI.',
     to: '/guide',
   },
   {
-    code: '04',
-    tag: 'ARSIP KEPMENDIKBUD',
-    title: 'Dokumen Resmi & Instrumen Evaluasi',
-    desc: 'Unduh buku panduan resmi IKU Perguruan Tinggi Negeri dan regulasi penilaian kinerja ITPLN.',
+    code: '03',
+    tag: 'INSTRUMEN EVALUASI',
+    title: 'Spesifikasi Laporan PDF, Excel & Eviden',
+    desc: 'Standar koordinat tabel dinamis A s.d. L, cetak PDF A4 Landscape, serta verifikasi bukti dukung.',
     to: '/documents',
+  },
+  {
+    code: '04',
+    tag: 'TERMINOLOGI & BANTUAN',
+    title: 'Glosarium & Pusat Bantuan KPI',
+    desc: 'Daftar istilah resmi tata kelola KPI serta layanan koordinasi teknis unit kerja ITPLN.',
+    to: '/faq',
   },
 ];
 
@@ -201,17 +201,6 @@ export default function Home() {
         }
       );
     });
-
-    gsap.fromTo(
-      '.card-img-1',
-      { yPercent: -10, scale: 1.14 },
-      {
-        yPercent: 12,
-        scale: 1.04,
-        ease: 'none',
-        scrollTrigger: { trigger: '.iku-section', start: 'top bottom', end: 'bottom top', scrub: 1 },
-      }
-    );
 
     gsap.fromTo(
       '.card-img-2',
@@ -518,7 +507,7 @@ export default function Home() {
               }}
             >
               <div style={{ width: '32px', height: '2px', background: '#1B9AAA' }} />
-              INSTITUT TEKNOLOGI PLN · DIREKTORAT PRP
+              INSTITUT TEKNOLOGI PLN · PORTAL EVALUASI KPI
             </div>
 
             <h1
@@ -532,11 +521,11 @@ export default function Home() {
               }}
             >
               <span style={{ display: 'block', overflow: 'hidden', paddingBottom: '0.06em' }}>
-                <span className="hero-mask-line" style={{ display: 'block' }}>Portal Kinerja</span>
+                <span className="hero-mask-line" style={{ display: 'block' }}>Portal Evaluasi</span>
               </span>
               <span style={{ display: 'block', overflow: 'hidden', paddingBottom: '0.08em' }}>
                 <span className="hero-mask-line" style={{ display: 'block' }}>
-                  <strong style={{ fontWeight: 800 }}>Terpadu ITPLN.</strong>
+                  <strong style={{ fontWeight: 800 }}>KPI Unit ITPLN.</strong>
                 </span>
               </span>
             </h1>
@@ -562,7 +551,7 @@ export default function Home() {
                 marginBottom: '2.4rem',
               }}
             >
-              Ruang evaluasi dan pelaporan kinerja resmi Institut Teknologi PLN yang menyatukan pencapaian 8 Indikator Kinerja Utama Kementerian dengan evaluasi KPI Operasional Unit dan Fakultas.
+              Ruang pengisian, verifikasi bukti dukung, pengesahan terpusat Admin, serta rekapitulasi audit SPI atas Key Performance Indicator (KPI) seluruh unit kerja dan fakultas Institut Teknologi PLN.
             </p>
 
             <div className="reveal-hero-sub" style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -675,116 +664,6 @@ export default function Home() {
       </section>
 
       <section
-        id="iku"
-        className="iku-section home-content-section"
-        style={{ background: '#ffffff', scrollMarginTop: '110px', borderBottom: '1px solid #D8E4EA' }}
-      >
-        <div
-          className="home-flex-row"
-          style={{ maxWidth: '1400px', margin: '0 auto', display: 'flex', flexWrap: 'wrap', alignItems: 'center' }}
-        >
-          <div
-            className="arch-photo-frame home-img-block"
-            style={{
-              borderRadius: '8px',
-              overflow: 'hidden',
-              position: 'relative',
-              background: '#062C3D',
-              border: '1px solid #094E68',
-              padding: 'clamp(1.75rem, 3.5vw, 2.75rem)',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-              color: '#FFFFFF',
-            }}
-          >
-            <div>
-              <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.12em', color: '#B8D4E0', marginBottom: '0.75rem' }}>
-                KEPMENDIKBUDRISTEK NO. 210/M/2023
-              </div>
-              <div style={{ fontFamily: 'Outfit, sans-serif', fontSize: 'clamp(1.5rem, 2.8vw, 2.25rem)', fontWeight: 800, lineHeight: 1.15, letterSpacing: '-0.03em' }}>
-                3 Pilar Transformasi Pendidikan Tinggi
-              </div>
-            </div>
-            <div style={{ display: 'grid', gap: '0.85rem', margin: '1.25rem 0' }}>
-              {[
-                { code: 'IKU 01-02', label: 'Kualitas Lulusan & Pengalaman Luar Kampus', target: 'Target 75% - 80%' },
-                { code: 'IKU 03-05', label: 'Kualitas Dosen, Praktisi & Luaran Riset', target: 'Target 75% - 85%' },
-                { code: 'IKU 06-08', label: 'Kemitraan Prodi, Kelas Kolaboratif & Akreditasi', target: 'Target 80% - 90%' },
-              ].map((row) => (
-                <div
-                  key={row.code}
-                  style={{
-                    padding: '0.75rem 0',
-                    borderBottom: '1px solid #1D5E78',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '0.75rem',
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 700, color: '#B8D4E0' }}>{row.code}</div>
-                    <div style={{ fontSize: '0.86rem', fontWeight: 600, color: '#FFFFFF', marginTop: '2px' }}>{row.label}</div>
-                  </div>
-                  <strong style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.72rem', fontWeight: 800, color: '#B8D4E0', letterSpacing: '0.03em' }}>
-                    {row.target}
-                  </strong>
-                </div>
-              ))}
-            </div>
-            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', color: '#B8D4E0', letterSpacing: '0.06em' }}>
-              VERIFIKASI BUKTI TAUTAN HTTPS · REKONSILIASI PDDIKTI
-            </div>
-          </div>
-
-          <div className="clean-float home-text-block">
-            <div
-              style={{
-                fontFamily: 'var(--ent-mono)',
-                fontSize: '0.68rem',
-                fontWeight: 600,
-                letterSpacing: '0.14em',
-                color: '#094E68',
-                textTransform: 'uppercase',
-                paddingBottom: '0.75rem',
-                marginBottom: '1.5rem',
-                borderBottom: '2px solid #0E7480',
-                display: 'inline-block',
-              }}
-            >
-              DIMENSI STRATEGIS MAKRO
-            </div>
-
-            <h3
-              className="home-section-title"
-              style={{
-                fontWeight: 800,
-                color: '#072534',
-                letterSpacing: '-0.04em',
-                margin: '0 0 1.25rem',
-                lineHeight: 1.04,
-              }}
-            >
-              Indikator
-              <br />
-              Kinerja Utama.
-            </h3>
-
-            <p className="home-section-desc" style={{ color: '#334155', fontWeight: 400, lineHeight: 1.78, margin: '0 0 2rem' }}>
-              Mengukur 8 standar utama kementerian secara terukur, mencakup kesiapan kerja lulusan, pengalaman mahasiswa di luar kampus, kegiatan tridharma dosen di industri, praktisi mengajar, luaran riset, kemitraan prodi, pembelajaran kolaboratif, dan akreditasi internasional.
-            </p>
-
-            <Link to="/iku-list" className="arch-inline-cta">
-              <Layers size={15} aria-hidden="true" />
-              <span>Buka Katalog 8 Indikator IKU</span>
-            </Link>
-          </div>
-        </div>
-      </section>
-
-      <section
         id="kpi"
         className="kpi-section home-content-section"
         style={{ background: '#F7FAFB', scrollMarginTop: '110px', borderBottom: '1px solid #D8E4EA' }}
@@ -882,7 +761,7 @@ export default function Home() {
               </h2>
             </div>
             <p style={{ margin: 0, maxWidth: '440px', color: '#334155', fontSize: '0.9rem', lineHeight: 1.65 }}>
-              Referensi resmi standar penilaian kementerian, kerangka kerja PDCA, dan regulasi mutu internal Institut Teknologi PLN.
+              Referensi resmi metodologi PDCA, prosedur pengisian koordinat Excel, dan tata kelola pengesahan KPI Institut Teknologi PLN.
             </p>
           </div>
 
@@ -1043,7 +922,7 @@ export default function Home() {
                 maxWidth: '540px',
               }}
             >
-              Direktorat PRP, Dekanat, Ketua Program Studi, Unit Pelaksana PIC, dan Auditor SPI dapat melaporkan serta memverifikasi capaian melalui satu pintu masuk sesuai otoritas masing-masing.
+              Admin terpusat, Unit PRP, Biro, Fakultas, Lembaga Pelaksana, dan Satuan Pengawasan Intern (SPI) bekerja dalam satu portal KPI dengan isolasi sesi mandiri di setiap tab peramban.
             </p>
           </div>
 
@@ -1087,7 +966,7 @@ export default function Home() {
               }}
             >
               <LogIn size={16} aria-hidden="true" />
-              <span>Masuk Sistem</span>
+              <span>Masuk Sistem KPI</span>
             </Link>
 
             <div
@@ -1099,7 +978,7 @@ export default function Home() {
                 color: '#C5DEE8',
               }}
             >
-              19 UNIT KERJA · RANTAI AUDIT SHA-256
+              18 AKUN KPI · RANTAI AUDIT SHA-256
             </div>
           </div>
         </div>

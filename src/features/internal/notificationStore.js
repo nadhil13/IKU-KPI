@@ -6,6 +6,7 @@
 import { readMergedUsers } from '../auth/authAccounts';
 import { getUserPicCodes, normalizePicCodes } from '../kpi/kpiSchema';
 import { dispatchOsNotification } from '../../lib/pwaNotifications';
+import { readTabSessionUser, readTabAccessToken } from '../../lib/sessionIsolation';
 
 export const NOTIFICATIONS_STORAGE_KEY = 'prp_notifications_v1';
 export const EMAIL_OUTBOX_STORAGE_KEY = 'prp_email_outbox_v1';
@@ -34,6 +35,8 @@ export function readAllNotifications() {
   const list = readJSON(NOTIFICATIONS_STORAGE_KEY, []);
   return Array.isArray(list) ? list : [];
 }
+
+export const readNotifications = readAllNotifications;
 
 export function readEmailOutboxLogs() {
   const list = readJSON(EMAIL_OUTBOX_STORAGE_KEY, []);
@@ -113,7 +116,7 @@ export function recordEmailAuditDispatch({
 
   // Kirim juga ke endpoint backend apabila tersedia
   if (typeof fetch === 'function') {
-    const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('performa_access_token') || '') : '';
+    const token = readTabAccessToken();
     if (token) {
       fetch('/api/v1/notifications/email', {
         method: 'POST',
@@ -204,7 +207,7 @@ export function pushRealtimeNotification({
     window.dispatchEvent(new Event('prp-admin-updated'));
     try {
       if (!suppressOsNotification) {
-        const activeUser = JSON.parse(localStorage.getItem('performa_user') || 'null');
+        const activeUser = readTabSessionUser();
         const isSelfActor = activeUser?.email
           && String(activeUser.email).toLowerCase() === String(resolvedActorEmail).toLowerCase();
         if (activeUser && !isSelfActor && doesNotificationMatchUser(notif, activeUser)) {

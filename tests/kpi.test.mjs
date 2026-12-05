@@ -6,7 +6,7 @@ import { evaluateKpiFormula, validateKpiFormula } from '../src/features/kpi/form
 // Muat modul aplikasi tanpa bundler; mock hanya akun/auth dan API browser.
 const engineUrl = new URL('../src/features/kpi/formulaEngine.js', import.meta.url).href;
 const schemaSource = (await readFile(new URL('../src/features/kpi/kpiSchema.js', import.meta.url), 'utf8'))
-  .replace("'./formulaEngine'", JSON.stringify(engineUrl));
+  .replace(/['"]\.\/formulaEngine(?:\.js)?['"]/g, JSON.stringify(engineUrl));
 const schemaUrl = `data:text/javascript;base64,${Buffer.from(schemaSource).toString('base64')}`;
 const {
   computeKpiItem,
@@ -577,7 +577,7 @@ test('Admin PRP dapat meminta revisi gambar/bukti (NEEDS_REVISION + notif + emai
   assert.equal(editedLinkEv.dataUrl, '');
 
   const subHistory = store.readUnitSubmission(form.id, 'bakt@itpln.ac.id')?.history || [];
-  assert.ok(subHistory.some((h) => /diperbarui oleh Admin PRP/i.test(h.note || '')));
+  assert.ok(subHistory.some((h) => /diperbarui oleh Admin/i.test(h.note || '')));
   const notifsAfterEdit = JSON.parse(memory.get('prp_notifications_v1') || '[]');
   assert.ok(notifsAfterEdit.some((n) => n.kind === 'WORKFLOW' && n.meta?.evidenceId === evId));
 
@@ -604,6 +604,7 @@ test('Reject bukti otomatis membuka NEEDS_REVISION, kirim ulang mempertahankan V
   const formulaUrl = pathToFileURL(path.resolve('src/features/kpi/formulaEngine.js')).href;
   const authUrl = pathToFileURL(path.resolve('src/features/auth/authAccounts.js')).href;
   const schemaDataUrl = toDataModule('src/features/kpi/kpiSchema.js', {
+    "'./formulaEngine.js'": JSON.stringify(formulaUrl),
     "'./formulaEngine'": JSON.stringify(formulaUrl),
   });
   const workflowDataUrl = toDataModule('src/features/kpi/kpiWorkflowStore.js', {
@@ -1075,4 +1076,158 @@ test('capaian >100% tidak dikunci, ambang warna Hijau/Kuning/Merah, sinkronisasi
   const redistributed = store.distributeKpiForm(normalizedSections, { period: '2026', actor: adminPrp });
   assert.equal(redistributed.id, form.id);
   assert.equal(store.readUnitSubmission(form.id, wbsUser.email)?.totalScore, -1.25);
+});
+
+test('Pemisahan Unit PRP vs Admin, Notifikasi Submit Otomatis, Batal Sahkan, Penyembunyian Data SPI Sebelum Validasi, Input Mandiri KPI SPI (D_6), dan Penundaan Periode 2027', async () => {
+  memory.clear();
+  const { KPI_SECTIONS_CONFIG } = await import('../src/features/kpi/kpiTemplateConfig.js');
+  const { normalizeKpiSections } = await import(schemaUrl);
+  const sections = normalizeKpiSections(KPI_SECTIONS_CONFIG);
+
+  const adminActor = {
+    email: 'admin@itpln.ac.id',
+    name: 'Admin',
+    role: 'superadmin_prp',
+    status: 'Aktif',
+    picCodes: [],
+  };
+  const prpUnitActor = {
+    email: 'prp.unit@itpln.ac.id',
+    name: 'PIC Unit Perencanaan & Pengembangan (PRP)',
+    unit: 'Bagian Perencanaan dan Pengembangan (PRP)',
+    role: 'kpi_only',
+    status: 'Aktif',
+    picCodes: ['PRP'],
+  };
+  const spiSelfActor = {
+    email: 'spi@itpln.ac.id',
+    name: 'Satuan Pengawasan Intern (SPI)',
+    unit: 'Satuan Pengawasan Intern (SPI)',
+    role: 'spi',
+    status: 'Aktif',
+    picCodes: ['SPI'],
+  };
+  const bptiActor = {
+    email: 'bpti@itpln.ac.id',
+    name: 'Biro Pengembangan Teknologi Informasi (BPTI)',
+    unit: 'Biro Pengembangan Teknologi Informasi (BPTI)',
+    role: 'kpi_only',
+    status: 'Aktif',
+    picCodes: ['BPTI'],
+  };
+
+  // 1. Periode default menunda 2027 dan fokus pada 2025/2026
+  localStorage.setItem('prp_users', JSON.stringify([prpUnitActor, spiSelfActor, bptiActor]));
+  const defaultPeriods = store.listKpiPeriodsWithStatus();
+  assert.equal(defaultPeriods.some((p) => String(p.id).includes('2027')), false);
+  assert.equal(defaultPeriods.some((p) => String(p.id).includes('2026')), true);
+
+  const form = store.distributeKpiForm(sections, { period: '2026', actor: adminActor });
+
+  // 2. Unit PRP mengisi indikator miliknya (D_3: Ketepatan waktu pelaporan manajemen) & submit -> notifikasi otomatis masuk ke Admin
+  store.addUnitEvidence(form.id, prpUnitActor, {
+    indicatorId: 'D_3',
+    kind: 'link',
+    label: 'Bukti Kirim Laporan Manajemen PRP',
+    url: 'https://drive.itpln.ac.id/laporan-prp-2026',
+  });
+  const prpSub = store.submitUnitKpi(
+    form.id,
+    prpUnitActor,
+    { d_3_sem1: '20-Jul-26', d_3_sem2: '22-Jan-27' },
+    { notes: { D_3: 'Laporan manajemen PRP tepat waktu' } },
+  );
+  assert.equal(prpSub.status, 'SUBMITTED');
+
+  // Unit BPTI mengisi D_4 dengan simulasi capaian 75% (< 100% Perlu Evaluasi)
+  store.addUnitEvidence(form.id, bptiActor, {
+    indicatorId: 'D_4',
+    kind: 'link',
+    label: 'Laporan Integrasi Siakad BPTI',
+    url: 'https://drive.itpln.ac.id/integrasi-bpti-2026',
+  });
+  store.submitUnitKpi(form.id, bptiActor, { d_4_val: '75' }, { notes: { D_4: 'Simulasi capaian 75%' } });
+
+  const notifsAfterSubmit = JSON.parse(memory.get('prp_notifications_v1') || '[]');
+  const submitNotif = notifsAfterSubmit.find(
+    (n) => n.kind === 'SUBMISSION_STATUS' && n.meta?.status === 'SUBMITTED' && n.meta?.email === 'prp.unit@itpln.ac.id',
+  );
+  assert.ok(submitNotif, 'Submit KPI unit wajib memicu notifikasi otomatis ke Admin');
+  assert.equal(submitNotif.includeSuperadmin, true);
+
+  // 3. Sebelum disahkan Admin, papan rekapitulasi SPI (confirmedOnly: true) BELUM menampilkan capaian & eviden Unit PRP maupun BPTI
+  const spiBoardBeforeApproval = store.readIntegratedKpiBoard(form.id, undefined, { confirmedOnly: true });
+  assert.equal(spiBoardBeforeApproval.values.d_3_sem1, undefined);
+  assert.equal(spiBoardBeforeApproval.values.d_4_val, undefined);
+  assert.equal((spiBoardBeforeApproval.evidenceByItem.D_3 || []).length, 0);
+
+  // 4. Admin mengesahkan pengajuan Unit PRP & BPTI -> kini tampil di papan SPI (confirmedOnly: true) & capaian 75% terukur akurat
+  const prpEvList = store.readUnitEvidence(form.id, prpUnitActor.email);
+  store.reviewUnitEvidence(form.id, prpUnitActor.email, prpEvList[0].id, 'VERIFIED', 'Eviden PRP valid', adminActor);
+  const approvedPrp = store.reviewUnitKpi(form.id, prpUnitActor.email, 'APPROVED', 'Disahkan oleh Admin', adminActor);
+  assert.equal(approvedPrp.status, 'APPROVED');
+
+  const bptiEvList = store.readUnitEvidence(form.id, bptiActor.email);
+  store.reviewUnitEvidence(form.id, bptiActor.email, bptiEvList[0].id, 'VERIFIED', 'Eviden BPTI valid', adminActor);
+  store.reviewUnitKpi(form.id, bptiActor.email, 'APPROVED', 'Disahkan oleh Admin', adminActor);
+
+  const spiBoardAfterApproval = store.readIntegratedKpiBoard(form.id, undefined, { confirmedOnly: true });
+  assert.equal(spiBoardAfterApproval.values.d_3_sem1, '20-Jul-26');
+  assert.equal(spiBoardAfterApproval.values.d_4_val, '75');
+  assert.equal((spiBoardAfterApproval.evidenceByItem.D_3 || []).length, 1);
+  const d4Item = form.sections.flatMap((s) => s.items).find((it) => it.id === 'D_4');
+  const d4Calc = computeKpiItem(d4Item, spiBoardAfterApproval.values, true, form.sections);
+  assert.equal(d4Calc.ratioPercent, 75);
+
+  // 5. Fitur Batal Sahkan: Admin membatalkan pengesahan Unit PRP -> status kembali NEEDS_REVISION, data kembali tersembunyi dari SPI, & unit menerima notifikasi
+  const unapprovedPrp = store.unapproveUnitKpi(
+    form.id,
+    prpUnitActor.email,
+    'Lampiran sertifikat halaman ke-2 belum terunggah, mohon perbaiki.',
+    adminActor,
+  );
+  assert.equal(unapprovedPrp.status, 'NEEDS_REVISION');
+  assert.ok(store.readUnitDraft(form.id, prpUnitActor.email), 'Draf unit wajib dipulihkan saat Batal Sahkan');
+
+  const spiBoardAfterUnapprove = store.readIntegratedKpiBoard(form.id, undefined, { confirmedOnly: true });
+  assert.equal(spiBoardAfterUnapprove.values.d_3_sem1, undefined);
+  assert.equal((spiBoardAfterUnapprove.evidenceByItem.D_3 || []).length, 0);
+  // Sedangkan BPTI yang tetap APPROVED masih tampil di SPI
+  assert.equal(spiBoardAfterUnapprove.values.d_4_val, '75');
+
+  const notifsAfterUnapprove = JSON.parse(memory.get('prp_notifications_v1') || '[]');
+  assert.ok(
+    notifsAfterUnapprove.some(
+      (n) => n.kind === 'REVISION' && n.meta?.unapproved === true && n.targetValue === 'prp.unit@itpln.ac.id',
+    ),
+  );
+
+  // 6. Input Mandiri KPI SPI: akun SPI dapat mengisi & mengirim indikator D_6 miliknya sendiri, tetapi tetap ditolak pada indikator unit lain
+  const d6Item = form.sections.flatMap((s) => s.items).find((it) => it.id === 'D_6');
+  assert.ok(d6Item, 'Template KPI wajib menyediakan indikator D_6 khusus unit SPI');
+  assert.equal(d6Item.primaryPic, 'SPI');
+
+  assert.throws(
+    () => store.saveUnitKpiDraft(form.id, spiSelfActor, { values: { a_1a_num: '999' } }),
+    /Read-Only/i,
+    'SPI wajib ditolak saat mencoba mengubah nilai indikator milik unit kerja lain',
+  );
+
+  store.saveUnitKpiDraft(form.id, spiSelfActor, {
+    values: { d_6_spi_val: '100' },
+    notes: { D_6: 'Seluruh penugasan PKPT SPI tuntas 100%' },
+  });
+  store.addUnitEvidence(form.id, spiSelfActor, {
+    indicatorId: 'D_6',
+    kind: 'link',
+    label: 'Laporan PKPT Tahunan SPI',
+    url: 'https://drive.itpln.ac.id/laporan-pkpt-spi-2026',
+  });
+  const spiSub = store.submitUnitKpi(
+    form.id,
+    spiSelfActor,
+    { d_6_spi_val: '100' },
+    { notes: { D_6: 'PKPT tuntas 100%' } },
+  );
+  assert.equal(spiSub.status, 'SUBMITTED');
 });

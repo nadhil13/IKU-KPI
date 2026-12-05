@@ -11,3 +11,8 @@ export {
   upsertSpiAuditRecord,
   getRealtimeDigest,
 } from '../../services/database.js';
+export {
+  generateKpiPdfBuffer,
+  generateKpiExcelBuffer,
+  classifyEvidenceLink,
+} from './pdfReportGenerator.js';

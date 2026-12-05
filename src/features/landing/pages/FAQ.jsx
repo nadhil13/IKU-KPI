@@ -9,28 +9,28 @@ gsap.registerPlugin(ScrollTrigger);
 
 const FAQS = [
   {
-    q: 'Bagaimana alur pengajuan dan verifikasi capaian IKU maupun KPI di ITPLN?',
-    a: 'Penanggung jawab indikator (PIC) pada fakultas, program studi, atau unit kerja mengisi realisasi capaian beserta tautan bukti dukung resmi, lalu mengirimkannya melalui portal internal. Tim Direktorat Perencanaan dan Pengembangan (PRP) kemudian meninjau kelengkapan bukti untuk memberikan persetujuan atau mengembalikan pengajuan disertai catatan revisi.',
+    q: 'Bagaimana alur pengisian, pengesahan, dan fitur Batal Sahkan KPI di ITPLN?',
+    a: 'Akun unit kerja mengisi realisasi capaian dan mengunggah bukti dukung (eviden) lalu menekan Kirim. Notifikasi otomatis masuk ke Admin. Admin memeriksa setiap baris eviden, memberikan catatan revisi bila belum sesuai, atau mengesahkan data. Jika data yang telah disahkan masih memerlukan perbaikan berkas, Admin dapat menekan tombol Batal Sahkan agar unit mengunggah perbaikan sebelum data tampil di SPI.',
   },
   {
-    q: 'Format bukti dukung apa yang diterima saat pengiriman data kinerja?',
-    a: 'Setiap pengajuan wajib menyertakan tautan dokumen berprotokol HTTPS (seperti repositori cloud resmi institusi atau surat keputusan terpublikasi) yang dapat diakses oleh verifikator PRP, dilengkapi ringkasan keterangan capaian pada kolom catatan.',
+    q: 'Kapan akun SPI dapat melihat capaian dan mengunduh berkas eviden unit kerja?',
+    a: 'Akun SPI hanya dapat melihat rekapitulasi capaian serta melakukan pratinjau dan unduh berkas eviden setelah data unit disahkan oleh Admin. Selain itu, SPI memiliki menu Input Mandiri KPI SPI untuk melaporkan target indikator kinerja unit SPI sendiri serta fitur ekspor Excel dan PDF.',
   },
   {
-    q: 'Apa perbedaan hak akses antara 5 peran otoritas di PERFORMA ITPLN?',
-    a: 'Sistem membagi otoritas menjadi 5 peran: (1) Otoritas Khusus IKU untuk pelaporan 8 IKU Perguruan Tinggi; (2) PIC Unit KPI untuk pengisian baris indikator KPI sesuai kode PIC unit; (3) Peran Ganda (Dual) untuk unit yang memegang tanggung jawab IKU sekaligus KPI; (4) Auditor SPI untuk pemantauan tabel audit KPI tervalidasi 100% Renbang serta pengisian Bagian D.5; dan (5) Superadmin PRP untuk pengelolaan periode, skema rumus KPI, akun pengguna, serta verifikasi akhir.',
+    q: 'Apakah akun Admin dan akun Unit PRP sudah dipisahkan sepenuhnya?',
+    a: 'Ya. Akun Admin (berstatus murni Admin) memegang otoritas peninjauan, koreksi eviden, dan pengesahan seluruh unit, sedangkan akun Unit PRP merupakan akun entitas terpisah yang difokuskan murni menginput indikator KPI milik unit PRP sendiri.',
   },
   {
-    q: 'Bagaimana penyimpanan dan pencadangan data kerja dilakukan pada portal ini?',
-    a: 'Perubahan lembar kerja, pengajuan bukti, dan log audit disinkronkan secara real-time ke basis data server pusat melalui jalur Server-Sent Events (SSE) dan digest HTTP dilengkapi notifikasi perangkat Web Push VAPID, dengan cadangan penyimpanan lokal peramban (localStorage) agar tetap aman saat koneksi terputus sementara. Superadmin PRP juga dapat mengunduh dan mengimpor arsip konfigurasi berformat JSON pada menu Tata Kelola.',
+    q: 'Apakah bisa login beberapa akun berbeda di tab browser yang sama tanpa saling terpental?',
+    a: 'Ya. Setiap tab peramban menggunakan penyimpanan sesi terisolasi sehingga tab 1 (misalnya akun Unit) dan tab 2 (misalnya akun Admin) tidak akan saling menimpa atau mengeluarkan sesi satu sama lain. Apabila satu akun yang sama login bersamaan di sesi/perangkat lain, sistem otomatis memunculkan peringatan sesi ganda secara realtime.',
   },
   {
-    q: 'Apa yang harus dilakukan jika batas waktu (deadline) periode pelaporan telah terkunci?',
-    a: 'Apabila tenggat pelaporan triwulan atau kebijakan penguncian periode telah aktif, tombol pengiriman dan penyuntingan nilai akan dinonaktifkan untuk menjaga konsistensi rekapitulasi. Unit kerja yang memerlukan koreksi data susulan dapat menghubungi tim PRP melalui kanal bantuan resmi di bawah ini.',
+    q: 'Bagaimana format verifikasi bukti dukung (eviden) dan ekspor PDF/Excel bekerja?',
+    a: 'Seluruh berkas sertifikat, laporan PDF/gambar, maupun tautan penyimpanan cloud HTTPS dapat diverifikasi dan dibuka langsung dari pratinjau sistem maupun dari lembar laporan PDF A4 Landscape dan Excel resmi yang dihasilkan oleh backend.',
   },
   {
-    q: 'Kapan target dan skema perhitungan indikator tahunan diperbarui?',
-    a: 'Evaluasi bobot, rumus perhitungan, dan standar target tahunan dilakukan mengikuti penetapan Rencana Kerja dan Anggaran Tahunan (RKAT) ITPLN serta pembaruan buku panduan teknis IKU Diktisaintek.',
+    q: 'Bagaimana standar target capaian dan jadwal periode evaluasi yang aktif saat ini?',
+    a: 'Standar target capaian kinerja adalah 100%, dan capaian di bawah 100% ditandai otomatis sebagai Perlu Evaluasi. Konfigurasi difokuskan penuh pada periode berjalan 2025/2026 (konfigurasi periode 2027 ditunda sesuai ketetapan tim).',
   },
 ];
 
@@ -208,7 +208,7 @@ export default function FAQ() {
                   color: '#072534',
                 }}
               >
-                Pertanyaan Umum &amp; <span style={{ color: '#094E68' }}>Layanan PRP.</span>
+                Pertanyaan Umum &amp; <span style={{ color: '#094E68' }}>Layanan KPI.</span>
               </h1>
             </div>
 
@@ -221,7 +221,7 @@ export default function FAQ() {
                   lineHeight: 1.72,
                 }}
               >
-                Penjelasan teknis mengenai prosedur pengiriman bukti dukung, pembagian hak akses peran, mekanisme penyimpanan data, serta saluran koordinasi resmi Direktorat PRP ITPLN.
+                Penjelasan teknis mengenai prosedur pengiriman bukti dukung, pemisahan peran Admin, Unit PRP, dan SPI, isolasi sesi multi-tab, serta saluran koordinasi resmi ITPLN.
               </p>
               <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
                 <Link to="/guide" className="ent-btn" style={{ minHeight: 44 }}>
@@ -398,7 +398,7 @@ export default function FAQ() {
                 </div>
 
                 <div style={{ fontSize: '0.86rem', color: '#C5DEE8', lineHeight: 1.5 }}>
-                  Sertakan kode indikator (mis. IKU.03 atau kode KPI) dan nama unit kerja pada subjek pesan untuk mempercepat penanganan.
+                  Sertakan kode indikator KPI (mis. A.1 atau D.6) dan nama unit kerja pada subjek pesan untuk mempercepat penanganan.
                 </div>
               </a>
 

@@ -1,30 +1,42 @@
 import { useRef } from 'react';
-import { useLocation } from 'react-router-dom';
-import { FileDown } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { ArrowUpRight, BookOpen } from 'lucide-react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { useGSAP } from '@gsap/react';
 
 gsap.registerPlugin(ScrollTrigger);
 
-const DOCUMENTS = [
+const KPI_DOCUMENTS = [
   {
     id: '01',
-    name: 'IKU Perguruan Tinggi (2026.06.23)',
-    desc: 'Dokumen pedoman dan ketetapan Indikator Kinerja Utama Perguruan Tinggi sebagai acuan pengukuran capaian institusi.',
-    filename: '2026.06.23 IKU Perguruan Tinggi.pdf',
-    type: 'PDF',
-    size: '4.8 MB',
-    date: '23 Jun 2026',
+    name: 'Buku Panduan Operasional Portal KPI ITPLN (Periode 2025/2026)',
+    desc: 'Pedoman penggunaan terstruktur bagi Akun Unit Kerja (4 menu standar), Akun SPI (input mandiri & rekapitulasi pasca-validasi), serta Akun Admin (review, sahkan, & batal sahkan).',
+    to: '/guide',
+    cta: 'Buka SOP KPI',
+    type: 'PANDUAN RESMI',
+    scope: 'Unit · SPI · Admin',
+    edition: 'Periode 2025/2026',
   },
   {
     id: '02',
-    name: 'Buku Panduan IKU Diktisaintek Berdampak V1.1',
-    desc: 'Buku panduan operasional definisi, rumusan perhitungan, dan ketentuan verifikasi bukti IKU Direktorat Jenderal Pendidikan Tinggi, Riset, dan Teknologi.',
-    filename: 'Buku IKU Diktisaintek Berdampak_V1-1.pdf',
-    type: 'PDF',
-    size: '9.3 MB',
-    date: 'Versi 1.1',
+    name: 'Spesifikasi Koordinat Sel Excel (A s.d. L) & Ekspor Laporan PDF/Excel',
+    desc: 'Standar pemetaan kolom Excel (E = Target, F = Realisasi, G = Capaian %, I = Skor, J/K = Eviden) beserta generator ekspor lembar laporan PDF A4 Landscape dan Excel resmi dari ruang kerja.',
+    to: '/login',
+    cta: 'Masuk & Ekspor PDF',
+    type: 'INSTRUMEN KPI',
+    scope: 'PDF A4 & Excel (.xls)',
+    edition: 'Standar Target 100%',
+  },
+  {
+    id: '03',
+    name: 'Protokol Verifikasi Bukti Dukung (Eviden) & Audit Trail Sistem',
+    desc: 'Ketentuan unggah dokumen pendukung (sertifikat, laporan, atau tautan penyimpanan cloud HTTPS) yang diverifikasi langsung pada sistem serta pencatatan riwayat waktu login pengguna.',
+    to: '/framework',
+    cta: 'Lihat Siklus PDCA',
+    type: 'TATA KELOLA MUTU',
+    scope: 'SHA-256 Audit Trail',
+    edition: 'SPMI ITPLN',
   },
 ];
 
@@ -77,14 +89,14 @@ export default function Documents({ embedded = false }) {
       <style>{`
         .doc-table-head {
           display: grid;
-          grid-template-columns: 84px 1fr 180px;
+          grid-template-columns: 84px 1fr 200px;
           gap: 1.5rem;
           padding-bottom: 1rem;
           border-bottom: 2px solid #094E68;
         }
         .doc-row-link {
           display: grid;
-          grid-template-columns: 84px 1fr 180px;
+          grid-template-columns: 84px 1fr 200px;
           gap: 1.5rem;
           padding: clamp(1.75rem, 3.5vw, 2.75rem) 1rem;
           align-items: center;
@@ -149,7 +161,7 @@ export default function Documents({ embedded = false }) {
       >
         <div style={{ maxWidth: 1320, margin: '0 auto' }}>
           <div className="doc-badge ent-eyebrow" style={{ marginBottom: '1.25rem' }}>
-            ARSIP REGULASI &amp; PEDOMAN RESMI
+            SPESIFIKASI INSTRUMEN &amp; PEDOMAN RESMI KPI
           </div>
 
           <h1
@@ -163,12 +175,12 @@ export default function Documents({ embedded = false }) {
               color: '#072534',
             }}
           >
-            Dokumen &amp; Pedoman <span style={{ color: '#094E68' }}>IKU.</span>
+            Spesifikasi &amp; Dokumen <span style={{ color: '#094E68' }}>KPI.</span>
           </h1>
 
-          <div className="doc-desc" style={{ maxWidth: 640 }}>
+          <div className="doc-desc" style={{ maxWidth: 660 }}>
             <p style={{ fontSize: 'clamp(0.96rem, 1.2vw, 1.08rem)', color: '#334155', lineHeight: 1.72, margin: 0 }}>
-              Unduh salinan resmi Keputusan Menteri dan buku panduan teknis perhitungan Indikator Kinerja Utama untuk referensi penyusunan bukti di tingkat fakultas, prodi, maupun unit kerja ITPLN.
+              Referensi standar tata kelola Key Performance Indicator (KPI) Institut Teknologi PLN meliputi koordinat tabel Excel, prosedur verifikasi bukti dukung, serta cetak laporan PDF dan Excel resmi pada ruang kerja internal.
             </p>
           </div>
         </div>
@@ -187,17 +199,17 @@ export default function Documents({ embedded = false }) {
               Indeks
             </div>
             <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase', color: '#475569' }}>
-              Dokumen &amp; Deskripsi
+              Instrumen &amp; Deskripsi
             </div>
             <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase', color: '#475569', textAlign: 'right' }}>
-              Unduhan
+              Akses
             </div>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column' }}>
-            {DOCUMENTS.map((doc) => (
+            {KPI_DOCUMENTS.map((doc) => (
               <div key={doc.id} className="doc-row-container">
-                <a href={`/panduan/${encodeURIComponent(doc.filename)}`} download={doc.filename} className="doc-row-link">
+                <Link to={isEmbedded && doc.to === '/guide' ? '/internal/guide' : doc.to} className="doc-row-link">
                   <div
                     style={{
                       fontFamily: 'var(--ent-mono)',
@@ -229,21 +241,22 @@ export default function Documents({ embedded = false }) {
                     <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
                       <span className="ent-badge ent-badge-info">{doc.type}</span>
                       <span aria-hidden="true" style={{ color: '#94A3B8', fontWeight: 700 }}>·</span>
-                      <span className="ent-badge">{doc.size}</span>
+                      <span className="ent-badge">{doc.scope}</span>
                       <span aria-hidden="true" style={{ color: '#94A3B8', fontWeight: 700 }}>·</span>
                       <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 600, color: '#475569', letterSpacing: '0.04em' }}>
-                        Edisi: {doc.date}
+                        {doc.edition}
                       </span>
                     </div>
                   </div>
 
                   <div className="doc-dl-wrap" style={{ display: 'flex', justifyContent: 'flex-end' }}>
                     <span className="doc-dl-btn">
-                      <FileDown size={16} strokeWidth={2} />
-                      Unduh PDF
+                      <BookOpen size={15} strokeWidth={2} />
+                      {doc.cta}
+                      <ArrowUpRight size={14} strokeWidth={2} />
                     </span>
                   </div>
-                </a>
+                </Link>
               </div>
             ))}
           </div>

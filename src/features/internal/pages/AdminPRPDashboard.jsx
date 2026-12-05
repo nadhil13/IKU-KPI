@@ -5,22 +5,26 @@ import { useGSAP } from '@gsap/react';
 import { Link } from 'react-router-dom';
 import {
   BarChart3,
+  Bell,
   Building2,
   Calendar,
   ClipboardCheck,
   Eye,
+  FileSpreadsheet,
   Filter,
   History,
+  Printer,
   Settings2,
   Table2,
   Users,
 } from 'lucide-react';
 import { readMergedUsers } from '../../auth/authAccounts';
-import { useAuth } from '../../auth/hooks/useAuth';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
 import { readAudit, readSystemConfig } from '../adminStore';
+import { readNotifications, subscribeNotifications } from '../notificationStore';
 import {
   clampInstitutionTotalScore,
+  computeKpiExcelRowMap,
   computeKpiItem,
   formatIndonesianNumber,
   getKpiAchievementMeta,
@@ -36,7 +40,10 @@ import {
   readIntegratedKpiBoard,
   readKpiWorkflow,
 } from '../../kpi/kpiWorkflowStore';
-import { getIkuPeriods, listIkuSubmissions } from '../../iku/ikuWorkflowStore';
+import {
+  downloadKpiExcelViaBackend,
+  downloadKpiPdfViaBackend,
+} from '../../../lib/reportClient';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -59,8 +66,8 @@ function LiveClock() {
 
 export default function AdminPRPDashboard() {
   const pageRef = useRef(null);
-  const { currentUser } = useAuth();
   const [tick, refresh] = useState(0);
+  const [exportMsg, setExportMsg] = useState('');
 
   useEffect(() => {
     const sections = readPublishedKpiConfig()?.sections || normalizeKpiSections(KPI_SECTIONS_CONFIG);
@@ -72,15 +79,18 @@ export default function AdminPRPDashboard() {
       'prp-admin-updated',
       'prp-kpi-workflow-updated',
       'prp-kpi-config-updated',
-      'prp-iku-updated',
     ];
     events.forEach((event) => window.addEventListener(event, update));
-    return () => events.forEach((event) => window.removeEventListener(event, update));
+    const offNotif = subscribeNotifications(update);
+    return () => {
+      events.forEach((event) => window.removeEventListener(event, update));
+      offNotif();
+    };
   }, []);
 
   const kpiPeriods = useMemo(() => {
     void tick;
-    return listKpiPeriodsWithStatus();
+    return listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
   }, [tick]);
 
   const defaultActivePeriodId = useMemo(() => {
@@ -115,15 +125,13 @@ export default function AdminPRPDashboard() {
   );
 
   const users = readMergedUsers();
-  const periods = getIkuPeriods();
   const kpi = readKpiWorkflow();
-  const iku = listIkuSubmissions(currentUser);
+  const globalNotifs = readNotifications();
   const kpiPending = Object.values(kpi.submissions).filter((record) => record.status === 'SUBMITTED').length;
-  const ikuPending = iku.filter((record) => record.status === 'SUBMITTED').length;
+  const kpiApproved = Object.values(kpi.submissions).filter((record) => record.status === 'APPROVED' || record.status === 'LOCKED').length;
   const active = users.filter((user) => user.status === 'Aktif').length;
   const sysConfig = readSystemConfig();
-  const activePeriodLabel =
-    periods.find((p) => p.status === 'Active')?.id || periods[0]?.id || defaultActivePeriodId;
+  const activePeriodLabel = defaultActivePeriodId;
 
   const execDashboard = useMemo(() => {
     void tick;
@@ -137,14 +145,19 @@ export default function AdminPRPDashboard() {
 
     const board = periodForm
       ? readIntegratedKpiBoard(periodForm.id, currentWorkflow, { confirmedOnly: false })
-      : { values: {}, unitStatuses: [] };
+      : { values: {}, notes: {}, evidenceByItem: {}, unitStatuses: [] };
     const values = board?.values || {};
+    const excelRowMap = computeKpiExcelRowMap(sections);
 
     const perspectiveSummaries = sections.map((sec) => {
       const secCode = sec.code || 'A';
       const rows = (sec.items || []).map((item) => {
         const computed = computeKpiItem(item, values, Boolean(sec.isPenaltySection), sections);
         const { primaryPic, coPics } = resolveItemPicRoles(item);
+        const rowExcel = excelRowMap.itemRowInfo.get(item.id);
+        const excelCoord = rowExcel
+          ? (rowExcel.startRow === rowExcel.endRow ? `E${rowExcel.startRow}` : `E${rowExcel.startRow}:E${rowExcel.endRow}`)
+          : '-';
         const parsedSubs = computed.parsedSubs || [];
         const hasFilledSubRow = parsedSubs.some((sr) => sr.isFilled);
         const isFilled = hasFilledSubRow && computed.ratioPercent !== null && Number.isFinite(computed.ratioPercent);
@@ -178,6 +191,7 @@ export default function AdminPRPDashboard() {
           sectionCode: secCode,
           isPenaltySection: Boolean(sec.isPenaltySection),
           code: `${secCode}.${item.no}`,
+          excelCoord,
           indikator: item.indikator,
           primaryPic,
           coPics,
@@ -245,6 +259,8 @@ export default function AdminPRPDashboard() {
     return {
       hasSnapshot: Boolean(periodForm),
       formVersion: periodForm?.version || null,
+      sections,
+      board,
       contributingUnitCount,
       institutionScore,
       positiveScore,
@@ -255,6 +271,7 @@ export default function AdminPRPDashboard() {
       greenCount: filledRows.filter((r) => r.meta.tier === 'green').length,
       yellowCount: filledRows.filter((r) => r.meta.tier === 'yellow').length,
       redCount: filledRows.filter((r) => r.meta.tier === 'red').length,
+      belowTargetCount: filledRows.filter((r) => !r.isPenaltySection && r.ratioPercent < 100).length,
       emptyCount: allRows.length - filledRows.length,
       totalActualSum,
       totalTargetSum,
@@ -272,77 +289,77 @@ export default function AdminPRPDashboard() {
     {
       idx: '01',
       code: 'QUEUE.REV',
-      label: 'Submission Menunggu Review',
-      value: kpiPending + ikuPending,
-      meta: `${kpiPending} KPI · ${ikuPending} IKU siap diverifikasi`,
+      label: 'Pengajuan Menunggu Review',
+      value: kpiPending,
+      meta: `${kpiApproved} unit telah disahkan ke SPI`,
       to: '/internal/admin/governance?tab=submissions',
     },
     {
       idx: '02',
-      code: 'DIST.KPI',
-      label: 'Formulir KPI Terdistribusi',
-      value: kpi.forms.length,
-      meta: 'Snapshot versi tersimpan per siklus',
-      to: '/internal/admin/governance?tab=kpi-builder',
+      code: 'NOTIF.GLB',
+      label: 'Panel Notifikasi Global',
+      value: globalNotifs.length,
+      meta: 'Riwayat submit unit & catatan revisi',
+      to: '/internal/admin/governance?tab=notifications',
     },
     {
       idx: '03',
       code: 'AUTH.USR',
-      label: 'Akun Unit Kerja Terdaftar',
+      label: 'Akun Portal KPI Terdaftar',
       value: users.length,
-      meta: `${active} aktif · ${users.length - active} nonaktif`,
+      meta: `${active} aktif · Admin, SPI, & Unit Kerja`,
       to: '/internal/users',
     },
     {
       idx: '04',
-      code: 'CYC.PER',
-      label: 'Siklus Periode Evaluasi',
-      value: periods.length,
-      meta: `Periode berjalan: ${activePeriodLabel}`,
-      to: '/internal/admin/governance?tab=periods',
+      code: 'EVAL.100',
+      label: 'Indikator Perlu Evaluasi (<100%)',
+      value: execDashboard.belowTargetCount,
+      meta: `Standar target institusi: 100%`,
+      to: '/internal/admin/governance?tab=submissions',
     },
   ];
 
   const commandModules = [
     {
       idx: '01',
-      title: 'Desainer Tabel & Rumus KPI',
-      sub: 'Sinkronisasi koordinat baris/kolom Excel (A-K) dan publikasi versi',
+      title: 'Desainer Tabel & Rumus Excel KPI',
+      sub: 'Sinkronisasi koordinat sel Excel (A..K, E3) dan publikasi versi',
       to: '/internal/admin/governance?tab=kpi-builder',
       icon: Table2,
     },
     {
       idx: '02',
-      title: 'Pusat Review Submission Unit',
-      sub: 'Verifikasi bukti dukung dan persetujuan pengajuan unit',
+      title: 'Pusat Review, Sahkan, & Batal Sahkan',
+      sub: 'Verifikasi bukti dukung, pengesahan ke SPI, dan pembatalan status sah',
       to: '/internal/admin/governance?tab=submissions',
       icon: ClipboardCheck,
     },
     {
       idx: '03',
-      title: 'Manajemen Akun Unit Kerja',
-      sub: 'Pengaturan akses per Unit Kerja, PIC Utama, dan Verifikasi SPI',
-      to: '/internal/users',
-      icon: Users,
+      title: 'Panel Notifikasi Global',
+      sub: 'Riwayat terpusat pengajuan data unit dan catatan revisi eviden',
+      to: '/internal/admin/governance?tab=notifications',
+      icon: Bell,
     },
     {
       idx: '04',
-      title: 'Struktur Organisasi & Master PIC',
-      sub: 'Hierarki rektorat, fakultas, direktorat, dan kode biro',
+      title: 'Manajemen Organisasi Unit & PIC',
+      sub: 'Hierarki rektorat, fakultas, direktorat, dan kode unit PIC',
       to: '/internal/team',
       icon: Building2,
     },
     {
       idx: '05',
-      title: 'Inspeksi Lembar Kerja Detail KPI',
-      sub: 'Pemeriksaan lengkap isian sub-baris dan lampiran dokumen unit',
-      to: '/internal/kpi',
-      icon: Eye,
+      title: 'Manajemen Pengguna & Log Login',
+      sub: 'Pengaturan akses Admin, Unit PRP, SPI, serta timestamp login terakhir',
+      to: '/internal/users',
+      icon: Users,
     },
     {
       idx: '06',
-      title: 'Kebijakan & Parameter Sistem',
-      sub: 'Tenggat global, panjang sandi minimum, dan mode pemeliharaan',
+      title: 'Kebijakan Sistem (Maintenance Mode)',
+      sub: 'Aktifkan mode pemeliharaan saat pembaruan web berlangsung',
       to: '/internal/admin/governance?tab=settings',
       icon: Settings2,
     },
@@ -361,15 +378,6 @@ export default function AdminPRPDashboard() {
         at: entry.at,
         title: 'SUBMISSION_KPI_UNIT',
         detail: `${record.unit || record.email}${entry.note ? `: ${entry.note}` : ''}`,
-        status: entry.status,
-        tone: entry.status === 'APPROVED' ? 'ok' : entry.status === 'SUBMITTED' ? 'pending' : 'neutral',
-      })),
-    ),
-    ...iku.flatMap((record) =>
-      (record.history || []).map((entry) => ({
-        at: entry.at,
-        title: 'SUBMISSION_8_IKU',
-        detail: `${record.unit}${entry.reason ? `: ${entry.reason}` : ''}`,
         status: entry.status,
         tone: entry.status === 'APPROVED' ? 'ok' : entry.status === 'SUBMITTED' ? 'pending' : 'neutral',
       })),
@@ -705,7 +713,7 @@ export default function AdminPRPDashboard() {
       {/* Top System Metadata Strip: Information as plain bold thematic text */}
       <div className="prp-meta-strip">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
-          <strong style={{ color: '#094E68', fontWeight: 800 }}>DASHBOARD EKSEKUTIF &amp; PUSAT KENDALI PRP</strong>
+          <strong style={{ color: '#094E68', fontWeight: 800 }}>DASHBOARD EKSEKUTIF KPI · OTORITAS ADMIN</strong>
           <span>·</span>
           <span>SIKLUS AKTIF {activePeriodLabel}</span>
           {sysConfig.maintenanceMode && (
@@ -717,7 +725,7 @@ export default function AdminPRPDashboard() {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
           <LiveClock />
-          <strong style={{ color: '#166534', fontWeight: 800 }}>SESI AKTIF</strong>
+          <strong style={{ color: '#166534', fontWeight: 800 }}>STATUS: ADMIN</strong>
         </div>
       </div>
 
@@ -726,7 +734,7 @@ export default function AdminPRPDashboard() {
         <div>
           <h1 className="prp-display-h1">
             <span className="prp-title-mask">
-              <span className="prp-title-line">Dashboard Eksekutif</span>
+              <span className="prp-title-line">Dashboard Eksekutif KPI</span>
             </span>
             <span className="prp-title-mask">
               <span className="prp-title-line" style={{ fontWeight: 700, color: '#094E68' }}>
@@ -735,21 +743,67 @@ export default function AdminPRPDashboard() {
             </span>
           </h1>
           <p className="prp-mast-lede prp-mast-sub">
-            Ringkasan eksekutif metrik agregat KPI ITPLN meliputi total angka terukur, persentase capaian riil tanpa batas plafon 100%, skor per perspektif, dan skor institusi lintas periode. Lampiran dokumen bukti dukung dikelola terpisah pada Pusat Review Unit.
+            Pemantauan terpusat seluruh indikator KPI unit kerja Institut Teknologi PLN, status pengesahan ke SPI, penanda indikator di bawah standar 100% (Perlu Evaluasi), serta ekspor dokumen laporan PDF dan Excel.
           </p>
         </div>
 
         <div className="prp-mast-sub" style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="ent-btn"
+            style={{ minHeight: '44px' }}
+            onClick={async () => {
+              await downloadKpiExcelViaBackend({
+                period: selectedPeriodId,
+                title: `Laporan Eksekutif KPI ITPLN Periode ${selectedPeriodId}`,
+                unitLabel: 'Rekapitulasi Konsolidasi Admin',
+                sections: execDashboard.sections,
+                values: execDashboard.board?.values || {},
+                notes: execDashboard.board?.notes || {},
+                evidence: Object.values(execDashboard.board?.evidenceByItem || {}).flat(),
+              });
+              setExportMsg('Rekapitulasi Excel Eksekutif berhasil diunduh.');
+            }}
+          >
+            <FileSpreadsheet size={15} />
+            <span>Ekspor Excel</span>
+          </button>
+          <button
+            type="button"
+            className="ent-btn"
+            style={{ minHeight: '44px' }}
+            onClick={async () => {
+              await downloadKpiPdfViaBackend({
+                period: selectedPeriodId,
+                title: `Laporan Eksekutif KPI ITPLN - Periode ${selectedPeriodId}`,
+                unitLabel: 'Rekapitulasi Konsolidasi Admin',
+                sections: execDashboard.sections,
+                values: execDashboard.board?.values || {},
+                notes: execDashboard.board?.notes || {},
+                evidence: Object.values(execDashboard.board?.evidenceByItem || {}).flat(),
+              });
+              setExportMsg('Lembar Laporan PDF Eksekutif berhasil diunduh dari backend.');
+            }}
+          >
+            <Printer size={15} />
+            <span>Ekspor PDF</span>
+          </button>
           <Link className="ent-btn" to="/internal/admin/governance?tab=submissions" style={{ minHeight: '44px' }}>
             <ClipboardCheck size={15} />
-            <span>Pusat Review ({kpiPending + ikuPending})</span>
+            <span>Pusat Review ({kpiPending})</span>
           </Link>
           <Link className="ent-btn ent-btn-primary" to="/internal/admin/governance?tab=kpi-builder" style={{ minHeight: '44px' }}>
             <Table2 size={15} />
-            <span>Buka Desainer KPI</span>
+            <span>Desainer KPI</span>
           </Link>
         </div>
       </div>
+
+      {exportMsg && (
+        <div role="status" style={{ marginBottom: '1rem', padding: '0.7rem 1rem', borderRadius: '6px', background: '#F0FDF4', border: '1px solid #86EFAC', color: '#14532D', fontSize: '0.78rem', fontWeight: 700 }}>
+          {exportMsg}
+        </div>
+      )}
 
       <div className="prp-keyline" />
 
@@ -971,11 +1025,11 @@ export default function AdminPRPDashboard() {
             <table className="prp-exec-table">
               <thead>
                 <tr>
-                  <th>Kode</th>
+                  <th>Kode / Sel</th>
                   <th>Indikator Kinerja</th>
                   <th>PIC Utama &amp; Co-PIC</th>
                   <th style={{ textAlign: 'right' }}>Bobot</th>
-                  <th style={{ textAlign: 'right' }}>Target</th>
+                  <th style={{ textAlign: 'right' }}>Target 100%</th>
                   <th style={{ textAlign: 'right' }}>Angka Realisasi</th>
                   <th style={{ textAlign: 'right' }}>Capaian Riil (%)</th>
                   <th style={{ textAlign: 'right' }}>Skor</th>
@@ -985,7 +1039,8 @@ export default function AdminPRPDashboard() {
                 {execDashboard.filteredRows.map((row) => (
                   <tr key={row.id}>
                     <td style={{ fontFamily: 'var(--ent-mono)', fontWeight: 800, color: '#094E68', whiteSpace: 'nowrap' }}>
-                      {row.code}
+                      <div>{row.code}</div>
+                      <span style={{ fontSize: '0.64rem', color: '#475569', fontWeight: 700 }}>[{row.excelCoord}]</span>
                     </td>
                     <td style={{ minWidth: '240px', fontWeight: 600, lineHeight: 1.45 }}>
                       {row.indikator}

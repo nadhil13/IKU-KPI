@@ -192,8 +192,8 @@ export default function KPITableDesigner() {
   const [showPanel, setShowPanel] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
   const [simValues, setSimValues] = useState({});
-  const [periodString, setPeriodString] = useState(() => String(new Date().getFullYear()));
-  const [periodsList, setPeriodsList] = useState(listKpiPeriodsWithStatus);
+  const [periodString, setPeriodString] = useState('2026');
+  const [periodsList, setPeriodsList] = useState(() => listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))));
   const [syncOpenPeriod, setSyncOpenPeriod] = useState(true);
   const [syncLockPrevious, setSyncLockPrevious] = useState(true);
   const [sending, setSending] = useState(false);
@@ -284,7 +284,7 @@ export default function KPITableDesigner() {
     const syncMaster = () => {
       setPicCatalog(readMasterPicCatalog());
       setValidationRules(readKpiValidationRules());
-      setPeriodsList(listKpiPeriodsWithStatus());
+      setPeriodsList(listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))));
       setHistory(readKpiHistory());
     };
     window.addEventListener('prp-admin-updated', syncMaster);
@@ -602,6 +602,10 @@ export default function KPITableDesigner() {
 
   const handleSyncPeriodMaster = () => {
     const clean = String(periodString || '').trim();
+    if (/\b2027\b/.test(clean)) {
+      notify('Konfigurasi periode 2027 ditunda terlebih dahulu agar fokus pada penyelesaian periode berjalan (2025/2026).');
+      return;
+    }
     if (!clean || hasBlockingError) {
       notify('Perbaiki error validasi wajib dan pastikan tahun periode terisi sebelum menyinkronkan master tabel.');
       setShowPanel(true);
@@ -617,7 +621,7 @@ export default function KPITableDesigner() {
       });
       const latestConfig = readPublishedKpiConfig();
       setHistory(readKpiHistory());
-      setPeriodsList(listKpiPeriodsWithStatus());
+      setPeriodsList(listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))));
       notify(
         `Master Tabel KPI Periode ${clean} (v${latestConfig?.version || 1}, ${totalRows} baris) berhasil disinkronkan. Data historis periode sebelumnya tetap tersimpan utuh.`,
       );
@@ -820,6 +824,10 @@ export default function KPITableDesigner() {
 
   const distribute = async () => {
     if (sendingRef.current) return;
+    if (/\b2027\b/.test(String(periodString || ''))) {
+      notify('Konfigurasi periode 2027 ditunda terlebih dahulu agar fokus pada penyelesaian periode berjalan (2025/2026).');
+      return;
+    }
     if (hasBlockingError || !periodString.trim()) {
       notify('Perbaiki error validasi wajib dan isi periode sebelum mendistribusikan ke unit kerja.');
       setShowPanel(true);
@@ -830,7 +838,7 @@ export default function KPITableDesigner() {
     try {
       const result = await distributeKpiForm(normalized, { period: periodString, actor: currentUser });
       setHistory(readKpiHistory());
-      setPeriodsList(listKpiPeriodsWithStatus());
+      setPeriodsList(listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))));
       notify(`Formulir KPI v${result.version} terdistribusi ke seluruh akun Unit/PIC untuk periode ${periodString}. ID: ${result.id}`);
     } catch (error) {
       notify(`Pengiriman gagal: ${error?.message || 'Silakan coba kembali.'}`);
@@ -852,14 +860,14 @@ export default function KPITableDesigner() {
     <div ref={rootRef} className="kpi-designer-page" aria-busy={sending}>
       <header className="designer-hero">
         <div>
-          <div className="designer-kicker"><Table2 size={14} /> PRP / DESAINER TABEL DINAMIS, MERGE SEL, PIC &amp; SINKRONISASI PERIODE</div>
+          <div className="designer-kicker"><Table2 size={14} /> ADMIN / DESAINER TABEL DINAMIS KOORDINAT EXCEL (A..K), MERGE SEL, &amp; PIC</div>
           <h1>Desainer Tabel &amp; Formula KPI</h1>
           <p>
-            Kelola struktur tabel ala Excel (<strong>Sisip/Hapus Baris</strong>, <strong>Merge &amp; Unmerge Sel</strong>, bobot, target, rumus <strong>fx</strong>), tetapkan <strong>PIC Penanggung Jawab</strong>, dan sinkronkan master tabel saat pergantian periode tanpa mengubah data historis tahun sebelumnya.
+            Kelola struktur tabel selaras koordinat Excel (<strong>A..K</strong>, <strong>E3</strong>, <strong>Sisip/Hapus Baris</strong>, <strong>Merge &amp; Unmerge Sel</strong>, bobot, target 100%, rumus <strong>fx</strong>), tetapkan <strong>PIC Penanggung Jawab</strong>, dan sinkronkan periode 2025/2026.
           </p>
         </div>
         <div className="designer-actions" style={{ alignItems: 'center' }}>
-          <label className="designer-period" title="Pilih periode yang ada atau ketik tahun periode baru (mis. 2027)">
+          <label className="designer-period" title="Pilih periode evaluasi berjalan (2025/2026)">
             <span>Periode</span>
             <select
               aria-label="Pilih periode tersedia"

@@ -8,74 +8,74 @@ gsap.registerPlugin(ScrollTrigger);
 
 const GLOSSARY_TERMS = [
   {
-    term: 'IKU',
-    expansion: 'Indikator Kinerja Utama Perguruan Tinggi',
-    category: 'Regulasi Nasional',
-    description:
-      'Delapan ukuran kinerja utama perguruan tinggi yang ditetapkan melalui Kepmendikbudristek Nomor 210/M/2023 untuk menilai kualitas lulusan, dosen, dan kurikulum.',
-  },
-  {
     term: 'KPI',
-    expansion: 'Key Performance Indicator Operasional',
+    expansion: 'Key Performance Indicator Operasional Unit',
     category: 'Kinerja Internal',
     description:
-      'Indikator kinerja turunan yang berlaku pada fakultas, program studi, lembaga, dan biro di lingkungan ITPLN guna mendukung pencapaian Rencana Strategis institusi.',
+      'Indikator kinerja terukur yang berlaku pada unit kerja, biro, fakultas, lembaga, serta SPI di lingkungan ITPLN dengan standar target capaian 100%.',
   },
   {
-    term: 'PRP',
-    expansion: 'Perencanaan dan Pengembangan / Pengendalian Kinerja',
+    term: 'Admin',
+    expansion: 'Administrator Terpusat Evaluasi KPI',
     category: 'Tata Kelola',
     description:
-      'Unit pengelola pusat yang mengatur periode pelaporan, memvalidasi bukti dukung capaian unit kerja, dan mengonsolidasikan pelaporan kinerja tingkat rektorat.',
+      'Entitas otoritas tertinggi yang mengelola desainer tabel dinamis, meninjau bukti dukung seluruh unit, memberikan catatan koreksi per baris, mengesahkan data, serta membatalkan pengesahan.',
   },
   {
-    term: 'SPMI',
-    expansion: 'Sistem Penjaminan Mutu Internal',
-    category: 'Mutu Akademik',
+    term: 'Unit PRP',
+    expansion: 'Akun Unit Kerja Perencanaan dan Pengembangan',
+    category: 'Unit Penginput',
     description:
-      'Siklus penetapan, pelaksanaan, evaluasi, pengendalian, dan peningkatan standar pendidikan tinggi secara otonom oleh ITPLN sesuai Permendikbudristek Nomor 53 Tahun 2023.',
+      'Akun entitas unit kerja yang dipisahkan sepenuhnya dari akun Admin dan difokuskan murni menginput indikator KPI milik unit PRP sendiri.',
+  },
+  {
+    term: 'SPI',
+    expansion: 'Satuan Pengawasan Intern ITPLN',
+    category: 'Pengawasan Internal',
+    description:
+      'Unit pengawas internal yang menginput target KPI mandiri SPI serta melakukan pratinjau, unduh berkas eviden, dan ekspor Excel/PDF atas data unit kerja yang telah disahkan Admin.',
+  },
+  {
+    term: 'Batal Sahkan',
+    expansion: 'Pembatalan Pengesahan Capaian Unit',
+    category: 'Kontrol Kualitas',
+    description:
+      'Fitur otoritas Admin untuk menarik kembali status sah apabila terdapat berkas eviden yang kurang lengkap sehingga unit dapat mengunggah perbaikan sebelum data tampil di akun SPI.',
+  },
+  {
+    term: 'Eviden',
+    expansion: 'Dokumen Bukti Pendukung Capaian',
+    category: 'Verifikasi Mutu',
+    description:
+      'Berkas sertifikat, surat keputusan, laporan PDF/gambar, atau tautan penyimpanan cloud berformat HTTPS yang diverifikasi langsung dari lembar laporan maupun pratinjau sistem.',
+  },
+  {
+    term: 'Koordinat E3',
+    expansion: 'Sinkronisasi Koordinat Kolom & Baris Excel',
+    category: 'Tabel Dinamis',
+    description:
+      'Penomoran kolom A s.d. L dan baris berurutan ala Excel pada tabel KPI untuk mempermudah pembacaan sel target, realisasi, capaian, dan penarikan rumus otomatis.',
   },
   {
     term: 'PIC',
     expansion: 'Person In Charge (Penanggung Jawab Indikator)',
     category: 'Peran Operasional',
     description:
-      'Pejabat atau staf unit kerja yang ditugaskan menghimpun data realisasi, mengunggah tautan bukti dukung sah, dan menindaklanjuti catatan verifikasi pada indikator terkait.',
+      'Kode unit kerja penanggung jawab yang menghimpun data realisasi, mengunggah bukti eviden sah, dan menindaklanjuti catatan revisi realtime pada baris indikatornya.',
   },
   {
-    term: 'PDDikti',
-    expansion: 'Pangkalan Data Pendidikan Tinggi',
-    category: 'Basis Data Nasional',
+    term: 'SPMI',
+    expansion: 'Sistem Penjaminan Mutu Internal',
+    category: 'Mutu Institusi',
     description:
-      'Repositori data nasional penyelenggaraan pendidikan tinggi yang menjadi rujukan rekonsiliasi jumlah mahasiswa aktif, lulusan, dosen NIDN/NIDK, dan kelas perkuliahan.',
+      'Siklus penetapan, pelaksanaan, evaluasi, pengendalian, dan peningkatan standar kinerja unit secara berkelanjutan di lingkungan Institut Teknologi PLN.',
   },
   {
-    term: 'MBKM',
-    expansion: 'Merdeka Belajar Kampus Merdeka',
-    category: 'Akademik & Lulusan',
+    term: 'Audit Trail',
+    expansion: 'Jejak Rekam Aktivitas & Riwayat Login',
+    category: 'Keamanan Sistem',
     description:
-      'Program pembelajaran mahasiswa di luar program studi melalui magang industri ketenagalistrikan, riset terapan, pertukaran mahasiswa, atau proyek independen terrekognisi SKS.',
-  },
-  {
-    term: 'AEE',
-    expansion: 'Anugerah Energi Edukasi',
-    category: 'Apresiasi Internal',
-    description:
-      'Penghargaan evaluasi kinerja internal ITPLN bagi fakultas, program studi, dan unit kerja dengan kepatuhan pelaporan serta capaian target IKU terbaik.',
-  },
-  {
-    term: 'SAKIP',
-    expansion: 'Sistem Akuntabilitas Kinerja Instansi',
-    category: 'Akuntabilitas',
-    description:
-      'Rangkaian integrasi perencanaan strategis, penganggaran berbasis kinerja, pengukuran indikator, serta pelaporan evaluasi capaian organisasi secara berkala.',
-  },
-  {
-    term: 'SDGs',
-    expansion: 'Sustainable Development Goals',
-    category: 'Keberlanjutan',
-    description:
-      'Tujuan Pembangunan Berkelanjutan yang menjadi acuan riset transisi energi bersih, pengabdian masyarakat, dan kolaborasi mitra strategis di lingkungan ITPLN.',
+      'Pencatatan kronologis atas setiap aktivitas login pengguna (Admin, SPI, BPTI, dan unit kerja), pengajuan data, pengesahan, hingga pembatalan validasi beserta penanda waktu akurat.',
   },
 ];
 
@@ -276,7 +276,7 @@ export default function Glossary() {
                   margin: 0,
                 }}
               >
-                Daftar istilah resmi, singkatan regulasi, dan definisi operasional yang digunakan dalam pengelolaan Indikator Kinerja Utama (IKU) maupun Key Performance Indicator (KPI) di lingkungan ITPLN.
+                Daftar istilah resmi, kode peran, dan definisi operasional yang digunakan dalam pengelolaan Key Performance Indicator (KPI) unit kerja di lingkungan ITPLN.
               </p>
             </div>
           </div>
@@ -317,7 +317,7 @@ export default function Glossary() {
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari singkatan (mis. SPMI, PDDikti, PRP) atau topik..."
+              placeholder="Cari istilah (mis. KPI, SPI, Batal Sahkan, Eviden)..."
               className="glos-search-input"
             />
             {searchQuery && (

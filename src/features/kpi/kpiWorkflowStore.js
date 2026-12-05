@@ -58,15 +58,39 @@ export const readKpiWorkflow = () => ({
 const NOTIF_KEY = 'prp_notifications_v1';
 const EMAIL_OUTBOX_KEY = 'prp_email_outbox_v1';
 
+function readActiveAccessToken() {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const tabToken = sessionStorage.getItem('performa_tab_access_token');
+      if (tabToken) return tabToken;
+    }
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem('performa_access_token') || '';
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return '';
+}
+
+function resolveUnitKpiEntryPath(email, period, extraQuery = '') {
+  const isSpi = String(email || '').trim().toLowerCase() === 'spi@itpln.ac.id';
+  const basePath = isSpi ? '/internal/spi-kpi' : '/internal/kpi';
+  const periodParam = `period=${encodeURIComponent(period || '2026')}`;
+  return `${basePath}?${periodParam}${extraQuery}`;
+}
+
 function dispatchWorkflowNotification({
   kind = 'SYSTEM',
+  priority = 'NORMAL',
   title = 'Pembaruan Sistem KPI',
   message = '',
   targetType = 'ALL',
   targetEmails = [],
   targetRoles = [],
   targetPicCodes = [],
-  actionUrl = '/internal',
+  includeSuperadmin = true,
+  actionUrl = '/internal/kpi',
   actionLabel = 'Buka Tabel KPI',
   meta = {},
   actor = null,
@@ -97,18 +121,18 @@ function dispatchWorkflowNotification({
         recipientLabel: recipients.join(', '),
         kind,
         actionUrl,
-        indicatorCode: meta?.targetId || '',
+        indicatorCode: meta?.targetId || meta?.indicatorId || '',
         period: meta?.period || '',
         meta,
-        actorEmail: actor?.email || 'prp@itpln.ac.id',
-        actorName: actor?.name || 'Admin PRP ITPLN',
+        actorEmail: actor?.email || 'admin@itpln.ac.id',
+        actorName: actor?.name || 'Admin',
         status: 'TERKIRIM_TERCATAT',
         transport: 'SMTP_GATEWAY_READY',
         sentAt: now,
       };
       localStorage.setItem(EMAIL_OUTBOX_KEY, JSON.stringify([emailRecord, ...(Array.isArray(outbox) ? outbox : [])].slice(0, 400)));
       if (typeof fetch === 'function') {
-        const token = localStorage.getItem('performa_access_token') || '';
+        const token = readActiveAccessToken();
         if (token) {
           fetch('/api/v1/notifications/email', {
             method: 'POST',
@@ -133,6 +157,7 @@ function dispatchWorkflowNotification({
     const entry = {
       id: createId('notif'),
       kind,
+      priority: kind === 'REVISION' && priority === 'NORMAL' ? 'URGENT' : priority,
       title: String(title || '').trim(),
       message: String(message || '').trim(),
       targetType,
@@ -140,13 +165,15 @@ function dispatchWorkflowNotification({
       targetEmails: cleanEmails,
       targetRoles: cleanRoles,
       targetPicCodes: cleanPics,
-      actionUrl: String(actionUrl || '/internal'),
+      includeSuperadmin: Boolean(includeSuperadmin),
+      actionUrl: String(actionUrl || '/internal/kpi'),
       actionLabel: String(actionLabel || 'Buka Halaman Terkait'),
-      indicatorCode: meta?.targetId || '',
+      indicatorCode: meta?.targetId || meta?.indicatorId || '',
       period: meta?.period || '',
       meta: meta && typeof meta === 'object' ? meta : {},
-      actorEmail: actor?.email || 'prp@itpln.ac.id',
-      actorName: actor?.name || 'Admin PRP',
+      actorEmail: actor?.email || 'admin@itpln.ac.id',
+      actorName: actor?.name || 'Admin',
+      actorRole: actor?.role || 'superadmin_prp',
       createdAt: now,
       readBy: [],
       emailSent: Boolean(emailRecord),
@@ -169,7 +196,7 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 
 const reviewer = (actor) => {
   if (actor && (actor.role !== 'superadmin_prp' || actor.status === 'Nonaktif')) {
-    throw new Error('Hanya PRP aktif dapat meninjau.');
+    throw new Error('Hanya Admin aktif dapat meninjau.');
   }
 };
 
@@ -206,7 +233,16 @@ function inputAllowed(form) {
 function owner(form, user) {
   const normalizedEmail = user?.email?.toLowerCase();
   if (user?.role === 'spi' || normalizedEmail === 'spi@itpln.ac.id') {
-    throw new Error('Akun Verifikasi SPI bersifat ketat Hanya Lihat (Read-Only) tanpa wewenang mengedit data.');
+    const spiPicCodes = getUserPicCodes(user);
+    const spiEditable = form ? getEditableItemsForUser(form, user) : [];
+    if (!spiPicCodes.includes('SPI') || spiEditable.length === 0) {
+      throw new Error('Akun Verifikasi SPI bersifat ketat Hanya Lihat (Read-Only) pada indikator unit kerja lain tanpa wewenang mengedit data.');
+    }
+    if (!normalizedEmail || user.status === 'Nonaktif' || !form) {
+      throw new Error('Formulir tidak ditujukan ke akun ini.');
+    }
+    inputAllowed(form);
+    return;
   }
   const isRegisteredUnit = Boolean(normalizedEmail) && (
     form?.units?.some((unit) => unit.email === normalizedEmail)
@@ -240,7 +276,7 @@ function stripEvidenceDataUrl(evidenceList) {
 
 function isSubmissionLockedForActor(record, user) {
   if (!record) return false;
-  if (user?.role === 'spi') {
+  if (user?.role === 'spi' && !getUserPicCodes(user).includes('SPI')) {
     return ['APPROVED', 'LOCKED'].includes(record.status);
   }
   return !['DRAFT', 'NEEDS_REVISION'].includes(record.status);
@@ -291,6 +327,9 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
     throw new Error('Label dan indikator bukti wajib valid.');
   }
   if (!bypassPicCheck && !canUserEditKpiItem(targetItem, ownerUser)) {
+    if (ownerUser?.role === 'spi') {
+      throw new Error('Akses ditolak (Read-Only): Akun SPI tidak memiliki hak input bukti pada indikator milik unit lain.');
+    }
     throw new Error('Akun ini tidak memiliki hak input bukti pada indikator milik PIC lain.');
   }
 
@@ -399,9 +438,9 @@ export function addUnitEvidenceByAdmin(formId, targetEmail, actor, metadata) {
     picCodes: targetUnit.picCodes || [],
   };
   const entry = buildValidatedEvidenceEntry(form, ownerProxy, metadata, { bypassPicCheck: true });
-  entry.uploadedByAdmin = actor?.email || 'prp@itpln.ac.id';
+  entry.uploadedByAdmin = actor?.email || 'admin@itpln.ac.id';
   entry.status = 'VERIFIED';
-  entry.note = `Diunggah & terverifikasi langsung oleh Admin PRP (${actor?.name || 'Admin PRP'})`;
+  entry.note = `Diunggah dan terverifikasi langsung oleh Admin (${actor?.name || 'Admin'})`;
   const key = submissionKey(form.id, normalizedEmail);
   write({
     ...state,
@@ -503,7 +542,7 @@ export function updateUnitEvidenceByAdmin(formId, targetEmail, actor, evidenceId
       : targetEv.status,
     note: metadata.note !== undefined ? String(metadata.note).trim() : (targetEv.note || ''),
     updatedAt: now,
-    updatedByAdmin: actor?.email || 'prp@itpln.ac.id',
+    updatedByAdmin: actor?.email || 'admin@itpln.ac.id',
   };
 
   const nextList = existing.map((e) => (e.id === evidenceId ? updatedEntry : e));
@@ -512,7 +551,7 @@ export function updateUnitEvidenceByAdmin(formId, targetEmail, actor, evidenceId
   if (record) {
     nextSubmissions[key] = {
       ...record,
-      history: history(record, record.status, `Bukti "${updatedEntry.label}" diperbarui oleh Admin PRP.`, actor, nextList),
+      history: history(record, record.status, `Bukti "${updatedEntry.label}" diperbarui oleh Admin.`, actor, nextList),
     };
   }
 
@@ -528,13 +567,13 @@ export function updateUnitEvidenceByAdmin(formId, targetEmail, actor, evidenceId
   if (normalizedEmail) {
     dispatchWorkflowNotification({
       kind: 'WORKFLOW',
-      title: `Bukti Capaian Diedit Admin PRP (${updatedEntry.label})`,
-      message: `Admin PRP memperbarui rincian bukti capaian "${updatedEntry.label}".`,
+      title: `Bukti Capaian Diedit Admin (${updatedEntry.label})`,
+      message: `Admin memperbarui rincian bukti capaian "${updatedEntry.label}".`,
       targetType: 'USER',
       targetEmails: [normalizedEmail],
-      actionUrl: `/internal?period=${encodeURIComponent(form.period || '2026')}&focusItem=${encodeURIComponent(updatedEntry.indicatorId)}`,
+      actionUrl: resolveUnitKpiEntryPath(normalizedEmail, form.period || '2026', `&focusItem=${encodeURIComponent(updatedEntry.indicatorId)}`),
       actionLabel: 'Lihat Bukti Indikator',
-      meta: { formId: form.id, evidenceId, indicatorId: updatedEntry.indicatorId },
+      meta: { formId: form.id, period: form.period, evidenceId, indicatorId: updatedEntry.indicatorId, email: normalizedEmail },
       actor,
       sendEmail: false,
     });
@@ -656,8 +695,8 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
         comment: `${status === 'REJECTED' ? 'Bukti ditolak' : 'Revisi bukti'} (${reviewedEv.label}): ${trimmedNote}`,
         status: 'NEEDS_REVISION',
         updatedAt: now,
-        authorEmail: actor?.email || 'prp@itpln.ac.id',
-        authorName: actor?.name || 'Admin PRP',
+        authorEmail: actor?.email || 'admin@itpln.ac.id',
+        authorName: actor?.name || 'Admin',
       };
     } else if (status === 'VERIFIED' && nextItemsRev[reviewedEv.indicatorId]?.targetColumn === 'Bukti / Gambar Capaian') {
       const stillHasFlagged = next.some((ev) => ev.indicatorId === reviewedEv.indicatorId && ev.status !== 'VERIFIED');
@@ -671,8 +710,13 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
     };
   }
 
+  const nextForms = (status === 'NEEDS_REVISION' || status === 'REJECTED')
+    ? (state.forms || []).map((f) => (f.id === formId ? { ...f, renbangValidatedFinal: false } : f))
+    : state.forms;
+
   write({
     ...state,
+    forms: nextForms,
     evidence: { ...state.evidence, [key]: next },
     submissions: nextSubmissions,
     drafts: nextDrafts,
@@ -683,27 +727,29 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
     const needsUnitAction = status === 'REJECTED' || status === 'NEEDS_REVISION';
     dispatchWorkflowNotification({
       kind: needsUnitAction ? 'REVISION' : 'SYSTEM',
+      priority: needsUnitAction ? 'URGENT' : 'NORMAL',
       title: status === 'NEEDS_REVISION'
         ? `Revisi Bukti / Gambar Capaian (${reviewedEv.label})`
         : status === 'REJECTED'
           ? `Bukti Capaian Ditolak (${reviewedEv.label})`
           : `Bukti Capaian Terverifikasi (${reviewedEv.label})`,
       message: status === 'NEEDS_REVISION'
-        ? `Admin PRP meminta revisi pada bukti/gambar "${reviewedEv.label}": ${trimmedNote}`
+        ? `Admin meminta revisi pada bukti/gambar "${reviewedEv.label}": ${trimmedNote}`
         : status === 'REJECTED'
-          ? `Admin PRP menolak bukti "${reviewedEv.label}" dengan catatan: ${trimmedNote}`
-          : `Bukti "${reviewedEv.label}" telah diverifikasi oleh Admin PRP.`,
+          ? `Admin menolak bukti "${reviewedEv.label}" dengan catatan: ${trimmedNote}`
+          : `Bukti "${reviewedEv.label}" telah diverifikasi oleh Admin.`,
       targetType: 'USER',
       targetEmails: [email],
-      actionUrl: `/internal?period=${encodeURIComponent(form?.period || '2026')}&focusItem=${encodeURIComponent(reviewedEv.indicatorId || '')}`,
+      includeSuperadmin: true,
+      actionUrl: resolveUnitKpiEntryPath(email, form?.period || '2026', `&focusItem=${encodeURIComponent(reviewedEv.indicatorId || '')}`),
       actionLabel: 'Perbaiki Bukti Indikator',
-      meta: { formId, evidenceId, indicatorId: reviewedEv.indicatorId || null, status },
+      meta: { formId, period: form?.period || '2026', email, evidenceId, indicatorId: reviewedEv.indicatorId || null, status, note: trimmedNote },
       actor,
       sendEmail: needsUnitAction,
       emailRecipients: [email],
       emailSubject: `[PORTAL KPI ITPLN] ${status === 'NEEDS_REVISION' ? 'Permintaan Revisi Bukti / Gambar KPI' : status === 'REJECTED' ? 'Penolakan Bukti Capaian KPI' : 'Verifikasi Bukti Capaian KPI'}`,
       emailBody: needsUnitAction
-        ? `Yth. Unit Kerja,\n\nTim Admin PRP ITPLN meminta tindak lanjut atas bukti capaian "${reviewedEv.label}":\nCatatan PRP: "${trimmedNote}"\n\nSilakan masuk ke Portal Kinerja ITPLN untuk mengganti atau merevisi gambar/dokumen bukti tersebut.`
+        ? `Yth. Unit Kerja,\n\nAdmin KPI ITPLN meminta tindak lanjut atas bukti capaian "${reviewedEv.label}":\nCatatan Admin: "${trimmedNote}"\n\nSilakan masuk ke Portal KPI ITPLN untuk mengganti atau merevisi gambar/dokumen bukti tersebut.`
         : undefined,
     });
   }
@@ -861,7 +907,7 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
     const isOpen = periodObj.status === 'Active' && periodObj.inputOpen !== false && startOk && endOk && deadlineOk;
     let lockReason = 'Terbuka untuk Pengisian';
     if (!isOpen) {
-      if (periodObj.status !== 'Active' || periodObj.inputOpen === false) lockReason = 'Dinonaktifkan / Dikunci Admin PRP';
+      if (periodObj.status !== 'Active' || periodObj.inputOpen === false) lockReason = 'Dinonaktifkan / Dikunci Admin';
       else if (!deadlineOk || !endOk) lockReason = 'Tenggat Waktu Berakhir';
       else if (!startOk) lockReason = 'Belum Dibuka';
     }
@@ -904,7 +950,7 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
     }
   });
 
-  ['2027', '2026', '2025', '2024'].forEach((yr) => {
+  ['2026', '2025', '2024'].forEach((yr) => {
     if (!byYear.has(yr)) {
       byYear.set(yr, evaluateStatus(null, yr));
     }
@@ -1068,11 +1114,17 @@ export function getKpiUnits() {
     if (user?.email) accounts.set(user.email.toLowerCase(), user);
   });
   return [...accounts.values()]
-    .filter((user) => (user.role === 'kpi_only' || user.role === 'dual') && user.status !== 'Nonaktif')
+    .filter((user) => {
+      if (user.status === 'Nonaktif') return false;
+      if (user.role === 'kpi_only' || user.role === 'dual') return true;
+      if (user.role === 'spi' && getUserPicCodes(user).includes('SPI')) return true;
+      return false;
+    })
     .map((user) => ({
       email: user.email.toLowerCase(),
       name: user.unit || user.name,
       picCodes: getUserPicCodes(user),
+      role: user.role,
     }));
 }
 
@@ -1116,9 +1168,9 @@ export function ensureDefaultKpiDistribution(defaultSections, period = String(ne
     const synced = syncActiveKpiFormUnits(options) || state.forms[state.forms.length - 1];
     if (!synced || defaultPicById.size === 0) return synced;
     let hydratedAnyPic = false;
-    const nextSections = (synced.sections || []).map((sec) => ({
-      ...sec,
-      items: (sec.items || []).map((item) => {
+    const defaultD6 = defaultPicById.get('D_6');
+    const nextSections = (synced.sections || []).map((sec) => {
+      const mappedItems = (sec.items || []).map((item) => {
         const ref = defaultPicById.get(item.id);
         const existingPics = normalizePicCodes(item.pics ?? item.picDisplay ?? []);
         if (!ref || existingPics.length > 0 || item.picClearedByAdmin) return item;
@@ -1130,8 +1182,21 @@ export function ensureDefaultKpiDistribution(defaultSections, period = String(ne
           pics: fallbackPics,
           picDisplay: ref.picDisplay || fallbackPics.join(', '),
         };
-      }),
-    }));
+      });
+      if (sec.code === 'D' && defaultD6 && !mappedItems.some((it) => it.id === 'D_6') && mappedItems.some((it) => it.id === 'D_5')) {
+        hydratedAnyPic = true;
+        return {
+          ...sec,
+          totalWeight: sec.totalWeight === -12.5 ? -15 : sec.totalWeight,
+          maxPenaltyWeight: sec.maxPenaltyWeight === 12.5 ? 15 : sec.maxPenaltyWeight,
+          items: [...mappedItems, clone(defaultD6)],
+        };
+      }
+      return {
+        ...sec,
+        items: mappedItems,
+      };
+    });
     if (!hydratedAnyPic) return synced;
     const freshState = readKpiWorkflow();
     const lastIdx = freshState.forms.length - 1;
@@ -1334,7 +1399,7 @@ export function saveUnitKpiByAdmin(formId, targetEmail, actor, {
     || { email: normalizedEmail, name: normalizedEmail, picCodes: [] };
 
   const unitProxy = {
-    role: 'kpi_only',
+    role: normalizedEmail === 'spi@itpln.ac.id' ? 'spi' : 'kpi_only',
     status: 'Aktif',
     email: normalizedEmail,
     unit: targetUnit.name,
@@ -1489,23 +1554,25 @@ export function saveUnitKpiByAdmin(formId, targetEmail, actor, {
   });
 
   const actionDesc = trimmedNote
-    ? `Admin PRP memperbarui data unit ${targetUnit.name} (${trimmedNote}).`
-    : `Admin PRP menyesuaikan isian/status KPI unit ${targetUnit.name} secara langsung.`;
+    ? `Admin memperbarui data unit ${targetUnit.name} (${trimmedNote}).`
+    : `Admin menyesuaikan isian atau status KPI unit ${targetUnit.name} secara langsung.`;
 
   dispatchWorkflowNotification({
     kind: statusTransition === 'NEEDS_REVISION' ? 'REVISION' : 'WORKFLOW',
-    title: `Pembaruan KPI Unit oleh Admin PRP (${targetUnit.name})`,
+    priority: statusTransition === 'NEEDS_REVISION' ? 'URGENT' : 'NORMAL',
+    title: `Pembaruan KPI Unit oleh Admin (${targetUnit.name})`,
     message: actionDesc,
     targetType: 'USER',
     targetEmails: [normalizedEmail],
-    actionUrl: `/internal?period=${encodeURIComponent(form.period || '2026')}`,
+    includeSuperadmin: true,
+    actionUrl: resolveUnitKpiEntryPath(normalizedEmail, form.period || '2026'),
     actionLabel: 'Buka Lembar KPI Unit',
-    meta: { formId: form.id, period: form.period, email: normalizedEmail },
+    meta: { formId: form.id, period: form.period, email: normalizedEmail, status: statusTransition || resultRecord?.status || 'DRAFT' },
     actor,
     sendEmail: Boolean(trimmedNote || statusTransition),
     emailRecipients: [normalizedEmail],
     emailSubject: `[PERFORMA KPI - Periode ${form.period}] Pembaruan Data Unit ${targetUnit.name}`,
-    emailBody: `Yth. ${targetUnit.name},\n\n${actionDesc}\nPeriode: ${form.period}\n\nSilakan masuk ke Portal Kinerja ITPLN untuk meninjau pembaruan tersebut.`,
+    emailBody: `Yth. ${targetUnit.name},\n\n${actionDesc}\nPeriode: ${form.period}\n\nSilakan masuk ke Portal KPI ITPLN untuk meninjau pembaruan tersebut.`,
   });
 
   return {
@@ -1614,6 +1681,7 @@ export function saveKpiRevisionComment(formId, actor, {
 
   const columnTag = normalizedColumn && normalizedColumn !== 'Semua Kolom' ? ` [${normalizedColumn}]` : '';
   const nextSubmissions = { ...(state.submissions || {}) };
+  const nextDrafts = { ...(state.drafts || {}) };
   const affectedUnitEmails = new Set();
 
   if (trimmedComment && !resolved && (affectedItems.length > 0 || scopedTargetEmail)) {
@@ -1626,7 +1694,8 @@ export function saveKpiRevisionComment(formId, actor, {
     }
 
     unitPool.forEach((unit) => {
-      const fakeUser = { role: 'kpi_only', status: 'Aktif', email: unit.email, picCodes: unit.picCodes, unit: unit.name };
+      const isSpiUnit = unit.email?.toLowerCase() === 'spi@itpln.ac.id';
+      const fakeUser = { role: isSpiUnit ? 'spi' : 'kpi_only', status: 'Aktif', email: unit.email, picCodes: unit.picCodes, unit: unit.name };
       const matchesUnit = scopedTargetEmail
         ? unit.email.toLowerCase() === scopedTargetEmail
         : affectedItems.some((it) => canUserEditKpiItem(it, fakeUser));
@@ -1641,16 +1710,32 @@ export function saveKpiRevisionComment(formId, actor, {
             status: 'NEEDS_REVISION',
             revisionNote: `[${targetLabel}${columnTag}] ${trimmedComment}`,
             reviewedAt: now,
-            history: history(existingSub, 'NEEDS_REVISION', `Catatan Revisi PRP (${targetLabel}${columnTag}): ${trimmedComment}`, actor, ev),
+            history: history(existingSub, 'NEEDS_REVISION', `Catatan Revisi Admin (${targetLabel}${columnTag}): ${trimmedComment}`, actor, ev),
+          };
+          nextDrafts[sKey] = {
+            ...(nextDrafts[sKey] || {}),
+            formId: form.id,
+            email: unit.email.toLowerCase(),
+            unit: existingSub.unit || unit.name,
+            picCodes: existingSub.picCodes || unit.picCodes || [],
+            values: { ...(existingSub.values || {}) },
+            notes: { ...(existingSub.notes || {}) },
+            updatedAt: now,
           };
         }
       }
     });
   }
 
+  const nextForms = (trimmedComment && !resolved)
+    ? (state.forms || []).map((f) => (f.id === form.id ? { ...f, renbangValidatedFinal: false } : f))
+    : state.forms;
+
   write({
     ...state,
+    forms: nextForms,
     submissions: nextSubmissions,
+    drafts: nextDrafts,
     revisions: {
       ...(state.revisions || {}),
       [form.id]: {
@@ -1663,14 +1748,17 @@ export function saveKpiRevisionComment(formId, actor, {
   if (trimmedComment && !resolved) {
     const recipientEmails = [...affectedUnitEmails];
     const focusParam = scope === 'ITEM' ? `&focusItem=${encodeURIComponent(normalizedTarget)}` : `&focusSection=${encodeURIComponent(normalizedTarget)}`;
+    const primaryRecipient = recipientEmails[0] || '';
     dispatchWorkflowNotification({
       kind: 'REVISION',
-      title: `Catatan Revisi PRP: ${targetLabel}${columnTag}`,
-      message: `Admin PRP memberikan catatan revisi pada ${targetLabel}${columnTag}: "${trimmedComment}". Silakan perbaiki isian atau bukti pendukung Anda.`,
+      priority: 'URGENT',
+      title: `Catatan Revisi Admin: ${targetLabel}${columnTag}`,
+      message: `Admin memberikan catatan revisi pada ${targetLabel}${columnTag}: "${trimmedComment}". Silakan perbaiki isian atau bukti pendukung Anda.`,
       targetType: recipientEmails.length > 0 ? 'USER' : (affectedPics.length > 0 ? 'PIC' : 'ALL'),
       targetEmails: recipientEmails,
       targetPicCodes: affectedPics,
-      actionUrl: `/internal?period=${encodeURIComponent(form.period || '2026')}${focusParam}`,
+      includeSuperadmin: true,
+      actionUrl: resolveUnitKpiEntryPath(primaryRecipient, form.period || '2026', focusParam),
       actionLabel: 'Perbaiki Baris Indikator',
       meta: {
         formId: form.id,
@@ -1679,12 +1767,13 @@ export function saveKpiRevisionComment(formId, actor, {
         targetId: normalizedTarget,
         targetColumn: normalizedColumn,
         picCodes: affectedPics,
+        comment: trimmedComment,
       },
       actor,
       sendEmail: recipientEmails.length > 0,
       emailRecipients: recipientEmails,
       emailSubject: `[REVISI KPI ITPLN - Periode ${form.period}] ${targetLabel}${columnTag}`,
-      emailBody: `Yth. Bapak/Ibu PIC (${affectedPics.join(', ') || 'Unit Kerja'}),\n\nTim Admin PRP ITPLN telah mengirimkan catatan revisi evaluasi KPI pada:\nTarget: ${targetLabel}${columnTag ? `\nKolom Spesifik: ${normalizedColumn}` : ''}\nPeriode: ${form.period}\nCatatan Revisi: "${trimmedComment}"\n\nSilakan masuk ke Portal Kinerja ITPLN untuk menindaklanjuti revisi tersebut.`,
+      emailBody: `Yth. Bapak/Ibu PIC (${affectedPics.join(', ') || 'Unit Kerja'}),\n\nAdmin KPI ITPLN telah mengirimkan catatan revisi evaluasi KPI pada:\nTarget: ${targetLabel}${columnTag ? `\nKolom Spesifik: ${normalizedColumn}` : ''}\nPeriode: ${form.period}\nCatatan Revisi: "${trimmedComment}"\n\nSilakan masuk ke Portal KPI ITPLN untuk menindaklanjuti revisi tersebut.`,
     });
   }
 
@@ -1774,16 +1863,26 @@ export function saveUnitKpiDraft(formId, user, { values = {}, notes = {} } = {})
     throw new Error('Submission sudah terkunci.');
   }
 
+  const allSubKeyOwners = new Map();
   const editableSubKeys = new Set();
   const editableItemIds = new Set();
   form.sections.forEach((section) => {
     (section.items || []).forEach((item) => {
+      (item.subrows || []).forEach((sub) => allSubKeyOwners.set(sub.key, item));
       if (canUserEditKpiItem(item, user)) {
         editableItemIds.add(item.id);
         (item.subrows || []).forEach((sub) => editableSubKeys.add(sub.key));
       }
     });
   });
+
+  if (user.role === 'spi') {
+    Object.entries(values || {}).forEach(([subKey, val]) => {
+      if (String(val ?? '').trim() !== '' && allSubKeyOwners.has(subKey) && !editableSubKeys.has(subKey)) {
+        throw new Error('Akses ditolak (Read-Only): Akun SPI hanya dapat mengisi indikator milik unit SPI sendiri.');
+      }
+    });
+  }
 
   const filteredValues = {};
   Object.entries(values || {}).forEach(([subKey, val]) => {
@@ -1829,38 +1928,6 @@ export function saveUnitKpiDraft(formId, user, { values = {}, notes = {} } = {})
     { skipAudit: true, skipAdminEvent: true },
   );
 
-  if (user.role === 'spi') {
-    const d5Item = form.sections?.flatMap((s) => s.items || []).find((it) => it.id === 'D_5');
-    const subKeyUn = d5Item?.subrows?.[0]?.key || 'd_5_un';
-    const subKeyTot = d5Item?.subrows?.[1]?.key || 'd_5_tot';
-    const currentSpi = readSpiAuditForForm(form.id);
-    writeSpiAuditRecord(
-      {
-        ...currentSpi,
-        isDraft: true,
-        items: {
-          D_5: {
-            ...(currentSpi.items?.D_5 || {}),
-            indicatorId: 'D_5',
-            isDraft: true,
-            status: 'DRAFT',
-            unfollowedCount: String(filteredValues[subKeyUn] ?? ''),
-            totalRecommendations: String(filteredValues[subKeyTot] ?? ''),
-            auditNote: String(filteredNotes.D_5 ?? ''),
-            evidenceList: stripEvidenceDataUrl(readUnitEvidence(form.id, user.email)),
-            updatedBy: user.email.toLowerCase(),
-            updatedByName: user.name || user.unit || 'SPI ITPLN',
-            updatedAt: draft.updatedAt,
-          },
-        },
-        updatedBy: user.email.toLowerCase(),
-        updatedByName: user.name || user.unit || 'SPI ITPLN',
-        updatedAt: draft.updatedAt,
-      },
-      user,
-      `Draft Bagian D.5 SPI disimpan real-time (${form.period})`,
-    );
-  }
   return draft;
 }
 
@@ -1965,7 +2032,13 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
 
   form.sections.forEach((section) => {
     (section.items || []).forEach((item) => {
-      const fakeUserForMatch = (cand) => ({ role: 'kpi_only', status: 'Aktif', email: cand.email, picCodes: cand.picCodes, unit: cand.unit });
+      const fakeUserForMatch = (cand) => ({
+        role: cand.email?.toLowerCase() === 'spi@itpln.ac.id' ? 'spi' : 'kpi_only',
+        status: 'Aktif',
+        email: cand.email,
+        picCodes: cand.picCodes,
+        unit: cand.unit,
+      });
       const permittedCandidates = candidates.filter((cand) => canUserEditKpiItem(item, fakeUserForMatch(cand)));
 
       const allItemEvidence = [];
@@ -2048,7 +2121,8 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
     const sub = state.submissions?.[key] || null;
     const draft = state.drafts?.[key] || null;
     const ev = state.evidence?.[key] || [];
-    const assignedCount = getEditableItemsForUser(form, { role: 'kpi_only', status: 'Aktif', email: unit.email, picCodes: unit.picCodes, unit: unit.name }).length;
+    const isSpiUnit = unit.email?.toLowerCase() === 'spi@itpln.ac.id';
+    const assignedCount = getEditableItemsForUser(form, { role: isSpiUnit ? 'spi' : 'kpi_only', status: 'Aktif', email: unit.email, picCodes: unit.picCodes, unit: unit.name }).length;
     return {
       email: unit.email,
       name: unit.name,
@@ -2112,6 +2186,9 @@ export function submitUnitKpi(formId, user, values, options = {}) {
     if (!ref) return;
     if (!canUserEditKpiItem(ref.item, user)) {
       if (String(rawVal ?? '').trim() !== '') {
+        if (user.role === 'spi') {
+          throw new Error(`Akses ditolak (Read-Only): Akun SPI tidak memiliki hak input pada indikator ${ref.section.code}.${ref.item.no}.`);
+        }
         throw new Error(`Akun ini tidak memiliki hak input pada indikator ${ref.section.code}.${ref.item.no} (PIC: ${ref.item.picDisplay || ref.item.pics?.join(', ') || '-'}).`);
       }
       return;
@@ -2200,7 +2277,7 @@ export function submitUnitKpi(formId, user, values, options = {}) {
     sectionScores,
     totalScore: Math.min(100, Math.max(-25, rawTotalScore)),
   };
-  record.history = history(previous, 'SUBMITTED', 'Dikirim unit ke sistem pusat PRP', user, evidence);
+  record.history = history(previous, 'SUBMITTED', 'Dikirim unit ke sistem pusat Admin', user, evidence);
   record.history[record.history.length - 1].snapshot = clone({
     values: sanitizedValues,
     notes: sanitizedNotes,
@@ -2219,35 +2296,30 @@ export function submitUnitKpi(formId, user, values, options = {}) {
     submissions: { ...state.submissions, [key]: record },
   });
 
-  if (user.role === 'spi') {
-    const d5Item = form.sections?.flatMap((s) => s.items || []).find((it) => it.id === 'D_5');
-    const subKeyUn = d5Item?.subrows?.[0]?.key || 'd_5_un';
-    const subKeyTot = d5Item?.subrows?.[1]?.key || 'd_5_tot';
-    const currentSpi = readSpiAuditForForm(form.id);
-    writeSpiAuditRecord(
-      {
-        ...currentSpi,
-        items: {
-          D_5: {
-            ...(currentSpi.items?.D_5 || {}),
-            indicatorId: 'D_5',
-            unfollowedCount: String(sanitizedValues[subKeyUn] ?? ''),
-            totalRecommendations: String(sanitizedValues[subKeyTot] ?? ''),
-            auditNote: String(sanitizedNotes.D_5 ?? ''),
-            evidenceList: evidence,
-            updatedBy: user.email.toLowerCase(),
-            updatedByName: user.name || user.unit || 'SPI ITPLN',
-            updatedAt: record.submittedAt,
-          },
-        },
-        updatedBy: user.email.toLowerCase(),
-        updatedByName: user.name || user.unit || 'SPI ITPLN',
-        updatedAt: record.submittedAt,
-      },
-      user,
-      `Capaian Bagian D.5 SPI dikirim ke pusat (${form.period})`,
-    );
-  }
+  dispatchWorkflowNotification({
+    kind: 'SUBMISSION_STATUS',
+    priority: 'HIGH',
+    title: `Pengajuan KPI Masuk: ${record.unit || user.email}`,
+    message: `Unit ${record.unit || user.email} (PIC: ${(record.picCodes || []).join(', ') || '-'}) telah mengirimkan data capaian KPI Periode ${form.period || '2026'} beserta ${evidence.length} dokumen bukti.`,
+    targetType: 'ROLE',
+    targetRoles: ['superadmin_prp'],
+    includeSuperadmin: true,
+    actionUrl: '/internal/admin/governance?tab=submissions',
+    actionLabel: 'Tinjau Pengajuan Unit',
+    meta: {
+      formId,
+      period: form.period || '2026',
+      email: record.email,
+      unit: record.unit,
+      picCodes: record.picCodes,
+      status: 'SUBMITTED',
+      totalScore: record.totalScore,
+      evidenceCount: evidence.length,
+    },
+    actor: user,
+    sendEmail: false,
+  });
+
   return record;
 }
 
@@ -2319,7 +2391,7 @@ export function reviewUnitKpi(formId, email, status, note = '', actor) {
   if (email) {
     const isRev = ['NEEDS_REVISION', 'REJECTED'].includes(status);
     const statusLabelMap = {
-      APPROVED: 'Disetujui (Approved)',
+      APPROVED: 'Disahkan Admin (Approved)',
       NEEDS_REVISION: 'Perlu Revisi (Needs Revision)',
       REJECTED: 'Ditolak (Rejected)',
       LOCKED: 'Dikunci Permanen (Locked)',
@@ -2327,20 +2399,112 @@ export function reviewUnitKpi(formId, email, status, note = '', actor) {
     const statusLabel = statusLabelMap[status] || status;
     dispatchWorkflowNotification({
       kind: isRev ? 'REVISION' : 'SYSTEM',
+      priority: isRev ? 'URGENT' : 'NORMAL',
       title: `Status Pengajuan KPI: ${statusLabel}`,
       message: isRev
-        ? `Admin PRP meminta revisi pada pengajuan KPI unit ${record.unit || email}: "${note.trim()}"`
+        ? `Admin meminta revisi pada pengajuan KPI unit ${record.unit || email}: "${note.trim()}"`
         : `Pengajuan evaluasi KPI unit ${record.unit || email} telah diperbarui menjadi ${statusLabel}.${note.trim() ? ` Catatan: ${note.trim()}` : ''}`,
       targetType: 'USER',
       targetEmails: [email],
-      actionUrl: `/internal/kpi?period=${encodeURIComponent(form?.period || '2026')}`,
+      includeSuperadmin: true,
+      actionUrl: resolveUnitKpiEntryPath(email, form?.period || '2026'),
       actionLabel: isRev ? 'Buka & Perbaiki Isian KPI' : 'Lihat Hasil Evaluasi KPI',
-      meta: { formId, status, note: note.trim() },
+      meta: { formId, period: form?.period || '2026', email, unit: record.unit, status, note: note.trim() },
       actor,
       sendEmail: true,
       emailRecipients: [email],
       emailSubject: `[PORTAL KPI ITPLN] Status Evaluasi KPI Unit ${record.unit || email}: ${statusLabel}`,
-      emailBody: `Yth. Bapak/Ibu PIC ${record.unit || email},\n\nStatus pengajuan evaluasi KPI Anda pada Periode ${form?.period || '2026'} telah diperbarui oleh Tim Admin PRP menjadi: ${statusLabel}.\n${note.trim() ? `Catatan Verifikator PRP: "${note.trim()}"\n` : ''}\nSilakan masuk ke Portal Kinerja ITPLN untuk melihat rinciannya.`,
+      emailBody: `Yth. Bapak/Ibu PIC ${record.unit || email},\n\nStatus pengajuan evaluasi KPI Anda pada Periode ${form?.period || '2026'} telah diperbarui oleh Admin menjadi: ${statusLabel}.\n${note.trim() ? `Catatan Admin: "${note.trim()}"\n` : ''}\nSilakan masuk ke Portal KPI ITPLN untuk melihat rinciannya.`,
+    });
+  }
+
+  return next;
+}
+
+/**
+ * Membatalkan status pengesahan (Batal Sahkan) pada pengajuan KPI unit yang berstatus APPROVED atau LOCKED,
+ * mengembalikannya ke NEEDS_REVISION, memulihkan draf agar unit dapat mengunggah perbaikan,
+ * serta langsung menyembunyikan kembali data unit tersebut dari akun SPI.
+ */
+export function unapproveUnitKpi(formId, email, note = '', actor) {
+  maintenance();
+  reviewer(actor);
+  const state = readKpiWorkflow();
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const key = submissionKey(formId, normalizedEmail);
+  const record = state.submissions?.[key];
+  if (!record || !['APPROVED', 'LOCKED'].includes(record.status)) {
+    throw new Error('Hanya pengajuan berstatus Disahkan atau Dikunci yang dapat dibatalkan pengesahannya.');
+  }
+  const form = state.forms.find((f) => f.id === formId);
+  const evidence = readUnitEvidence(formId, normalizedEmail, state);
+  const effectiveNote = String(note || '').trim()
+    || 'Pengesahan dibatalkan oleh Admin untuk perbaikan berkas bukti dukung atau isian capaian.';
+  const reviewedAt = new Date().toISOString();
+
+  const next = {
+    ...record,
+    status: 'NEEDS_REVISION',
+    revisionNote: `[Batal Sahkan] ${effectiveNote}`,
+    reviewedAt,
+    reviewedBy: actor?.email || 'admin@itpln.ac.id',
+    history: history(record, 'NEEDS_REVISION', `Batal Sahkan oleh Admin: ${effectiveNote}`, actor, evidence),
+  };
+
+  const nextDrafts = {
+    ...(state.drafts || {}),
+    [key]: {
+      formId,
+      email: normalizedEmail,
+      unit: record.unit || normalizedEmail,
+      picCodes: record.picCodes || [],
+      values: { ...(record.values || {}) },
+      notes: { ...(record.notes || {}) },
+      updatedAt: reviewedAt,
+    },
+  };
+
+  const nextForms = (state.forms || []).map((f) => (
+    f.id === formId
+      ? { ...f, renbangValidatedFinal: false }
+      : f
+  ));
+
+  write({
+    ...state,
+    forms: nextForms,
+    drafts: nextDrafts,
+    submissions: {
+      ...(state.submissions || {}),
+      [key]: next,
+    },
+  });
+
+  if (normalizedEmail) {
+    dispatchWorkflowNotification({
+      kind: 'REVISION',
+      priority: 'URGENT',
+      title: `Pengesahan KPI Dibatalkan Admin (${record.unit || normalizedEmail})`,
+      message: `Admin membatalkan status sah pada pengajuan KPI unit ${record.unit || normalizedEmail}: "${effectiveNote}". Silakan perbaiki berkas bukti atau isian Anda lalu kirim kembali.`,
+      targetType: 'USER',
+      targetEmails: [normalizedEmail],
+      includeSuperadmin: true,
+      actionUrl: resolveUnitKpiEntryPath(normalizedEmail, form?.period || '2026'),
+      actionLabel: 'Perbaiki & Unggah Ulang',
+      meta: {
+        formId,
+        period: form?.period || '2026',
+        email: normalizedEmail,
+        unit: record.unit,
+        status: 'NEEDS_REVISION',
+        unapproved: true,
+        note: effectiveNote,
+      },
+      actor,
+      sendEmail: true,
+      emailRecipients: [normalizedEmail],
+      emailSubject: `[BATAL SAHKAN KPI ITPLN] Perbaikan Pengajuan Unit ${record.unit || normalizedEmail}`,
+      emailBody: `Yth. Bapak/Ibu PIC ${record.unit || normalizedEmail},\n\nAdmin telah membatalkan status sah pada pengajuan KPI Periode ${form?.period || '2026'} untuk perbaikan dokumen:\nCatatan Admin: "${effectiveNote}"\n\nSilakan masuk ke Portal KPI ITPLN untuk mengunggah perbaikan sebelum data diteruskan ke SPI.`,
     });
   }
 
@@ -2638,7 +2802,7 @@ function writeSpiAuditRecord(nextRecord, actor, auditDetail) {
   }
 
   if (typeof fetch === 'function') {
-    const token = localStorage.getItem('performa_access_token') || '';
+    const token = readActiveAccessToken();
     if (token) {
       fetch('/api/v1/spi/audit', {
         method: 'POST',

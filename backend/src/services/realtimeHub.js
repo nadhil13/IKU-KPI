@@ -1,6 +1,6 @@
 /**
  * Hub Realtime Server-Sent Events (SSE) untuk sinkronisasi instan lintas akun,
- * unit PIC KPI, Otoritas IKU, dan Pusat Kendali Superadmin PRP.
+ * unit kerja KPI, Satuan Pengawasan Internal (SPI), dan Admin.
  */
 import crypto from 'node:crypto';
 import { doesBroadcastMatchUser } from './database.js';
@@ -48,11 +48,14 @@ export function registerSseClient(req, res, user, ip) {
     'X-Accel-Buffering': 'no',
   });
 
+  const userAgent = String(req.headers?.['user-agent'] || '');
   const client = {
     id: clientId,
     res,
     user: user || null,
+    jti: user?.jti || null,
     ip,
+    userAgent,
     connectedAt: new Date().toISOString(),
   };
   clients.set(clientId, client);
@@ -60,9 +63,29 @@ export function registerSseClient(req, res, user, ip) {
 
   sendSseEvent(client, 'connected', {
     clientId,
-    user: user ? { email: user.email, role: user.role, picCodes: user.picCodes || [] } : null,
+    user: user ? { email: user.email, role: user.role, picCodes: user.picCodes || [], jti: user.jti || null } : null,
     connectedAt: client.connectedAt,
   });
+
+  if (user?.email) {
+    const targetEmail = user.email.toLowerCase();
+    const sameAccountClients = [...clients.values()].filter(
+      (c) => c.user?.email && c.user.email.toLowerCase() === targetEmail,
+    );
+    const distinctSessions = new Set(sameAccountClients.map((c) => c.jti || c.id));
+    if (distinctSessions.size > 1) {
+      for (const sibling of sameAccountClients) {
+        const other = sameAccountClients.find((c) => (c.jti || c.id) !== (sibling.jti || sibling.id)) || client;
+        sendSseEvent(sibling, 'session:concurrent', {
+          email: targetEmail,
+          activeCount: distinctSessions.size,
+          ip: other.ip || ip,
+          userAgent: other.userAgent || userAgent,
+          at: new Date().toISOString(),
+        });
+      }
+    }
+  }
 
   const cleanup = () => {
     clients.delete(clientId);
@@ -96,19 +119,52 @@ export function publishRealtimeEvent(eventName, payload, filterFn = null) {
       if (nextStores.prp_kpi_distribution_v1) {
         nextStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(nextStores.prp_kpi_distribution_v1, client.user);
       }
-      if (Array.isArray(nextStores.prp_iku_submissions_v1) && client.user?.role !== 'spi') {
-        nextStores.prp_iku_submissions_v1 = client.user?.role === 'kpi_only'
-          ? []
-          : nextStores.prp_iku_submissions_v1.filter(
-              (r) => String(r?.owner || r?.ownerEmail || '').toLowerCase() === String(client.user?.email || '').toLowerCase(),
-            );
-      }
       clientPayload = { ...payload, stores: nextStores };
     }
     sendSseEvent(client, eventName, clientPayload);
     delivered += 1;
   }
   return delivered;
+}
+
+export function notifyConcurrentLoginByEmail(email, sessionInfo = {}) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return 0;
+  return publishRealtimeEvent(
+    'session:concurrent',
+    {
+      email: cleanEmail,
+      activeCount: Math.max(2, Number(sessionInfo.activeCount) || 2),
+      ip: sessionInfo.ip || '',
+      userAgent: sessionInfo.userAgent || '',
+      jti: sessionInfo.jti || '',
+      at: sessionInfo.at || new Date().toISOString(),
+    },
+    (client) => String(client.user?.email || '').toLowerCase() === cleanEmail,
+  );
+}
+
+export function notifyRevokedSessions(email, keepJti = null) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return 0;
+  let notified = 0;
+  for (const [id, client] of clients.entries()) {
+    if (String(client.user?.email || '').toLowerCase() !== cleanEmail) continue;
+    if (keepJti && client.jti === keepJti) continue;
+    sendSseEvent(client, 'session:revoked', {
+      email: cleanEmail,
+      reason: 'Sesi ini diakhiri dari sesi aktif lain pada akun yang sama.',
+      at: new Date().toISOString(),
+    });
+    try {
+      client.res.end();
+    } catch {
+      // Abaikan
+    }
+    clients.delete(id);
+    notified += 1;
+  }
+  return notified;
 }
 
 export function publishTargetedBroadcastEvent(eventName, broadcast) {

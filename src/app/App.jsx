@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from '../features/auth/context/AuthContext';
 import { useAuth } from '../features/auth/hooks/useAuth';
@@ -9,21 +9,19 @@ import ErrorBoundary from '../shared/components/ErrorBoundary';
 import Home from '../features/landing/pages/Home';
 import Login from '../features/auth/pages/Login';
 
-const AboutIKU = lazy(() => import('../features/landing/pages/AboutIKU'));
 const StrategicFramework = lazy(() => import('../features/landing/pages/StrategicFramework'));
 const Guide = lazy(() => import('../features/landing/pages/Guide'));
 const Glossary = lazy(() => import('../features/landing/pages/Glossary'));
 const Documents = lazy(() => import('../features/landing/pages/Documents'));
 const FAQ = lazy(() => import('../features/landing/pages/FAQ'));
-const IKUList = lazy(() => import('../features/iku/pages/IKUList'));
 
 const Dashboard = lazy(() => import('../features/internal/pages/Dashboard'));
+const UserManual = lazy(() => import('../features/internal/pages/UserManual'));
 const Users = lazy(() => import('../features/internal/pages/Users'));
 const TeamPIC = lazy(() => import('../features/internal/pages/TeamPIC'));
 const Profile = lazy(() => import('../features/internal/pages/Profile'));
 const AdminPRPDashboard = lazy(() => import('../features/internal/pages/AdminPRPDashboard'));
 const PRPGovernance = lazy(() => import('../features/internal/pages/PRPGovernance'));
-const IKUSubmissions = lazy(() => import('../features/iku/pages/IKUSubmissions'));
 
 function RouteLoadingFallback() {
   return (
@@ -41,46 +39,76 @@ function RouteLoadingFallback() {
         letterSpacing: '0.08em',
       }}
     >
-      Memuat modul ruang kerja...
+      Memuat modul ruang kerja KPI...
     </div>
   );
 }
 
-function IkuSubmissionOnly() {
-  const { currentUser } = useAuth();
-  return currentUser?.status !== 'Nonaktif' && ['iku_only', 'dual', 'superadmin_prp'].includes(currentUser?.role)
-    ? <IKUSubmissions /> : <Navigate to={currentUser ? '/internal/profile' : '/login'} replace />;
-}
-
 function AdminOnlyUsers() {
   const { currentUser } = useAuth();
-  return currentUser?.role === 'superadmin_prp' && currentUser?.status !== 'Nonaktif' ? <Users /> : <Navigate to="/internal/profile" replace />;
+  return currentUser?.role === 'superadmin_prp' && currentUser?.status !== 'Nonaktif'
+    ? <Users />
+    : <Navigate to="/internal/profile" replace />;
 }
 
 function SuperadminOnly({ children }) {
   const { currentUser } = useAuth();
-  return currentUser?.role === 'superadmin_prp' && currentUser?.status !== 'Nonaktif' ? children : <Navigate to="/internal/profile" replace />;
+  return currentUser?.role === 'superadmin_prp' && currentUser?.status !== 'Nonaktif'
+    ? children
+    : <Navigate to="/internal/profile" replace />;
+}
+
+function SpiOnly({ children }) {
+  const { currentUser } = useAuth();
+  if (!currentUser || currentUser.status === 'Nonaktif') {
+    return <Navigate to="/login" replace />;
+  }
+  return currentUser.role === 'spi'
+    ? children
+    : <Navigate to="/internal" replace />;
+}
+
+function SpiOrAdmin({ children }) {
+  const { currentUser } = useAuth();
+  if (!currentUser || currentUser.status === 'Nonaktif') {
+    return <Navigate to="/login" replace />;
+  }
+  return ['spi', 'superadmin_prp'].includes(currentUser.role)
+    ? children
+    : <Navigate to="/internal/dashboard" replace />;
 }
 
 function InternalIndex() {
-  const { currentUser, activeContext } = useAuth();
-  if (currentUser?.role === 'superadmin_prp' && activeContext === 'prp') {
+  const { currentUser } = useAuth();
+  if (currentUser?.role === 'superadmin_prp') {
     return <Navigate to="/internal/admin" replace />;
   }
-  return <Dashboard />;
+  if (currentUser?.role === 'spi') {
+    return <Navigate to="/internal/spi-rekap" replace />;
+  }
+  return <Navigate to="/internal/dashboard" replace />;
 }
 
-function KpiWorkspaceRoute() {
-  const { currentUser, activeWorkspace, switchWorkspace } = useAuth();
-  useEffect(() => {
-    if (['dual', 'superadmin_prp'].includes(currentUser?.role) && activeWorkspace !== 'kpi') {
-      switchWorkspace('kpi');
-    }
-  }, [currentUser?.role, activeWorkspace, switchWorkspace]);
-  if (currentUser?.role === 'iku_only') {
-    return <Navigate to="/internal" replace />;
+function KpiUnitInputRoute() {
+  const { currentUser } = useAuth();
+  if (currentUser?.role === 'spi') {
+    return <Navigate to="/internal/spi-kpi" replace />;
   }
-  return <Dashboard />;
+  if (currentUser?.role === 'superadmin_prp') {
+    return <Navigate to="/internal/admin/governance?tab=submissions" replace />;
+  }
+  return <Dashboard mode="unit-input" />;
+}
+
+function KpiUnitDashboardRoute() {
+  const { currentUser } = useAuth();
+  if (currentUser?.role === 'spi') {
+    return <Navigate to="/internal/spi-rekap" replace />;
+  }
+  if (currentUser?.role === 'superadmin_prp') {
+    return <Navigate to="/internal/admin" replace />;
+  }
+  return <Dashboard mode="unit-dashboard" />;
 }
 
 function App() {
@@ -90,32 +118,34 @@ function App() {
         <ErrorBoundary>
           <Suspense fallback={<RouteLoadingFallback />}>
             <Routes>
-            {/* Public Routes */}
-            <Route path="/" element={<PublicLayout />}>
-              <Route index element={<Home />} />
-              <Route path="about" element={<AboutIKU />} />
-              <Route path="framework" element={<StrategicFramework />} />
-              <Route path="guide" element={<Guide />} />
-              <Route path="glossary" element={<Glossary />} />
-              <Route path="documents" element={<Documents />} />
-              <Route path="faq" element={<FAQ />} />
-              <Route path="iku-list" element={<IKUList />} />
-            </Route>
+              {/* Public Routes (Khusus KPI) */}
+              <Route path="/" element={<PublicLayout />}>
+                <Route index element={<Home />} />
+                <Route path="about" element={<Navigate to="/framework" replace />} />
+                <Route path="framework" element={<StrategicFramework />} />
+                <Route path="guide" element={<Guide />} />
+                <Route path="glossary" element={<Glossary />} />
+                <Route path="documents" element={<Documents />} />
+                <Route path="faq" element={<FAQ />} />
+              </Route>
 
-            <Route path="/login" element={<Login />} />
+              <Route path="/login" element={<Login />} />
 
-            {/* Internal Routes */}
-            <Route path="/internal" element={<InternalLayout />}>
-              <Route index element={<InternalIndex />} />
-              <Route path="kpi" element={<KpiWorkspaceRoute />} />
-              <Route path="iku-submissions" element={<IkuSubmissionOnly />} />
-              <Route path="admin" element={<SuperadminOnly><AdminPRPDashboard /></SuperadminOnly>} />
-              <Route path="admin/governance" element={<SuperadminOnly><PRPGovernance /></SuperadminOnly>} />
-              <Route path="users" element={<AdminOnlyUsers />} />
-              <Route path="team" element={<TeamPIC />} />
-              <Route path="documents" element={<Documents />} />
-              <Route path="profile" element={<Profile />} />
-            </Route>
+              {/* Internal Routes (Khusus KPI) */}
+              <Route path="/internal" element={<InternalLayout />}>
+                <Route index element={<InternalIndex />} />
+                <Route path="guide" element={<UserManual />} />
+                <Route path="dashboard" element={<KpiUnitDashboardRoute />} />
+                <Route path="kpi" element={<KpiUnitInputRoute />} />
+                <Route path="spi-kpi" element={<SpiOnly><Dashboard mode="spi-input" /></SpiOnly>} />
+                <Route path="spi-rekap" element={<SpiOrAdmin><Dashboard mode="spi-rekap" /></SpiOrAdmin>} />
+                <Route path="admin" element={<SuperadminOnly><AdminPRPDashboard /></SuperadminOnly>} />
+                <Route path="admin/governance" element={<SuperadminOnly><PRPGovernance /></SuperadminOnly>} />
+                <Route path="users" element={<AdminOnlyUsers />} />
+                <Route path="team" element={<TeamPIC />} />
+                <Route path="documents" element={<Documents />} />
+                <Route path="profile" element={<Profile />} />
+              </Route>
 
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

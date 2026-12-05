@@ -19,9 +19,8 @@ import './Profile.css';
 gsap.registerPlugin(ScrollTrigger);
 
 const accessRows = [
-  { label: 'Modul 8 IKU Kementerian', key: 'iku' },
-  { label: 'Modul KPI Unit & Fakultas', key: 'kpi' },
-  { label: 'Tata Kelola & Manajemen Pengguna', key: 'admin' },
+  { label: 'Modul KPI Unit Kerja & Bukti Eviden', key: 'kpi' },
+  { label: 'Tata Kelola Admin & Manajemen Pengguna', key: 'admin' },
 ];
 
 export default function Profile() {
@@ -217,7 +216,7 @@ export default function Profile() {
           <div className="profile-note">
             <KeyRound size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
             <span>
-              Kebijakan isolasi akses ditetapkan berdasarkan kredensial peran sesi dan dikelola terpusat oleh Superadmin PRP.
+              Kebijakan isolasi akses ditetapkan berdasarkan peran akun sesi dan dikelola terpusat oleh Admin.
             </span>
           </div>
         </article>

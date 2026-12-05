@@ -4,6 +4,8 @@
  * ke bilah status / layar kunci perangkat selama pengguna masih dalam sesi login aktif.
  */
 
+import { readTabSessionUser, readTabAccessToken } from './sessionIsolation.js';
+
 const PWA_STATE_EVENT = 'performa-pwa-state-updated';
 const APP_UPDATE_EVENT = 'performa-app-update-available';
 const NOTIF_PREF_KEY = 'performa_os_notif_enabled';
@@ -202,10 +204,8 @@ export async function syncWebPushSubscription({ force = false } = {}) {
   if (!force && Date.now() - lastPushSyncAt < 300000) return null;
 
   try {
-    const token = localStorage.getItem('performa_access_token')
-      || localStorage.getItem('prp_access_token')
-      || '';
-    const activeUser = JSON.parse(localStorage.getItem('performa_user') || 'null');
+    const token = readTabAccessToken();
+    const activeUser = readTabSessionUser();
     if (!token || !activeUser?.email) return null;
 
     let reg = swRegistration;
@@ -255,7 +255,7 @@ export function bindAutomaticNotificationActivation() {
 
   const syncIfAlreadyGranted = () => {
     try {
-      const activeUser = JSON.parse(localStorage.getItem('performa_user') || 'null');
+      const activeUser = readTabSessionUser();
       if (!activeUser?.email) return;
       if (Notification.permission === 'granted' && isOsNotificationEnabledByUser()) {
         syncWebPushSubscription();
@@ -406,7 +406,7 @@ export async function dispatchOsNotification({
   // Pastikan hanya mengirim notifikasi selama pengguna masih login (kecuali uji paksa)
   if (!force) {
     try {
-      const activeUser = JSON.parse(localStorage.getItem('performa_user') || 'null');
+      const activeUser = readTabSessionUser();
       if (!activeUser?.email) return false;
     } catch {
       return false;

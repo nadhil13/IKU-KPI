@@ -47,25 +47,26 @@ export const readSystemConfig = () => read(CONFIG_KEY, {
   submissionDeadline: '',
   evidenceRequired: true,
   maintenanceMode: false,
+  maintenanceMessage: 'Portal KPI ITPLN sedang menjalani pemeliharaan terjadwal oleh Admin. Silakan coba kembali beberapa saat lagi.',
 });
 
-export const saveSystemConfig = (patch, actor = 'Superadmin PRP') => {
+export const saveSystemConfig = (patch, actor = 'Admin') => {
   const next = { ...readSystemConfig(), ...patch, updatedAt: new Date().toISOString(), updatedBy: actor };
   localStorage.setItem(CONFIG_KEY, JSON.stringify(next));
   notifyAdminUpdated();
-  writeAudit('KONFIGURASI_SISTEM', 'Konfigurasi sistem diperbarui', actor);
+  writeAudit('KONFIGURASI_SISTEM', `Konfigurasi sistem diperbarui${patch.maintenanceMode !== undefined ? ` (Mode Pemeliharaan: ${patch.maintenanceMode ? 'AKTIF' : 'NONAKTIF'})` : ''}`, actor);
   return next;
 };
 
 export const readOrganization = () => read(ORG_KEY, { units: [], faculties: [], bureaus: [], teams: [] });
-export const saveOrganization = (organization, actor = 'Superadmin PRP') => {
+export const saveOrganization = (organization, actor = 'Admin') => {
   localStorage.setItem(ORG_KEY, JSON.stringify(organization));
   notifyAdminUpdated();
   writeAudit('STRUKTUR_ORGANISASI', 'Struktur unit/fakultas/biro/tim diperbarui', actor);
   return organization;
 };
 
-export const seedDefaultOrganization = (actor = 'Superadmin PRP') => {
+export const seedDefaultOrganization = (actor = 'Admin') => {
   const current = readOrganization();
   const merged = {
     units: [...new Set([...(current.units || []), ...DEFAULT_ITPLN_ORGANIZATION.units])],
@@ -76,7 +77,7 @@ export const seedDefaultOrganization = (actor = 'Superadmin PRP') => {
   return saveOrganization(merged, actor);
 };
 
-export const writeAudit = (action, detail, actor = 'Superadmin PRP') => {
+export const writeAudit = (action, detail, actor = 'Admin') => {
   const entries = read(AUDIT_KEY, []);
   const entry = { id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, action, detail, actor, at: new Date().toISOString() };
   localStorage.setItem(AUDIT_KEY, JSON.stringify([entry, ...entries].slice(0, 500)));
@@ -85,7 +86,7 @@ export const writeAudit = (action, detail, actor = 'Superadmin PRP') => {
 };
 export const readAudit = () => read(AUDIT_KEY, []);
 
-export const resetUserPassword = (user, actor = 'Superadmin PRP') => {
+export const resetUserPassword = (user, actor = 'Admin') => {
   const bytes = crypto.getRandomValues(new Uint8Array(Math.max(16, minimumPasswordLength())));
   const temporaryPassword = Array.from(bytes, (byte) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[byte & 63]).join('');
   const users = read('prp_users', []);

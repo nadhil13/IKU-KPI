@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import {
   Check, ExternalLink, Eye, Download, FileText, Image as ImageIcon,
   Link2, Search, ShieldCheck, X, Layers, History, CheckCircle2,
-  Save, FolderDown, PenLine, Send, MessageSquareWarning, Trash2, Plus, Lock, Unlock,
+  Save, FolderDown, PenLine, Send, MessageSquareWarning, Trash2, Plus, Lock, Unlock, Undo2, FileSpreadsheet, Printer,
 } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { KPI_SECTIONS_CONFIG } from '../kpiTemplateConfig';
@@ -17,6 +17,7 @@ import {
   readUnitDraft,
   readUnitEvidence,
   reviewUnitKpi,
+  unapproveUnitKpi,
   reviewUnitEvidence,
   addUnitEvidenceByAdmin,
   updateUnitEvidenceByAdmin,
@@ -34,14 +35,15 @@ import {
   MAX_EVIDENCE_FILE_BYTES,
   ALLOWED_EVIDENCE_MIME_TYPES,
 } from '../kpiWorkflowStore';
-import { formatIndonesianNumber } from '../kpiSchema';
+import { computeKpiItem, formatIndonesianNumber } from '../kpiSchema';
+import { downloadKpiExcelViaBackend, downloadKpiPdfViaBackend } from '../../../lib/reportClient';
 import { readAudit } from '../../internal/adminStore';
 
 const labels = {
   EMPTY: 'Belum mengirim',
   DRAFT: 'Sedang dikerjakan (Draft)',
-  SUBMITTED: 'Dikirim ke pusat',
-  APPROVED: 'Disetujui PRP',
+  SUBMITTED: 'Menunggu review Admin',
+  APPROVED: 'Disahkan Admin',
   NEEDS_REVISION: 'Perlu revisi / buka kembali',
   REJECTED: 'Ditolak',
   LOCKED: 'Dikunci final',
@@ -57,13 +59,18 @@ const badgeFor = (status) => {
 };
 
 const actionLabels = {
-  APPROVED: 'Setujui Submission',
+  APPROVED: 'Sahkan Pengajuan',
   NEEDS_REVISION: 'Minta Revisi',
-  REJECTED: 'Tolak Submission',
+  REJECTED: 'Tolak Pengajuan',
   LOCKED: 'Kunci Final',
 };
 
-const actionLabel = (from, to) => (from === 'LOCKED' && to === 'NEEDS_REVISION' ? 'Buka Kembali (Unlock)' : (actionLabels[to] || labels[to]));
+const actionLabel = (from, to) => {
+  if ((from === 'APPROVED' || from === 'LOCKED') && to === 'NEEDS_REVISION') {
+    return 'Batal Sahkan';
+  }
+  return actionLabels[to] || labels[to];
+};
 
 function formatBytes(bytes) {
   const n = Number(bytes) || 0;
@@ -132,9 +139,12 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     };
   }, []);
 
-  const periodsWithStatus = useMemo(() => listKpiPeriodsWithStatus(state), [state]);
+  const periodsWithStatus = useMemo(
+    () => listKpiPeriodsWithStatus(state).filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))),
+    [state],
+  );
   const [selectedPeriod, setSelectedPeriod] = useState(() => {
-    const pList = listKpiPeriodsWithStatus(state);
+    const pList = listKpiPeriodsWithStatus(state).filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
     const active = pList.find((p) => p.inputOpen || p.status === 'Active');
     return active?.year || active?.id || '2026';
   });
@@ -200,8 +210,18 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     const draftCount = statuses.filter((u) => u.status === 'DRAFT' || u.status === 'NEEDS_REVISION').length;
     const totalEvidence = statuses.reduce((sum, u) => sum + u.evidenceCount, 0);
     const verifiedEvidence = statuses.reduce((sum, u) => sum + u.verifiedEvidenceCount, 0);
-    return { submittedCount, approvedCount, draftCount, totalEvidence, verifiedEvidence };
-  }, [integratedBoard]);
+    let belowTargetCount = 0;
+    (latestForm?.sections || []).forEach((sec) => {
+      if (sec.isPenaltySection) return;
+      (sec.items || []).forEach((it) => {
+        const res = computeKpiItem(it, integratedBoard.values || {}, false, latestForm.sections);
+        if (res.ratioPercent !== null && res.ratioPercent < 100) {
+          belowTargetCount += 1;
+        }
+      });
+    });
+    return { submittedCount, approvedCount, draftCount, totalEvidence, verifiedEvidence, belowTargetCount };
+  }, [integratedBoard, latestForm]);
 
   const resolvedBoardMode = boardViewMode === 'auto'
     ? ((boardMetrics?.approvedCount || 0) > 0 ? 'confirmed' : 'live')
@@ -347,6 +367,56 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 type="button"
                 className="ent-btn"
                 style={{ minHeight: '44px' }}
+                onClick={async () => {
+                  try {
+                    await downloadKpiPdfViaBackend({
+                      period: latestForm.period,
+                      confirmedOnly: resolvedBoardMode === 'confirmed',
+                      title: `Laporan Evaluasi KPI ITPLN Periode ${latestForm.period}`,
+                      unitLabel: resolvedBoardMode === 'confirmed' ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live',
+                      sections: latestForm.sections,
+                      values: activeBoard.values,
+                      notes: activeBoard.notes,
+                      evidence: Object.values(activeBoard.evidenceByItem || {}).flat(),
+                    });
+                    setSavedNotice('Lembar laporan PDF berhasil diekspor dari backend.');
+                  } catch (err) {
+                    setError(err.message || 'Gagal mengekspor PDF.');
+                  }
+                }}
+              >
+                <Printer size={14} />
+                <span>Ekspor PDF</span>
+              </button>
+              <button
+                type="button"
+                className="ent-btn"
+                style={{ minHeight: '44px' }}
+                onClick={async () => {
+                  try {
+                    await downloadKpiExcelViaBackend({
+                      period: latestForm.period,
+                      confirmedOnly: resolvedBoardMode === 'confirmed',
+                      title: `Rekapitulasi KPI ITPLN Periode ${latestForm.period}`,
+                      unitLabel: resolvedBoardMode === 'confirmed' ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live',
+                      sections: latestForm.sections,
+                      values: activeBoard.values,
+                      notes: activeBoard.notes,
+                      evidence: Object.values(activeBoard.evidenceByItem || {}).flat(),
+                    });
+                    setSavedNotice('Rekapitulasi Excel berhasil diunduh.');
+                  } catch (err) {
+                    setError(err.message || 'Gagal mengekspor Excel.');
+                  }
+                }}
+              >
+                <FileSpreadsheet size={14} />
+                <span>Ekspor Excel</span>
+              </button>
+              <button
+                type="button"
+                className="ent-btn"
+                style={{ minHeight: '44px' }}
                 onClick={() => setShowEvidenceVault((prev) => !prev)}
               >
                 <FolderDown size={15} />
@@ -403,11 +473,16 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
 
             <div style={{ paddingLeft: '0.75rem', borderLeft: '2px solid #D8E4EA' }}>
               <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                Verifikasi Bukti Capaian
+                Verifikasi Bukti &amp; Evaluasi Target 100%
               </div>
-              <div style={{ fontSize: '1.35rem', fontWeight: 800, fontFamily: 'Outfit, sans-serif', color: '#14532D', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}>
-                {boardMetrics.verifiedEvidence} / {boardMetrics.totalEvidence} <span style={{ fontSize: '0.82rem', color: '#475569', fontWeight: 600 }}>Terverifikasi</span>
+              <div style={{ fontSize: '1.15rem', fontWeight: 800, fontFamily: 'Outfit, sans-serif', color: '#14532D', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}>
+                {boardMetrics.verifiedEvidence} / {boardMetrics.totalEvidence} <span style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 600 }}>Bukti Sah</span>
               </div>
+              {boardMetrics.belowTargetCount > 0 && (
+                <div style={{ fontSize: '0.71rem', fontWeight: 700, color: '#B91C1C', marginTop: '0.2rem' }}>
+                  {boardMetrics.belowTargetCount} indikator &lt; 100% (Perlu Evaluasi)
+                </div>
+              )}
             </div>
           </div>
 
@@ -439,17 +514,17 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                       >
                         {renbangStatus.isValidated100 ? <CheckCircle2 size={14} /> : <Lock size={14} />}
                         {renbangStatus.isValidated100
-                          ? 'Status Pengesahan Final Renbang: Tervalidasi 100%'
-                          : 'Status Pengesahan Final Renbang: Dalam Proses Konsolidasi'}
+                          ? 'Status Pengesahan Final Admin: Tervalidasi 100%'
+                          : 'Status Pengesahan Final Admin: Dalam Proses Konsolidasi'}
                       </span>
                       <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#072534', fontVariantNumeric: 'tabular-nums' }}>
-                        · Progres persetujuan: {renbangStatus.validatedUnits}/{renbangStatus.totalUnits} Unit ({renbangStatus.progressPercent}%)
+                        · Progres pengesahan: {renbangStatus.validatedUnits}/{renbangStatus.totalUnits} Unit ({renbangStatus.progressPercent}%)
                       </span>
                     </div>
                     <span style={{ fontSize: '0.75rem', color: '#334155' }}>
                       {renbangStatus.isValidated100
-                        ? 'Seluruh pengajuan KPI periode ini telah disahkan final oleh Renbang/PRP. Auditor pada menu Verifikasi SPI memantau data dan evidence secara Read-Only.'
-                        : 'Setujui pengajuan unit kerja atau klik tombol pengesahan final di kanan untuk menetapkan status Validasi Final 100% periode ini.'}
+                        ? 'Seluruh pengajuan KPI periode ini telah disahkan Admin. Data tervalidasi dan bukti dukung telah diteruskan ke akun SPI.'
+                        : 'Hanya unit yang sudah disahkan Admin yang tampil di akun SPI. Gunakan tombol Batal Sahkan jika ada unit yang perlu memperbaiki berkas.'}
                     </span>
                   </div>
 
@@ -461,32 +536,32 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           onClick={() => mutate(() => {
                             setRenbangFinalValidation(latestForm.id, true, currentUser, {
                               approveAllSubmitted: true,
-                              note: 'Validasi Final 100% disahkan oleh Admin Renbang / PRP',
+                              note: 'Validasi Final 100% disahkan oleh Admin',
                             });
                             setState(readKpiWorkflow());
-                            setSavedNotice('Validasi Final 100% Renbang berhasil disahkan untuk periode aktif.');
+                            setSavedNotice('Pengesahan Final 100% berhasil ditetapkan oleh Admin untuk periode aktif.');
                           })}
                           className="ent-btn ent-btn-teal"
                           style={{ minHeight: '44px' }}
                         >
                           <CheckCircle2 size={15} />
-                          <span>Sahkan Validasi Final 100% Renbang</span>
+                          <span>Sahkan Seluruh Pengajuan Terkirim</span>
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={() => mutate(() => {
                             setRenbangFinalValidation(latestForm.id, false, currentUser, {
-                              note: 'Status validasi final dibuka kembali oleh Renbang/PRP',
+                              note: 'Status pengesahan final periode dibatalkan oleh Admin',
                             });
                             setState(readKpiWorkflow());
-                            setSavedNotice('Status Validasi Final 100% dibuka kembali untuk penyesuaian unit.');
+                            setSavedNotice('Pengesahan Final periode dibatalkan untuk penyesuaian kembali.');
                           })}
                           className="ent-btn"
                           style={{ minHeight: '44px', borderColor: '#B91C1C', color: '#B91C1C', background: '#FFFFFF' }}
                         >
-                          <Unlock size={15} />
-                          <span>Buka Kembali Pengesahan Final</span>
+                          <Undo2 size={15} />
+                          <span>Batal Sahkan Rekapitulasi Periode</span>
                         </button>
                       )}
                     </div>
@@ -712,8 +787,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       <div className="gov-table">
         <div className="gov-table-head">
           <div>
-            <h2>Monitoring Submission &amp; Verifikasi Bukti KPI Unit Kerja</h2>
-            <span>Pantau status pengiriman per akun PIC, verifikasi berkas PDF/gambar atau tautan Drive, dan tetapkan persetujuan PRP</span>
+            <h2>Pusat Review Tata Kelola Isian &amp; Pengesahan KPI Unit</h2>
+            <span>Periksa isian per baris, beri catatan koreksi dokumen bukti, sahkan pengajuan ke SPI, atau batalkan pengesahan (Batal Sahkan)</span>
           </div>
         </div>
 
@@ -766,7 +841,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
           </div>
         )}
 
-        {[...state.forms].reverse().map((f) => {
+        {[...state.forms].reverse().filter((f) => !/\b2027\b/.test(String(f.period || ''))).map((f) => {
           const unitEntries = f.units
             .filter((u) => `${u.name} ${u.email} ${(u.picCodes || []).join(' ')} ${f.period}`.toLowerCase().includes(search.toLowerCase()))
             .map((u) => {
@@ -776,8 +851,9 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               const effectiveStatus = r?.status || (d || evList.length > 0 ? 'DRAFT' : 'EMPTY');
               if (filter && effectiveStatus !== filter) return null;
 
+              const isSpiUnit = u.email?.toLowerCase() === 'spi@itpln.ac.id';
               const assignedCount = getEditableItemsForUser(f, {
-                role: 'kpi_only',
+                role: isSpiUnit ? 'spi' : 'kpi_only',
                 status: 'Aktif',
                 email: u.email,
                 picCodes: u.picCodes,
@@ -862,14 +938,39 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           {r ? `${formatIndonesianNumber(r.totalScore, 2)} Poin` : '-'}
                         </td>
                         <td style={{ padding: '0.75rem 0.85rem', textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="gov-button"
-                            onClick={() => updateSelected({ formId: f.id, email: u.email })}
-                          >
-                            <PenLine size={13} />
-                            <span>{r ? 'Tinjau, Edit & Revisi' : 'Kelola & Edit Unit'}</span>
-                          </button>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                            {(effectiveStatus === 'APPROVED' || effectiveStatus === 'LOCKED') && (
+                              <button
+                                type="button"
+                                className="gov-button"
+                                style={{ minHeight: '44px', borderColor: '#B91C1C', color: '#B91C1C', background: '#FEF2F2' }}
+                                onClick={() => setPendingUnlock({
+                                  formId: f.id,
+                                  email: u.email,
+                                  status: 'NEEDS_REVISION',
+                                  isUnapprove: true,
+                                  title: 'Batal Sahkan Pengajuan KPI Unit',
+                                  message: `Batalkan status sah untuk ${u.name} (${u.email})? Data unit ini akan langsung ditarik dari tampilan SPI agar unit dapat mengunggah perbaikan berkas bukti.`,
+                                  confirmLabel: 'Ya, Batal Sahkan',
+                                  danger: true,
+                                  nextNote: 'Pengesahan dibatalkan oleh Admin untuk perbaikan berkas bukti dukung.',
+                                  pendingEdits: null,
+                                })}
+                              >
+                                <Undo2 size={13} />
+                                <span>Batal Sahkan</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="gov-button"
+                              style={{ minHeight: '44px' }}
+                              onClick={() => updateSelected({ formId: f.id, email: u.email })}
+                            >
+                              <PenLine size={13} />
+                              <span>{r ? 'Tinjau, Edit & Revisi' : 'Kelola & Edit Unit'}</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -953,15 +1054,39 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                         <strong>{r ? `${formatIndonesianNumber(r.totalScore, 2)} Poin` : 'Belum ada skor'}</strong>
                         {' · '}Bukti {verifiedCount}/{evList.length}
                       </div>
-                      <button
-                        type="button"
-                        className="gov-button"
-                        style={{ minHeight: '44px' }}
-                        onClick={() => updateSelected({ formId: f.id, email: u.email })}
-                      >
-                        <PenLine size={13} />
-                        <span>{r ? 'Tinjau, Edit & Revisi' : 'Kelola & Edit Unit'}</span>
-                      </button>
+                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        {(effectiveStatus === 'APPROVED' || effectiveStatus === 'LOCKED') && (
+                          <button
+                            type="button"
+                            className="gov-button"
+                            style={{ minHeight: '44px', borderColor: '#B91C1C', color: '#B91C1C', background: '#FEF2F2' }}
+                            onClick={() => setPendingUnlock({
+                              formId: f.id,
+                              email: u.email,
+                              status: 'NEEDS_REVISION',
+                              isUnapprove: true,
+                              title: 'Batal Sahkan Pengajuan KPI Unit',
+                              message: `Batalkan status sah untuk ${u.name} (${u.email})? Data unit ini akan ditarik dari tampilan SPI agar unit dapat memperbaiki berkas bukti.`,
+                              confirmLabel: 'Ya, Batal Sahkan',
+                              danger: true,
+                              nextNote: 'Pengesahan dibatalkan oleh Admin untuk perbaikan berkas bukti dukung.',
+                              pendingEdits: null,
+                            })}
+                          >
+                            <Undo2 size={13} />
+                            <span>Batal Sahkan</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="gov-button"
+                          style={{ minHeight: '44px' }}
+                          onClick={() => updateSelected({ formId: f.id, email: u.email })}
+                        >
+                          <PenLine size={13} />
+                          <span>{r ? 'Tinjau, Edit & Revisi' : 'Kelola & Edit Unit'}</span>
+                        </button>
+                      </div>
                     </div>
                   </article>
                 ))
@@ -1037,8 +1162,9 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         };
         const unitDisplayName = record?.unit || draft?.unit || unitMeta.name || targetEmail;
         const unitPicCodes = record?.picCodes || draft?.picCodes || unitMeta.picCodes || [];
+        const isSpiTarget = targetEmail?.toLowerCase() === 'spi@itpln.ac.id';
         const unitAssignedCount = record?.assignedIndicatorIds?.length
-          ?? getEditableItemsForUser(form, { role: 'kpi_only', status: 'Aktif', email: targetEmail, picCodes: unitPicCodes, unit: unitDisplayName }).length;
+          ?? getEditableItemsForUser(form, { role: isSpiTarget ? 'spi' : 'kpi_only', status: 'Aktif', email: targetEmail, picCodes: unitPicCodes, unit: unitDisplayName }).length;
         const activeUnitStatus = record?.status || (draft ? 'DRAFT' : 'EMPTY');
         const unitInitialValues = { ...(draft?.values || {}), ...(record?.values || {}) };
         const unitInitialNotes = { ...(draft?.notes || {}), ...(record?.notes || {}) };
@@ -1061,26 +1187,29 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         };
 
         const runUnitTransition = (status) => {
-          if (status === 'LOCKED' || status === 'REJECTED' || record?.status === 'LOCKED') {
-            const isUnlock = record?.status === 'LOCKED';
+          const isUnapproveAction = (record?.status === 'APPROVED' || record?.status === 'LOCKED') && status === 'NEEDS_REVISION';
+          if (isUnapproveAction || status === 'LOCKED' || status === 'REJECTED') {
             setPendingUnlock({
               formId: form.id,
               email: targetEmail,
               status,
-              isUnlock,
-              title: isUnlock
-                ? 'Buka Kunci Submission KPI'
+              isUnapprove: isUnapproveAction,
+              isUnlock: record?.status === 'LOCKED',
+              title: isUnapproveAction
+                ? 'Batal Sahkan Pengajuan KPI Unit'
                 : status === 'LOCKED'
-                  ? 'Kunci Final Submission KPI'
-                  : 'Tolak Submission KPI Unit',
-              message: isUnlock
-                ? `Buka kembali submission yang sudah dikunci untuk ${targetEmail}? Unit dapat mengubah data capaian lagi.`
+                  ? 'Kunci Final Pengajuan KPI'
+                  : 'Tolak Pengajuan KPI Unit',
+              message: isUnapproveAction
+                ? `Batalkan status sah untuk ${unitDisplayName} (${targetEmail})? Data unit akan disembunyikan kembali dari SPI dan draf dibuka untuk perbaikan berkas bukti.`
                 : status === 'LOCKED'
-                  ? `Kunci final submission milik ${unitDisplayName} (${targetEmail})? Setelah dikunci final, unit tidak dapat mengubah isian kecuali dibuka kembali oleh Admin PRP.`
-                  : `Tolak submission milik ${unitDisplayName} (${targetEmail}) dengan catatan: "${note || '-'}"?`,
-              confirmLabel: isUnlock ? 'Ya, Buka Kunci' : status === 'LOCKED' ? 'Ya, Kunci Final' : 'Ya, Tolak Submission',
-              danger: status === 'REJECTED',
-              nextNote: note || (isUnlock ? 'Submission dibuka kembali oleh PRP' : 'Disetujui dan dikunci final oleh PRP'),
+                  ? `Kunci final pengajuan milik ${unitDisplayName} (${targetEmail})? Setelah dikunci final, unit tidak dapat mengubah isian kecuali dibatalkan pengesahannya oleh Admin.`
+                  : `Tolak pengajuan milik ${unitDisplayName} (${targetEmail}) dengan catatan: "${note || '-'}"?`,
+              confirmLabel: isUnapproveAction ? 'Ya, Batal Sahkan' : status === 'LOCKED' ? 'Ya, Kunci Final' : 'Ya, Tolak Pengajuan',
+              danger: isUnapproveAction || status === 'REJECTED',
+              nextNote: note.trim() || (isUnapproveAction
+                ? 'Pengesahan dibatalkan oleh Admin untuk perbaikan berkas bukti dukung.'
+                : 'Disahkan dan dikunci final oleh Admin'),
               pendingEdits: adminUnitEdits,
             });
             return;
@@ -1092,7 +1221,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 notes: adminUnitEdits.notes,
               });
             }
-            reviewUnitKpi(form.id, targetEmail, status, note || 'Disetujui dan terverifikasi oleh PRP', currentUser);
+            reviewUnitKpi(form.id, targetEmail, status, note || 'Disahkan dan terverifikasi oleh Admin', currentUser);
             setAdminUnitEdits(null);
             setSavedNotice(`Status unit ${unitDisplayName} diperbarui ke ${labels[status] || status}.`);
           });
@@ -1265,22 +1394,30 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           </button>
                         </>
                       ) : (
-                        (KPI_TRANSITIONS[record.status] || []).filter((s) => s !== 'SUBMITTED').map((status) => (
-                          <button
-                            key={status}
-                            type="button"
-                            className={`ent-btn ${status === 'APPROVED' ? 'ent-btn-teal' : status === 'LOCKED' ? 'ent-btn-primary' : ''}`}
-                            style={{ minHeight: '44px' }}
-                            disabled={(status === 'APPROVED' && !complete) || (status !== 'APPROVED' && status !== 'LOCKED' && !note.trim())}
-                            onClick={() => runUnitTransition(status)}
-                          >
-                            {status === 'APPROVED' && <Check size={14} />}
-                            {status === 'LOCKED' && <Lock size={14} />}
-                            {status === 'NEEDS_REVISION' && (record.status === 'LOCKED' ? <Unlock size={14} /> : <MessageSquareWarning size={14} />)}
-                            {status === 'REJECTED' && <X size={14} />}
-                            <span>{actionLabel(record.status, status)}</span>
-                          </button>
-                        ))
+                        (KPI_TRANSITIONS[record.status] || []).filter((s) => s !== 'SUBMITTED').map((status) => {
+                          const isUnapproveBtn = (record.status === 'APPROVED' || record.status === 'LOCKED') && status === 'NEEDS_REVISION';
+                          const isDisabled = (status === 'APPROVED' && !complete)
+                            || (!isUnapproveBtn && status !== 'APPROVED' && status !== 'LOCKED' && !note.trim());
+                          return (
+                            <button
+                              key={status}
+                              type="button"
+                              className={`ent-btn ${status === 'APPROVED' ? 'ent-btn-teal' : status === 'LOCKED' ? 'ent-btn-primary' : ''}`}
+                              style={{
+                                minHeight: '44px',
+                                ...(isUnapproveBtn ? { borderColor: '#B91C1C', color: '#B91C1C', background: '#FEF2F2' } : null),
+                              }}
+                              disabled={isDisabled}
+                              onClick={() => runUnitTransition(status)}
+                            >
+                              {status === 'APPROVED' && <Check size={14} />}
+                              {status === 'LOCKED' && <Lock size={14} />}
+                              {status === 'NEEDS_REVISION' && (isUnapproveBtn ? <Undo2 size={14} /> : <MessageSquareWarning size={14} />)}
+                              {status === 'REJECTED' && <X size={14} />}
+                              <span>{actionLabel(record.status, status)}</span>
+                            </button>
+                          );
+                        })
                       )}
 
                       {(record || draft || unitEvidenceList.length > 0) && (
@@ -1895,9 +2032,21 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               >
                 {pendingUnlock.title || 'Buka Kunci Submission KPI'}
               </h3>
-              <p style={{ margin: '0 0 1.15rem', fontSize: '0.84rem', lineHeight: 1.55, color: '#334155' }}>
+              <p style={{ margin: '0 0 0.85rem', fontSize: '0.84rem', lineHeight: 1.55, color: '#334155' }}>
                 {pendingUnlock.message || `Buka kembali submission yang sudah dikunci untuk ${pendingUnlock.email}?`}
               </p>
+              {pendingUnlock.isUnapprove && (
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginBottom: '1rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
+                  Catatan Perbaikan untuk Unit
+                  <textarea
+                    className="ent-textarea"
+                    rows={3}
+                    value={pendingUnlock.nextNote || ''}
+                    onChange={(e) => setPendingUnlock((prev) => ({ ...prev, nextNote: e.target.value }))}
+                    placeholder="Jelaskan berkas bukti yang perlu diperbaiki..."
+                  />
+                </label>
+              )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', flexWrap: 'wrap' }}>
                 <button type="button" className="ent-btn" style={{ minHeight: '44px' }} onClick={() => setPendingUnlock(null)}>
                   <X size={14} /> Batal
@@ -1919,13 +2068,18 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           notes: target.pendingEdits.notes,
                         });
                       }
-                      reviewUnitKpi(target.formId, target.email, target.status, target.nextNote, currentUser);
+                      if (target.isUnapprove) {
+                        unapproveUnitKpi(target.formId, target.email, target.nextNote, currentUser);
+                        setSavedNotice(`Pengesahan unit ${target.email} dibatalkan dan ditarik dari SPI.`);
+                      } else {
+                        reviewUnitKpi(target.formId, target.email, target.status, target.nextNote, currentUser);
+                      }
                       setAdminUnitEdits(null);
                     });
                   }}
                 >
-                  {pendingUnlock.danger ? <X size={14} /> : <Check size={14} />}
-                  <span>{pendingUnlock.confirmLabel || 'Ya, Buka Kunci'}</span>
+                  {pendingUnlock.isUnapprove ? <Undo2 size={14} /> : pendingUnlock.danger ? <X size={14} /> : <Check size={14} />}
+                  <span>{pendingUnlock.confirmLabel || 'Ya, Lanjutkan'}</span>
                 </button>
               </div>
             </div>

@@ -194,7 +194,7 @@ export default function TeamPIC() {
       existingCodes.add(pic.code.toLowerCase());
       addedCount += 1;
     });
-    saveOrganization(next, currentUser?.email || currentUser?.name || 'Superadmin PRP');
+    saveOrganization(next, currentUser?.email || currentUser?.name || 'Admin');
     setOrganization(next);
     setMessage(
       addedCount > 0
@@ -369,7 +369,7 @@ export default function TeamPIC() {
 
       {!canEdit && (
         <div className="tp-readonly">
-          <ShieldCheck size={16} /> Mode baca direktori. Pengelolaan struktur organisasi dikhususkan bagi otoritas Superadmin PRP.
+          <ShieldCheck size={16} /> Mode baca direktori. Pengelolaan struktur organisasi dikhususkan bagi otoritas Admin.
         </div>
       )}
 
@@ -554,7 +554,7 @@ export default function TeamPIC() {
                 ? 'Gunakan kata kunci pencarian yang berbeda atau atur ulang filter kategori struktur organisasi.'
                 : canEdit
                   ? 'Gunakan tombol di bawah untuk memuat seluruh 22 master unit kerja dan kode PIC resmi ITPLN.'
-                  : 'Struktur organisasi dan penugasan master PIC belum dipublikasikan oleh Superadmin PRP.'}
+                  : 'Struktur organisasi dan penugasan master PIC belum dipublikasikan oleh Admin.'}
             </p>
             {rows.length > 0 && (query || filter !== 'all') && (
               <div style={{ marginTop: '0.9rem' }}>

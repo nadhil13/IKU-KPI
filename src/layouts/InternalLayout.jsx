@@ -7,11 +7,9 @@ import {
   LogOut,
   Menu,
   X,
-  FileText,
   ShieldCheck,
   Bell,
   ArrowUpRight,
-  Layers,
   Building2,
   Lock,
   ChevronDown,
@@ -25,17 +23,15 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
+  BookOpen,
+  PenLine,
+  AlertTriangle,
 } from 'lucide-react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { useGSAP } from '@gsap/react';
 import { useAuth } from '../features/auth/hooks/useAuth';
-import {
-  evaluateRenbangValidationStatus,
-  getFormForPeriod,
-  readKpiWorkflow,
-} from '../features/kpi/kpiWorkflowStore';
-import { listIkuSubmissions } from '../features/iku/ikuWorkflowStore';
+import { readKpiWorkflow } from '../features/kpi/kpiWorkflowStore';
 import { readAudit } from '../features/internal/adminStore';
 import { mountSmoothScroll, getLenis } from '../lib/smoothScroll';
 import { ActiveBroadcastBanner, BroadcastComposerModal } from '../features/internal/components/BroadcastCenter';
@@ -64,7 +60,13 @@ gsap.registerPlugin(ScrollTrigger);
 export default function InternalLayout() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { currentUser, activeWorkspace, activeContext, switchWorkspace, enterPRP, logout } = useAuth();
+  const {
+    currentUser,
+    logout,
+    concurrentSessionAlert,
+    dismissConcurrentAlert,
+    revokeOtherSessions,
+  } = useAuth();
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => {
@@ -111,6 +113,9 @@ export default function InternalLayout() {
   const [pwaState, setPwaState] = useState(() => getPwaAndNotificationState());
   const [rtStatus, setRtStatus] = useState(() => getRealtimeStatus());
   const [telemetryTick, setTelemetryTick] = useState(0);
+  const [liveWorkflowToast, setLiveWorkflowToast] = useState(null);
+  const [sessionActionFeedback, setSessionActionFeedback] = useState('');
+  const seenNotifIdsRef = useRef(null);
 
   useEffect(() => subscribeRealtimeStatus(setRtStatus), []);
   useEffect(() => subscribePwaState(setPwaState), []);
@@ -130,7 +135,6 @@ export default function InternalLayout() {
   const navScrollRef = useRef(null);
   const hoverFollowerRef = useRef(null);
   const activeLaserRef = useRef(null);
-  const switcherPillRef = useRef(null);
   const scrollWrapperRef = useRef(null);
   const scrollContentRef = useRef(null);
   const scrollProgressRef = useRef(null);
@@ -175,7 +179,7 @@ export default function InternalLayout() {
   // Live telemetry listener
   useEffect(() => {
     const bump = () => setTelemetryTick((v) => v + 1);
-    const events = ['storage', 'prp-admin-updated', 'prp-kpi-workflow-updated', 'prp-spi-audit-updated', 'prp-iku-updated', 'prp-notifications-updated'];
+    const events = ['storage', 'prp-admin-updated', 'prp-kpi-workflow-updated', 'prp-spi-audit-updated', 'prp-notifications-updated'];
     events.forEach((ev) => window.addEventListener(ev, bump));
     const unsubNotif = subscribeNotifications(bump);
     return () => {
@@ -270,22 +274,10 @@ export default function InternalLayout() {
     }
   }, [currentUser, navigate]);
 
-  const isIkuOnly = currentUser?.role === 'iku_only';
-  const isKpiOnly = currentUser?.role === 'kpi_only';
   const isSpiAuditor = currentUser?.role === 'spi';
   const isSuperadminPrp = currentUser?.role === 'superadmin_prp';
-  const isDual = ['dual', 'superadmin_prp'].includes(currentUser?.role);
-  const showPRP = isSuperadminPrp && activeContext === 'prp';
-  const showIKU = !showPRP && !isKpiOnly && !isSpiAuditor && activeContext === 'iku';
-  const showKPI = !showPRP && !isIkuOnly && (activeContext === 'kpi' || isSpiAuditor);
-
-  const effectiveWorkspace = isIkuOnly
-    ? 'iku'
-    : (isKpiOnly || isSpiAuditor)
-      ? 'kpi'
-      : activeWorkspace === 'kpi'
-        ? 'kpi'
-        : 'iku';
+  const showPRP = isSuperadminPrp;
+  const effectiveWorkspace = 'kpi';
 
   const userNotifications = useMemo(() => {
     void telemetryTick;
@@ -297,35 +289,46 @@ export default function InternalLayout() {
     [userNotifications],
   );
 
+  // Deteksi notifikasi baru masuk secara real-time (submit unit ke Admin atau catatan revisi ke Unit)
+  useEffect(() => {
+    if (!currentUser) {
+      seenNotifIdsRef.current = null;
+      return undefined;
+    }
+    if (seenNotifIdsRef.current === null) {
+      seenNotifIdsRef.current = new Set(userNotifications.map((n) => n.id));
+      return undefined;
+    }
+    const freshUnread = userNotifications.find(
+      (n) => !n.isRead && !seenNotifIdsRef.current.has(n.id) && n.actorEmail?.toLowerCase() !== currentUser.email?.toLowerCase(),
+    );
+    userNotifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
+    if (freshUnread) {
+      setLiveWorkflowToast(freshUnread);
+    }
+    return undefined;
+  }, [currentUser, userNotifications]);
+
+  useEffect(() => {
+    if (!liveWorkflowToast) return undefined;
+    const t = window.setTimeout(() => setLiveWorkflowToast(null), 8500);
+    return () => window.clearTimeout(t);
+  }, [liveWorkflowToast]);
+
   const telemetry = useMemo(() => {
     void telemetryTick;
     if (!currentUser) {
       return {
         kpiPending: 0,
-        ikuPending: 0,
         totalPending: 0,
         recentAudit: [],
-        spiValidationStatus: { isValidated100: false, progressPercent: 0, statusLabel: 'Akses masih tertutup' },
       };
     }
     let kpiPending = 0;
-    let ikuPending = 0;
     let recentAudit = [];
-    let spiValidationStatus = { isValidated100: false, progressPercent: 0, statusLabel: 'Akses masih tertutup' };
     try {
       const kpi = readKpiWorkflow();
       kpiPending = Object.values(kpi.submissions || {}).filter((r) => r.status === 'SUBMITTED').length;
-      const periodQuery = new URLSearchParams(location.search).get('period') || '2026';
-      const activeForm = getFormForPeriod(periodQuery, kpi, { fallbackToLatest: true });
-      spiValidationStatus = evaluateRenbangValidationStatus(activeForm?.id || periodQuery, kpi);
-    } catch {
-      /* fallback */
-    }
-    try {
-      if (['iku_only', 'dual', 'superadmin_prp'].includes(currentUser.role)) {
-        const iku = listIkuSubmissions(currentUser);
-        ikuPending = iku.filter((r) => r.status === 'SUBMITTED').length;
-      }
     } catch {
       /* fallback */
     }
@@ -336,12 +339,10 @@ export default function InternalLayout() {
     }
     return {
       kpiPending,
-      ikuPending,
-      totalPending: kpiPending + ikuPending,
+      totalPending: kpiPending,
       recentAudit,
-      spiValidationStatus,
     };
-  }, [currentUser, telemetryTick, location.search]);
+  }, [currentUser, telemetryTick]);
 
   // Sinkronisasi Posisi Indikator Aktif di Sidebar
   const syncActiveLaser = useCallback(() => {
@@ -412,21 +413,6 @@ export default function InternalLayout() {
 
   useGSAP(() => {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (isDual && switcherPillRef.current) {
-      gsap.to(switcherPillRef.current, {
-        xPercent: isSuperadminPrp
-          ? activeContext === 'prp'
-            ? 0
-            : activeContext === 'kpi'
-              ? 200
-              : 100
-          : effectiveWorkspace === 'kpi'
-            ? 100
-            : 0,
-        duration: reduced ? 0 : 0.45,
-        ease: 'expo.out',
-      });
-    }
     if (reduced) {
       requestAnimationFrame(syncActiveLaser);
       return undefined;
@@ -445,7 +431,7 @@ export default function InternalLayout() {
         onComplete: syncActiveLaser,
       }
     );
-  }, { dependencies: [effectiveWorkspace, activeContext, isDual, isSuperadminPrp], scope: layoutRef });
+  }, { dependencies: [currentUser?.role], scope: layoutRef });
 
   useGSAP(() => {
     if (!showPRP) return undefined;
@@ -512,7 +498,7 @@ export default function InternalLayout() {
 
   useGSAP(() => {
     requestAnimationFrame(syncActiveLaser);
-    const routeScopeKey = `${location.pathname}|${activeContext}|${effectiveWorkspace}`;
+    const routeScopeKey = `${location.pathname}|${effectiveWorkspace}`;
     const isTabSwitchOnly = prevRouteScopeRef.current === routeScopeKey;
     prevRouteScopeRef.current = routeScopeKey;
 
@@ -553,7 +539,7 @@ export default function InternalLayout() {
         ScrollTrigger.refresh();
       });
     }
-  }, { dependencies: [location.pathname, location.search, activeContext, effectiveWorkspace] });
+  }, { dependencies: [location.pathname, location.search, effectiveWorkspace] });
 
   const handleLogout = () => {
     logout();
@@ -570,7 +556,9 @@ export default function InternalLayout() {
   };
 
   const isPrpHubChildActive =
-    location.pathname === '/internal/admin' || location.pathname.startsWith('/internal/admin/governance');
+    location.pathname === '/internal/admin'
+    || location.pathname.startsWith('/internal/admin/governance')
+    || location.pathname.startsWith('/internal/guide');
 
   const prpSubItems = [
     {
@@ -590,31 +578,45 @@ export default function InternalLayout() {
     {
       idx: '03',
       id: 'submissions',
-      label: 'Pusat Review Unit',
+      label: 'Pusat Review & Pengesahan',
       to: '/internal/admin/governance?tab=submissions',
       badge: telemetry.totalPending > 0 ? telemetry.totalPending : null,
       active: isExactPath('/internal/admin/governance') && currentGovTab === 'submissions',
     },
     {
       idx: '04',
+      id: 'notifications',
+      label: 'Panel Notifikasi Global',
+      to: '/internal/admin/governance?tab=notifications',
+      active: isExactPath('/internal/admin/governance') && currentGovTab === 'notifications',
+    },
+    {
+      idx: '05',
       id: 'periods',
       label: 'Periode & Tenggat',
       to: '/internal/admin/governance?tab=periods',
       active: isExactPath('/internal/admin/governance') && currentGovTab === 'periods',
     },
     {
-      idx: '05',
+      idx: '06',
       id: 'audit',
       label: 'Audit Trail',
       to: '/internal/admin/governance?tab=audit',
       active: isExactPath('/internal/admin/governance') && currentGovTab === 'audit',
     },
     {
-      idx: '06',
+      idx: '07',
       id: 'settings',
       label: 'Kebijakan Sistem',
       to: '/internal/admin/governance?tab=settings',
       active: isExactPath('/internal/admin/governance') && currentGovTab === 'settings',
+    },
+    {
+      idx: '08',
+      id: 'guide',
+      label: 'Buku Panduan',
+      to: '/internal/guide',
+      active: isActivePrefix('/internal/guide'),
     },
   ];
 
@@ -622,126 +624,91 @@ export default function InternalLayout() {
     if (windowWidth <= 1024) setSidebarOpen(false);
   };
 
-  const handleSelectWorkspaceMenu = useCallback(
-    (targetWorkspace) => {
-      if (isDual) {
-        switchWorkspace(targetWorkspace);
-      }
-      if (windowWidth <= 1024) setSidebarOpen(false);
-      if (location.pathname !== '/internal') {
-        navigate('/internal');
-      }
-    },
-    [isDual, switchWorkspace, windowWidth, location.pathname, navigate]
-  );
-
-  const handleSelectPRP = useCallback(() => {
-    enterPRP();
-    if (windowWidth <= 1024) setSidebarOpen(false);
-    navigate('/internal/admin');
-  }, [enterPRP, windowWidth, navigate]);
-
   // Daftar Perintah untuk Command Palette (Ctrl+K) sesuai isolasi peran aktif
   const commandItems = useMemo(() => {
     const list = [];
     if (isSuperadminPrp) {
       list.push(
-        { code: 'PRP.01', group: 'PRP Control Center', label: 'Dashboard Eksekutif KPI & Pusat Kendali PRP', run: () => { enterPRP(); navigate('/internal/admin'); } },
-        { code: 'PRP.02', group: 'PRP Control Center', label: 'Desainer Tabel & Formula KPI', run: () => { enterPRP(); navigate('/internal/admin/governance?tab=kpi-builder'); } },
-        { code: 'PRP.03', group: 'PRP Control Center', label: 'Pusat Review Submission Unit', run: () => { enterPRP(); navigate('/internal/admin/governance?tab=submissions'); } },
-        { code: 'PRP.04', group: 'PRP Control Center', label: 'Periode & Tenggat Evaluasi', run: () => { enterPRP(); navigate('/internal/admin/governance?tab=periods'); } },
-        { code: 'PRP.05', group: 'PRP Control Center', label: 'Audit Trail Aktivitas', run: () => { enterPRP(); navigate('/internal/admin/governance?tab=audit'); } },
-        { code: 'PRP.06', group: 'PRP Control Center', label: 'Kebijakan & Parameter Sistem', run: () => { enterPRP(); navigate('/internal/admin/governance?tab=settings'); } },
-        { code: 'DIR.01', group: 'Direktori', label: 'Manajemen Pengguna & Hak Akses', run: () => navigate('/internal/users') }
+        { code: 'KPI.01', group: 'Kelompok Menu KPI', label: 'Dashboard Eksekutif KPI', run: () => navigate('/internal/admin') },
+        { code: 'KPI.02', group: 'Kelompok Menu KPI', label: 'Desainer Tabel & Formula Excel KPI', run: () => navigate('/internal/admin/governance?tab=kpi-builder') },
+        { code: 'KPI.03', group: 'Kelompok Menu KPI', label: 'Pusat Review, Pengesahan, & Batal Sahkan', run: () => navigate('/internal/admin/governance?tab=submissions') },
+        { code: 'KPI.04', group: 'Kelompok Menu KPI', label: 'Panel Notifikasi Global', run: () => navigate('/internal/admin/governance?tab=notifications') },
+        { code: 'KPI.05', group: 'Kelompok Menu KPI', label: 'Periode & Tenggat Evaluasi', run: () => navigate('/internal/admin/governance?tab=periods') },
+        { code: 'KPI.06', group: 'Kelompok Menu KPI', label: 'Audit Trail & Riwayat Login', run: () => navigate('/internal/admin/governance?tab=audit') },
+        { code: 'KPI.07', group: 'Kelompok Menu KPI', label: 'Kebijakan Sistem (Maintenance Mode)', run: () => navigate('/internal/admin/governance?tab=settings') },
+        { code: 'KPI.08', group: 'Kelompok Menu KPI', label: 'Buku Panduan', run: () => navigate('/internal/guide') },
+        { code: 'AKN.01', group: 'Kelompok Menu Akun', label: 'Profil Admin', run: () => navigate('/internal/profile') },
+        { code: 'AKN.02', group: 'Kelompok Menu Akun', label: 'Manajemen Organisasi Unit', run: () => navigate('/internal/team') },
+        { code: 'AKN.03', group: 'Kelompok Menu Akun', label: 'Manajemen Pengguna', run: () => navigate('/internal/users') },
       );
-    }
-    if (!isKpiOnly && !isSpiAuditor) {
-      list.push({
-        code: 'IKU.00',
-        group: 'Ruang Kerja 8 IKU',
-        label: 'Dashboard Capaian 8 IKU Kementerian',
-        run: () => handleSelectWorkspaceMenu('iku'),
-      });
-      if (isIkuOnly || isDual || isSuperadminPrp) {
-        list.push({
-          code: 'IKU.01',
-          group: 'Ruang Kerja 8 IKU',
-          label: 'Submission & Verifikasi Bukti 8 IKU',
-          run: () => navigate('/internal/iku-submissions'),
-        });
-      }
-    }
-    if (!isIkuOnly) {
-      list.push({
-        code: isSpiAuditor ? 'SPI.01' : 'KPI.00',
-        group: isSpiAuditor ? 'Satuan Pengawas Internal' : 'Ruang Kerja KPI',
-        label: isSpiAuditor ? 'Verifikasi SPI (Read-Only & Unduh Evidence)' : 'Lembar Kerja KPI Operasional Unit',
-        run: () => handleSelectWorkspaceMenu('kpi'),
-      });
-    }
-    if (!isSpiAuditor) {
+    } else if (isSpiAuditor) {
       list.push(
-        { code: 'ORG.01', group: 'Organisasi', label: 'Struktur Organisasi & Unit PIC', run: () => navigate('/internal/team') },
-        { code: 'DOC.01', group: 'Referensi', label: 'Dokumen & Regulasi Resmi', run: () => navigate('/internal/documents') }
+        { code: 'SPI.01', group: 'Menu Unit SPI', label: 'Buku Panduan', run: () => navigate('/internal/guide') },
+        { code: 'SPI.02', group: 'Menu Unit SPI', label: 'Input Mandiri KPI SPI', run: () => navigate('/internal/spi-kpi') },
+        { code: 'SPI.03', group: 'Menu Unit SPI', label: 'Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit', run: () => navigate('/internal/spi-rekap') },
+        { code: 'SPI.04', group: 'Akun', label: 'Profil Sesi SPI', run: () => navigate('/internal/profile') },
       );
     } else {
       list.push(
-        { code: 'DOC.01', group: 'Referensi', label: 'Dokumen & Regulasi Resmi', run: () => navigate('/internal/documents') }
+        { code: 'UNT.01', group: 'Menu Unit Kerja', label: 'Buku Panduan', run: () => navigate('/internal/guide') },
+        { code: 'UNT.02', group: 'Menu Unit Kerja', label: 'Profil Unit', run: () => navigate('/internal/profile') },
+        { code: 'UNT.03', group: 'Menu Unit Kerja', label: 'Inputan KPI', run: () => navigate('/internal/kpi') },
+        { code: 'UNT.04', group: 'Menu Unit Kerja', label: 'Dashboard KPI Unit', run: () => navigate('/internal/dashboard') },
       );
     }
-    list.push(
-      { code: 'USR.01', group: 'Akun', label: 'Profil & Keamanan Sesi Saya', run: () => navigate('/internal/profile') },
-      { code: 'PUB.01', group: 'Eksternal', label: 'Buka Beranda Publik ITPLN', run: () => navigate('/') }
-    );
+    list.push({ code: 'PUB.01', group: 'Sesi', label: 'Buka Beranda Publik ITPLN', run: () => navigate('/') });
     const q = cmdQuery.trim().toLowerCase();
     if (!q) return list;
     return list.filter((item) => `${item.code} ${item.group} ${item.label}`.toLowerCase().includes(q));
-  }, [isSuperadminPrp, isKpiOnly, isIkuOnly, isDual, isSpiAuditor, cmdQuery, enterPRP, navigate, handleSelectWorkspaceMenu]);
+  }, [isSuperadminPrp, isSpiAuditor, cmdQuery, navigate]);
 
   const breadcrumb = useMemo(() => {
     const p = location.pathname;
     if (p === '/internal/admin') {
-      return { code: 'PRP.01', group: 'PRP Control Center', current: 'Dashboard Eksekutif KPI' };
+      return { code: 'KPI.01', group: 'KPI', current: 'Dashboard Eksekutif KPI' };
     }
     if (p.startsWith('/internal/admin/governance')) {
       const tabMap = {
-        'kpi-builder': { code: 'PRP.02', title: 'Desainer Tabel & Formula KPI' },
-        submissions: { code: 'PRP.03', title: 'Pusat Review Submission' },
-        periods: { code: 'PRP.04', title: 'Periode & Tenggat Evaluasi' },
-        audit: { code: 'PRP.05', title: 'Audit Trail Sistem' },
-        settings: { code: 'PRP.06', title: 'Kebijakan Sistem' },
+        'kpi-builder': { code: 'KPI.02', title: 'Desainer Tabel KPI' },
+        submissions: { code: 'KPI.03', title: 'Pusat Review & Pengesahan' },
+        notifications: { code: 'KPI.04', title: 'Panel Notifikasi Global' },
+        periods: { code: 'KPI.05', title: 'Periode & Tenggat Evaluasi' },
+        audit: { code: 'KPI.06', title: 'Audit Trail & Riwayat Login' },
+        settings: { code: 'KPI.07', title: 'Kebijakan Sistem' },
       };
-      const found = tabMap[currentGovTab] || { code: 'PRP.02', title: 'Konfigurasi Kinerja' };
-      return { code: found.code, group: 'PRP Control Center', current: found.title };
+      const found = tabMap[currentGovTab] || { code: 'KPI.02', title: 'Konfigurasi KPI' };
+      return { code: found.code, group: 'KPI', current: found.title };
     }
-    if (p.startsWith('/internal/iku-submissions')) {
-      return { code: 'IKU.SUB', group: showPRP ? 'Operasional PRP' : 'Modul 8 IKU', current: 'Submission & Verifikasi IKU' };
+    if (p.startsWith('/internal/guide')) {
+      return { code: 'KPI.GD', group: isSuperadminPrp ? 'KPI' : isSpiAuditor ? 'Unit SPI' : 'Unit Kerja', current: 'Buku Panduan' };
     }
     if (p.startsWith('/internal/users')) {
-      return { code: 'DIR.USR', group: 'Direktori', current: 'Manajemen Pengguna' };
+      return { code: 'AKN.USR', group: 'Kelompok Menu Akun', current: 'Manajemen Pengguna' };
     }
     if (p.startsWith('/internal/team')) {
-      return { code: 'DIR.ORG', group: 'Direktori', current: 'Struktur Organisasi & PIC' };
+      return { code: 'AKN.ORG', group: 'Kelompok Menu Akun', current: 'Manajemen Organisasi Unit' };
     }
     if (p.startsWith('/internal/documents')) {
-      return { code: 'REF.DOC', group: 'Referensi', current: 'Dokumen & Regulasi' };
+      return { code: 'REF.DOC', group: 'Referensi', current: 'Dokumen & Regulasi KPI' };
     }
     if (p.startsWith('/internal/profile')) {
-      return { code: 'ACC.SES', group: 'Sesi Aktif', current: 'Profil & Keamanan Akun' };
+      return { code: 'AKN.PRF', group: isSuperadminPrp ? 'Kelompok Menu Akun' : 'Unit Kerja', current: isSuperadminPrp ? 'Profil Admin' : 'Profil Unit' };
     }
-    if (isSpiAuditor) {
-      return {
-        code: 'SPI.VER',
-        group: 'Satuan Pengawas Internal',
-        current: 'Verifikasi SPI',
-      };
+    if (p.startsWith('/internal/spi-kpi')) {
+      return { code: 'SPI.INP', group: 'Unit SPI', current: 'Input Mandiri KPI SPI' };
+    }
+    if (p.startsWith('/internal/spi-rekap') || isSpiAuditor) {
+      return { code: 'SPI.RKP', group: 'Unit SPI', current: 'Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit' };
+    }
+    if (p.startsWith('/internal/kpi')) {
+      return { code: 'KPI.INP', group: 'Unit Kerja', current: 'Inputan KPI' };
     }
     return {
-      code: effectiveWorkspace === 'kpi' ? 'WS.KPI' : 'WS.IKU',
-      group: effectiveWorkspace === 'kpi' ? 'Ruang Kerja KPI' : 'Ruang Kerja IKU',
-      current: effectiveWorkspace === 'kpi' ? 'Evaluasi Operasional Unit & Fakultas' : 'Capaian 8 IKU Kementerian',
+      code: 'KPI.DSH',
+      group: 'Unit Kerja',
+      current: 'Dashboard KPI Unit',
     };
-  }, [location.pathname, currentGovTab, effectiveWorkspace, showPRP, isSpiAuditor]);
+  }, [location.pathname, currentGovTab, isSuperadminPrp, isSpiAuditor]);
 
   if (!currentUser) {
     return null;
@@ -938,143 +905,25 @@ export default function InternalLayout() {
             <kbd className="arch-kbd">Ctrl K</kbd>
           </button>
 
-          {/* Segmented Switcher */}
-          {isDual ? (
-            <div>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  marginBottom: '0.38rem',
-                  fontFamily: 'var(--ent-mono)',
-                  fontSize: '0.6rem',
-                  color: '#475569',
-                  letterSpacing: '0.08em',
-                  textTransform: 'uppercase',
-                  fontWeight: 600,
-                }}
-              >
-                <span>KONTEKS OTORITAS</span>
-                <span style={{ color: '#094E68', fontWeight: 700 }}>
-                  {isSuperadminPrp ? 'PRP PENUH' : 'DUAL'}
-                </span>
-              </div>
-              <div
-                role="group"
-                aria-label="Pemilih konteks ruang kerja"
-                style={{
-                  position: 'relative',
-                  display: 'grid',
-                  gridTemplateColumns: isSuperadminPrp ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)',
-                  background: '#EDF3F6',
-                  border: '1px solid #D8E4EA',
-                  padding: '3px',
-                  borderRadius: '8px',
-                }}
-              >
-                <div
-                  ref={switcherPillRef}
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    top: '3px',
-                    bottom: '3px',
-                    left: '3px',
-                    width: isSuperadminPrp ? 'calc((100% - 6px) / 3)' : 'calc((100% - 6px) / 2)',
-                    background: '#094E68',
-                    borderRadius: '6px',
-                    zIndex: 1,
-                  }}
-                />
-                {isSuperadminPrp && (
-                  <button
-                    type="button"
-                    aria-pressed={activeContext === 'prp'}
-                    onClick={handleSelectPRP}
-                    style={{
-                      position: 'relative',
-                      zIndex: 2,
-                      minHeight: '44px',
-                      padding: '5px 4px',
-                      border: 'none',
-                      borderRadius: '6px',
-                      background: 'transparent',
-                      cursor: 'pointer',
-                      fontFamily: 'var(--ent-mono)',
-                      fontSize: '0.66rem',
-                      fontWeight: 700,
-                      letterSpacing: '0.03em',
-                      color: activeContext === 'prp' ? '#ffffff' : '#334155',
-                      transition: 'color 0.2s ease',
-                    }}
-                  >
-                    PRP
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-pressed={activeContext === 'iku'}
-                  onClick={() => handleSelectWorkspaceMenu('iku')}
-                  style={{
-                    position: 'relative',
-                    zIndex: 2,
-                    minHeight: '44px',
-                    padding: '5px 4px',
-                    border: 'none',
-                    borderRadius: '6px',
-                    background: 'transparent',
-                    cursor: 'pointer',
-                    fontFamily: 'var(--ent-mono)',
-                    fontSize: '0.66rem',
-                    fontWeight: 700,
-                    letterSpacing: '0.03em',
-                    color: activeContext === 'iku' ? '#ffffff' : '#334155',
-                    transition: 'color 0.2s ease',
-                  }}
-                >
-                  01·IKU
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={activeContext === 'kpi'}
-                  onClick={() => handleSelectWorkspaceMenu('kpi')}
-                  style={{
-                    position: 'relative',
-                    zIndex: 2,
-                    minHeight: '44px',
-                    padding: '5px 4px',
-                    border: 'none',
-                    borderRadius: '6px',
-                    background: 'transparent',
-                    cursor: 'pointer',
-                    fontFamily: 'var(--ent-mono)',
-                    fontSize: '0.66rem',
-                    fontWeight: 700,
-                    letterSpacing: '0.03em',
-                    color: activeContext === 'kpi' ? '#ffffff' : '#334155',
-                    transition: 'color 0.2s ease',
-                  }}
-                >
-                  02·KPI
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '0.2rem 0.1rem',
-                fontFamily: 'var(--ent-mono)',
-                fontSize: '0.65rem',
-              }}
-            >
-              <span style={{ color: '#334155', fontWeight: 700 }}>{currentUser.roleTitle}</span>
-              <strong style={{ fontWeight: 800, color: '#094E68' }}>{isIkuOnly ? 'OTORITAS IKU' : 'OTORITAS KPI'}</strong>
-            </div>
-          )}
+          {/* Identitas Peran Tunggal (Tanpa Konteks Ganda) */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.5rem',
+              padding: '0.25rem 0.15rem 0.05rem',
+              fontFamily: 'var(--ent-mono)',
+              fontSize: '0.65rem',
+            }}
+          >
+            <span style={{ color: '#475569', fontWeight: 700 }}>
+              {isSuperadminPrp ? 'STATUS OTORITAS' : isSpiAuditor ? 'OTORITAS AUDIT' : 'UNIT KERJA'}
+            </span>
+            <strong style={{ fontWeight: 800, color: '#094E68', textAlign: 'right' }}>
+              {isSuperadminPrp ? 'Admin' : isSpiAuditor ? 'Unit SPI' : (currentUser.picCodes?.[0] || 'KPI Unit')}
+            </strong>
+          </div>
         </div>
 
         {/* Navigation Ledger */}
@@ -1127,16 +976,15 @@ export default function InternalLayout() {
           />
 
           <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', gap: '1.35rem' }}>
-            {/* Konteks Superadmin PRP Control Center. */}
-            {showPRP && (
+            {/* 1. Struktur Navigasi Admin: Kelompok Menu KPI, Kelompok Menu Akun, Sesi */}
+            {isSuperadminPrp && (
               <>
                 <div className="sidebar-stagger nav-context-item">
                   <div className="corp-nav-section-label">
-                    <span>TATA KELOLA PUSAT</span>
-                    <span>[06]</span>
+                    <span>KELOMPOK MENU KPI</span>
+                    <span>[08]</span>
                   </div>
 
-                  {/* Accordion Parent Header */}
                   <button
                     type="button"
                     aria-expanded={prpTreeOpen}
@@ -1145,7 +993,7 @@ export default function InternalLayout() {
                     data-nav-active={isPrpHubChildActive && !prpTreeOpen ? 'true' : undefined}
                     onClick={() => {
                       if (!isPrpHubChildActive) {
-                        handleSelectPRP();
+                        navigate('/internal/admin');
                         setPrpTreeOpen(true);
                       } else {
                         setPrpTreeOpen((prev) => !prev);
@@ -1154,13 +1002,15 @@ export default function InternalLayout() {
                     className={`corp-parent-hub-btn ${isPrpHubChildActive ? 'hub-active' : ''}`}
                   >
                     <LayoutDashboard size={15} strokeWidth={1.9} />
-                    <span style={{ flex: 1, textAlign: 'left' }}>PRP Control Center</span>
+                    <span style={{ flex: 1, textAlign: 'left' }}>KPI</span>
+                    {telemetry.totalPending > 0 && !prpTreeOpen && (
+                      <span className="corp-nav-counter">{telemetry.totalPending}</span>
+                    )}
                     <span ref={prpChevronRef} style={{ display: 'inline-flex', color: '#475569' }}>
                       <ChevronDown size={14} />
                     </span>
                   </button>
 
-                  {/* Collapsible Indented Tree Ledger */}
                   <div id="prp-submenu-tree" ref={prpSubmenuRef} style={{ overflow: 'hidden' }}>
                     <div style={{ position: 'relative', marginLeft: '1.05rem', paddingLeft: '0.85rem', marginTop: '0.2rem' }}>
                       <div
@@ -1199,25 +1049,23 @@ export default function InternalLayout() {
                   </div>
                 </div>
 
-                {/* Grup 2: Operasional & Direktori */}
                 <div className="sidebar-stagger nav-context-item">
                   <div className="corp-nav-section-label">
-                    <span>OPERASIONAL &amp; DIREKTORI</span>
+                    <span>KELOMPOK MENU AKUN</span>
                     <span>[03]</span>
                   </div>
                   <ul className="corp-nav-ul">
                     <li>
                       <Link
-                        to="/internal/iku-submissions"
+                        to="/internal/profile"
                         onClick={closeMobileSidebar}
                         onMouseEnter={handleNavItemEnter}
-                        data-nav-active={isActivePrefix('/internal/iku-submissions') ? 'true' : undefined}
-                        aria-current={isActivePrefix('/internal/iku-submissions') ? 'page' : undefined}
-                        className={`corp-nav-item ${isActivePrefix('/internal/iku-submissions') ? 'active' : ''}`}
+                        data-nav-active={isActivePrefix('/internal/profile') ? 'true' : undefined}
+                        aria-current={isActivePrefix('/internal/profile') ? 'page' : undefined}
+                        className={`corp-nav-item ${isActivePrefix('/internal/profile') ? 'active' : ''}`}
                       >
-                        <FileText size={15} strokeWidth={1.85} className="corp-item-icon" />
-                        <span style={{ flex: 1 }}>Submission 8 IKU</span>
-                        {telemetry.ikuPending > 0 && <span className="corp-nav-counter">{telemetry.ikuPending}</span>}
+                        <UserCircle size={15} strokeWidth={1.85} className="corp-item-icon" />
+                        <span>Profil Admin</span>
                       </Link>
                     </li>
                     <li>
@@ -1230,7 +1078,7 @@ export default function InternalLayout() {
                         className={`corp-nav-item ${isActivePrefix('/internal/team') ? 'active' : ''}`}
                       >
                         <Building2 size={15} strokeWidth={1.85} className="corp-item-icon" />
-                        <span>Organisasi &amp; Unit PIC</span>
+                        <span>Manajemen Organisasi Unit</span>
                       </Link>
                     </li>
                     <li>
@@ -1248,238 +1096,161 @@ export default function InternalLayout() {
                     </li>
                   </ul>
                 </div>
+
+                <div className="sidebar-stagger nav-context-item">
+                  <div className="corp-nav-section-label">
+                    <span>SESI</span>
+                    <span>[TERISOLASI]</span>
+                  </div>
+                  <div
+                    style={{
+                      padding: '0.5rem 0.68rem',
+                      borderRadius: '6px',
+                      background: '#FFFFFF',
+                      border: '1px solid #D8E4EA',
+                      fontSize: '0.72rem',
+                      color: '#334155',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    <strong style={{ display: 'block', color: '#072534', fontSize: '0.74rem' }}>
+                      Sesi Aktif: Admin
+                    </strong>
+                    <span>Tab terisolasi mandiri (multi-akun aman).</span>
+                  </div>
+                </div>
               </>
             )}
 
-            {/* Konteks ruang kerja IKU Kementerian. */}
-            {showIKU && (
+            {/* 2. Struktur Navigasi Khusus Akun SPI (3 Menu Utama) */}
+            {isSpiAuditor && (
               <div className="sidebar-stagger nav-context-item">
                 <div className="corp-nav-section-label">
-                  <span>MODUL 8 IKU</span>
-                  <span>[MAKRO]</span>
+                  <span>MENU AKUN SPI</span>
+                  <span>[03]</span>
                 </div>
                 <ul className="corp-nav-ul">
                   <li>
-                    <button
-                      type="button"
-                      onMouseEnter={handleNavItemEnter}
-                      onClick={() => handleSelectWorkspaceMenu('iku')}
-                      data-nav-active={isExactPath('/internal') && effectiveWorkspace === 'iku' ? 'true' : undefined}
-                      className={`corp-nav-item ${isExactPath('/internal') && effectiveWorkspace === 'iku' ? 'active' : ''}`}
-                    >
-                      <Layers size={15} strokeWidth={1.85} className="corp-item-icon" />
-                      <span>Capaian 8 IKU</span>
-                    </button>
-                  </li>
-                  {(isIkuOnly || isDual || isSuperadminPrp) && (
-                    <li>
-                      <Link
-                        to="/internal/iku-submissions"
-                        onClick={closeMobileSidebar}
-                        onMouseEnter={handleNavItemEnter}
-                        data-nav-active={isActivePrefix('/internal/iku-submissions') ? 'true' : undefined}
-                        aria-current={isActivePrefix('/internal/iku-submissions') ? 'page' : undefined}
-                        className={`corp-nav-item ${isActivePrefix('/internal/iku-submissions') ? 'active' : ''}`}
-                      >
-                        <ShieldCheck size={15} strokeWidth={1.85} className="corp-item-icon" />
-                        <span style={{ flex: 1 }}>Submission IKU</span>
-                        {telemetry.ikuPending > 0 && isSuperadminPrp && (
-                          <span className="corp-nav-counter">{telemetry.ikuPending}</span>
-                        )}
-                      </Link>
-                    </li>
-                  )}
-                  <li>
                     <Link
-                      to="/internal/team"
+                      to="/internal/guide"
                       onClick={closeMobileSidebar}
                       onMouseEnter={handleNavItemEnter}
-                      data-nav-active={isActivePrefix('/internal/team') ? 'true' : undefined}
-                      aria-current={isActivePrefix('/internal/team') ? 'page' : undefined}
-                      className={`corp-nav-item ${isActivePrefix('/internal/team') ? 'active' : ''}`}
+                      data-nav-active={isActivePrefix('/internal/guide') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/guide') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/guide') ? 'active' : ''}`}
                     >
-                      <Building2 size={15} strokeWidth={1.85} className="corp-item-icon" />
-                      <span>Struktur &amp; PIC IKU</span>
+                      <BookOpen size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Buku Panduan</span>
                     </Link>
                   </li>
                   <li>
                     <Link
-                      to="/internal/documents"
+                      to="/internal/spi-kpi"
                       onClick={closeMobileSidebar}
                       onMouseEnter={handleNavItemEnter}
-                      data-nav-active={isActivePrefix('/internal/documents') ? 'true' : undefined}
-                      aria-current={isActivePrefix('/internal/documents') ? 'page' : undefined}
-                      className={`corp-nav-item ${isActivePrefix('/internal/documents') ? 'active' : ''}`}
+                      data-nav-active={isActivePrefix('/internal/spi-kpi') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/spi-kpi') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/spi-kpi') ? 'active' : ''}`}
                     >
-                      <FileText size={15} strokeWidth={1.85} className="corp-item-icon" />
-                      <span>Dokumen &amp; Regulasi</span>
+                      <PenLine size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Input Mandiri KPI SPI</span>
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/internal/spi-rekap"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={
+                        isActivePrefix('/internal/spi-rekap') || isExactPath('/internal') ? 'true' : undefined
+                      }
+                      aria-current={
+                        isActivePrefix('/internal/spi-rekap') || isExactPath('/internal') ? 'page' : undefined
+                      }
+                      className={`corp-nav-item ${
+                        isActivePrefix('/internal/spi-rekap') || isExactPath('/internal') ? 'active' : ''
+                      }`}
+                      style={{ alignItems: 'flex-start' }}
+                    >
+                      <ShieldCheck size={15} strokeWidth={1.85} className="corp-item-icon" style={{ marginTop: '2px' }} />
+                      <span style={{ lineHeight: 1.35 }}>
+                        Dashboard Rekapitulasi Capaian &amp; Eviden Seluruh Unit
+                      </span>
                     </Link>
                   </li>
                 </ul>
-
-                {isIkuOnly && (
-                  <div style={{ marginTop: '1.15rem' }}>
-                    <div className="corp-nav-section-label">
-                      <span>ISOLASI PERAN</span>
-                      <span>TERKUNCI</span>
-                    </div>
-                    <div className="corp-nav-locked" aria-label="Lembar Kerja KPI terkunci untuk akun IKU">
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <Lock size={13} />
-                        <span>Lembar Kerja KPI (Terkunci)</span>
-                      </span>
-                    </div>
-                  </div>
-                )}
               </div>
             )}
 
-            {/* Konteks ruang kerja KPI operasional unit / Verifikasi SPI. */}
-            {showKPI && (
+            {/* 3. Struktur Navigasi Standar Akun Unit Kerja (4 Menu Utama) */}
+            {!isSuperadminPrp && !isSpiAuditor && (
               <div className="sidebar-stagger nav-context-item">
                 <div className="corp-nav-section-label">
-                  <span>{isSpiAuditor ? 'SATUAN PENGAWAS INTERNAL' : 'MODUL KPI UNIT'}</span>
-                  <span>{isSpiAuditor ? 'READ-ONLY' : '[MIKRO]'}</span>
+                  <span>MENU UNIT KERJA</span>
+                  <span>[04]</span>
                 </div>
                 <ul className="corp-nav-ul">
-                  {isSpiAuditor ? (
-                    <>
-                      <li>
-                        <button
-                          type="button"
-                          onMouseEnter={handleNavItemEnter}
-                          onClick={() => {
-                            closeMobileSidebar();
-                            navigate('/internal');
-                          }}
-                          data-nav-active={
-                            isExactPath('/internal') || isExactPath('/internal/kpi')
-                              ? 'true'
-                              : undefined
-                          }
-                          className={`corp-nav-item ${
-                            isExactPath('/internal') || isExactPath('/internal/kpi')
-                              ? 'active'
-                              : ''
-                          }`}
-                          style={{ alignItems: 'center' }}
-                        >
-                          <ShieldCheck size={15} strokeWidth={1.85} className="corp-item-icon" />
-                          <span style={{ flex: 1, textAlign: 'left', lineHeight: 1.3 }}>
-                            <span style={{ display: 'block', fontWeight: 700 }}>Verifikasi SPI</span>
-                            <span
-                              style={{
-                                display: 'block',
-                                fontSize: '0.66rem',
-                                fontWeight: 700,
-                                color: '#094E68',
-                                marginTop: '2px',
-                              }}
-                            >
-                              Hanya Lihat &amp; Unduh Bukti
-                            </span>
-                          </span>
-                        </button>
-                      </li>
-                      <li>
-                        <Link
-                          to="/internal/documents"
-                          onClick={closeMobileSidebar}
-                          onMouseEnter={handleNavItemEnter}
-                          data-nav-active={isActivePrefix('/internal/documents') ? 'true' : undefined}
-                          aria-current={isActivePrefix('/internal/documents') ? 'page' : undefined}
-                          className={`corp-nav-item ${isActivePrefix('/internal/documents') ? 'active' : ''}`}
-                        >
-                          <FileText size={15} strokeWidth={1.85} className="corp-item-icon" />
-                          <span>Panduan &amp; Referensi</span>
-                        </Link>
-                      </li>
-                    </>
-                  ) : (
-                    <li>
-                      <button
-                        type="button"
-                        onMouseEnter={handleNavItemEnter}
-                        onClick={() => handleSelectWorkspaceMenu('kpi')}
-                        data-nav-active={(isExactPath('/internal') || isExactPath('/internal/kpi')) && effectiveWorkspace === 'kpi' ? 'true' : undefined}
-                        className={`corp-nav-item ${(isExactPath('/internal') || isExactPath('/internal/kpi')) && effectiveWorkspace === 'kpi' ? 'active' : ''}`}
-                      >
-                        <Building2 size={15} strokeWidth={1.85} className="corp-item-icon" />
-                        <span>Lembar Kerja KPI</span>
-                      </button>
-                    </li>
-                  )}
-                  {!isSpiAuditor && (
-                    <>
-                      <li>
-                        <Link
-                          to="/internal/team"
-                          onClick={closeMobileSidebar}
-                          onMouseEnter={handleNavItemEnter}
-                          data-nav-active={isActivePrefix('/internal/team') ? 'true' : undefined}
-                          aria-current={isActivePrefix('/internal/team') ? 'page' : undefined}
-                          className={`corp-nav-item ${isActivePrefix('/internal/team') ? 'active' : ''}`}
-                        >
-                          <ShieldCheck size={15} strokeWidth={1.85} className="corp-item-icon" />
-                          <span>Struktur Unit &amp; PIC</span>
-                        </Link>
-                      </li>
-                      <li>
-                        <Link
-                          to="/internal/documents"
-                          onClick={closeMobileSidebar}
-                          onMouseEnter={handleNavItemEnter}
-                          data-nav-active={isActivePrefix('/internal/documents') ? 'true' : undefined}
-                          aria-current={isActivePrefix('/internal/documents') ? 'page' : undefined}
-                          className={`corp-nav-item ${isActivePrefix('/internal/documents') ? 'active' : ''}`}
-                        >
-                          <FileText size={15} strokeWidth={1.85} className="corp-item-icon" />
-                          <span>Panduan &amp; Referensi</span>
-                        </Link>
-                      </li>
-                    </>
-                  )}
+                  <li>
+                    <Link
+                      to="/internal/guide"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={isActivePrefix('/internal/guide') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/guide') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/guide') ? 'active' : ''}`}
+                    >
+                      <BookOpen size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Buku Panduan</span>
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/internal/profile"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={isActivePrefix('/internal/profile') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/profile') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/profile') ? 'active' : ''}`}
+                    >
+                      <UserCircle size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Profil Unit</span>
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/internal/kpi"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={isActivePrefix('/internal/kpi') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/kpi') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/kpi') ? 'active' : ''}`}
+                    >
+                      <PenLine size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Inputan KPI</span>
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/internal/dashboard"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={
+                        isActivePrefix('/internal/dashboard') || isExactPath('/internal') ? 'true' : undefined
+                      }
+                      aria-current={
+                        isActivePrefix('/internal/dashboard') || isExactPath('/internal') ? 'page' : undefined
+                      }
+                      className={`corp-nav-item ${
+                        isActivePrefix('/internal/dashboard') || isExactPath('/internal') ? 'active' : ''
+                      }`}
+                    >
+                      <LayoutDashboard size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Dashboard KPI Unit</span>
+                    </Link>
+                  </li>
                 </ul>
-
-                {isKpiOnly && (
-                  <div style={{ marginTop: '1.15rem' }}>
-                    <div className="corp-nav-section-label">
-                      <span>ISOLASI PERAN</span>
-                      <span>TERKUNCI</span>
-                    </div>
-                    <div className="corp-nav-locked" aria-label="Capaian 8 IKU terkunci untuk akun KPI">
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <Lock size={13} />
-                        <span>Capaian 8 IKU (Terkunci)</span>
-                      </span>
-                    </div>
-                  </div>
-                )}
               </div>
             )}
-
-            {/* Menu profil sesi yang selalu tersedia bagi semua peran. */}
-            <div className="sidebar-stagger">
-              <div className="corp-nav-section-label">
-                <span>AKUN &amp; SESI</span>
-                <span>[AKTIF]</span>
-              </div>
-              <ul className="corp-nav-ul">
-                <li>
-                  <Link
-                    to="/internal/profile"
-                    onClick={closeMobileSidebar}
-                    onMouseEnter={handleNavItemEnter}
-                    data-nav-active={isActivePrefix('/internal/profile') ? 'true' : undefined}
-                    aria-current={isActivePrefix('/internal/profile') ? 'page' : undefined}
-                    className={`corp-nav-item ${isActivePrefix('/internal/profile') ? 'active' : ''}`}
-                  >
-                    <UserCircle size={15} strokeWidth={1.85} className="corp-item-icon" />
-                    <span>Profil Sesi Saya</span>
-                  </Link>
-                </li>
-              </ul>
-            </div>
           </div>
         </nav>
 
@@ -1773,7 +1544,7 @@ export default function InternalLayout() {
               {notifOpen && (
                 <div
                   role="dialog"
-                  aria-label="Pusat Notifikasi In-App, Revisi PRP, dan Aktivitas"
+                  aria-label="Pusat Notifikasi Sistem KPI"
                   data-lenis-prevent
                   style={{
                     position: windowWidth <= 640 ? 'fixed' : 'absolute',
@@ -1814,7 +1585,7 @@ export default function InternalLayout() {
                         color: '#072534',
                       }}
                     >
-                      NOTIFIKASI IN-APP &amp; EMAIL ({unreadNotifCount} BARU)
+                      NOTIFIKASI OTOMATIS KPI ({unreadNotifCount} BARU)
                     </strong>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                       {unreadNotifCount > 0 && (
@@ -1865,41 +1636,63 @@ export default function InternalLayout() {
                   </div>
 
                   {isSuperadminPrp && (
-                    <Link
-                      to="/internal/admin/governance?tab=submissions"
-                      onClick={() => setNotifOpen(false)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        minHeight: '42px',
-                        padding: '0.55rem 0.75rem',
-                        borderRadius: '8px',
-                        background: '#F7FAFB',
-                        border: '1px solid #D8E4EA',
-                        textDecoration: 'none',
-                        color: '#094E68',
-                        fontSize: '0.76rem',
-                        fontWeight: 700,
-                        marginBottom: '0.65rem',
-                      }}
-                    >
-                      <span>
-                        {telemetry.kpiPending} KPI · {telemetry.ikuPending} IKU menunggu review PRP
-                      </span>
-                      <ArrowUpRight size={14} />
-                    </Link>
+                    <div style={{ display: 'grid', gap: '0.45rem', marginBottom: '0.65rem' }}>
+                      <Link
+                        to="/internal/admin/governance?tab=submissions"
+                        onClick={() => setNotifOpen(false)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          minHeight: '44px',
+                          padding: '0.55rem 0.75rem',
+                          borderRadius: '8px',
+                          background: '#F7FAFB',
+                          border: '1px solid #D8E4EA',
+                          textDecoration: 'none',
+                          color: '#094E68',
+                          fontSize: '0.75rem',
+                          fontWeight: 700,
+                        }}
+                      >
+                        <span>
+                          {telemetry.kpiPending} pengajuan KPI unit menunggu review Admin
+                        </span>
+                        <ArrowUpRight size={14} />
+                      </Link>
+                      <Link
+                        to="/internal/admin/governance?tab=notifications"
+                        onClick={() => setNotifOpen(false)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          minHeight: '44px',
+                          padding: '0.5rem 0.75rem',
+                          borderRadius: '8px',
+                          background: '#FFFFFF',
+                          border: '1px solid #D8E4EA',
+                          textDecoration: 'none',
+                          color: '#072534',
+                          fontSize: '0.74rem',
+                          fontWeight: 700,
+                        }}
+                      >
+                        <span>Buka Panel Notifikasi Global (Riwayat Terpusat)</span>
+                        <ArrowUpRight size={14} />
+                      </Link>
+                    </div>
                   )}
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '0.75rem' }}>
                     {userNotifications.length > 0 ? (
                       userNotifications.slice(0, 12).map((notif) => {
                         const kindLabel = {
-                          REVISION: 'REVISI PRP',
+                          REVISION: 'CATATAN REVISI EVIDEN',
                           BROADCAST: 'SIARAN ADMIN',
                           TABLE_SYNC: 'SINKRONISASI TABEL',
                           PERIOD_STATUS: 'STATUS PERIODE',
-                          SUBMISSION_STATUS: 'STATUS SUBMISSION',
+                          SUBMISSION_STATUS: 'PENGAJUAN & PENGESAHAN',
                         }[notif.kind] || 'INFO SISTEM';
                         const isRev = notif.kind === 'REVISION';
                         return (
@@ -1910,11 +1703,7 @@ export default function InternalLayout() {
                               markNotificationRead(notif.id, currentUser?.email);
                               setNotifOpen(false);
                               const rawUrl = notif.actionUrl || '/internal';
-                              if (rawUrl.startsWith('/internal/kpi') && isDual) {
-                                switchWorkspace('kpi');
-                              }
-                              const normalizedUrl = rawUrl.replace(/^\/internal\/kpi(?=[?#]|$)/, '/internal');
-                              const [pathnamePart, hashPart] = normalizedUrl.split('#');
+                              const [pathnamePart, hashPart] = rawUrl.split('#');
                               navigate(pathnamePart || '/internal');
                               if (hashPart) {
                                 window.setTimeout(() => {
@@ -2025,10 +1814,10 @@ export default function InternalLayout() {
               )}
             </div>
 
-            {/* User Session Identity */}
+            {/* User Session Identity (Status Murni Admin / SPI / Unit) */}
             <Link
               to="/internal/profile"
-              aria-label={`Profil pengguna ${currentUser.name}`}
+              aria-label={`Profil pengguna ${isSuperadminPrp ? 'Admin' : currentUser.name}`}
               className="corp-profile-chip"
               style={{
                 display: 'flex',
@@ -2061,17 +1850,35 @@ export default function InternalLayout() {
                   flexShrink: 0,
                 }}
               >
-                {currentUser.avatar}
+                {isSuperadminPrp ? 'AD' : currentUser.avatar}
               </div>
               <span
                 style={{
-                  display: windowWidth <= 600 ? 'none' : 'block',
-                  fontWeight: 600,
+                  display: windowWidth <= 600 ? 'none' : 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  fontWeight: 700,
                   fontSize: '0.76rem',
                   color: '#072534',
                 }}
               >
-                {currentUser.name}
+                <span>{isSuperadminPrp ? 'Admin' : currentUser.name}</span>
+                {windowWidth > 960 && (
+                  <strong
+                    style={{
+                      fontFamily: 'var(--ent-mono)',
+                      fontSize: '0.6rem',
+                      fontWeight: 800,
+                      color: '#094E68',
+                      background: '#EDF3F6',
+                      border: '1px solid #D8E4EA',
+                      padding: '1px 6px',
+                      borderRadius: '4px',
+                    }}
+                  >
+                    {isSuperadminPrp ? 'Admin' : isSpiAuditor ? 'SPI' : (currentUser.picCodes?.[0] || 'Unit')}
+                  </strong>
+                )}
               </span>
             </Link>
           </div>
@@ -2215,8 +2022,8 @@ export default function InternalLayout() {
                     {pwaState.platform === 'ios' && !pwaState.standalone
                       ? 'Di Safari iPhone: ketuk ikon Bagikan (Share) lalu pilih "Tambah ke Layar Utama" (Add to Home Screen), buka dari ikon app, lalu aktifkan notifikasi.'
                       : pwaState.notificationPermission === 'denied'
-                        ? 'Buka Ikon Gembok / Pengaturan Situs pada browser HP Anda lalu ubah Notifikasi ke "Izinkan" agar instruksi PRP & revisi otomatis masuk ke layar HP.'
-                        : 'Tekan tombol di kanan satu kali agar setiap revisi, jadwal periode, dan broadcast Admin PRP langsung berbunyi di layar HP Anda.'}
+                        ? 'Buka Ikon Gembok / Pengaturan Situs pada browser HP Anda lalu ubah Notifikasi ke "Izinkan" agar catatan revisi & instruksi Admin otomatis masuk ke layar HP.'
+                        : 'Tekan tombol di kanan satu kali agar setiap catatan revisi eviden, pengesahan, dan siaran Admin langsung berbunyi di layar HP Anda.'}
                   </span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
@@ -2230,7 +2037,7 @@ export default function InternalLayout() {
                           await dispatchOsNotification({
                             id: `auto-notif-on-${Date.now()}`,
                             title: 'Notifikasi HP PERFORMA ITPLN Aktif',
-                            body: 'Perangkat Anda kini menerima pembaruan KPI, revisi PRP, dan broadcast secara realtime.',
+                            body: 'Perangkat Anda kini menerima pembaruan KPI, catatan revisi, dan siaran Admin secara realtime.',
                             priority: 'IMPORTANT',
                             url: '/internal',
                             force: true,
@@ -2258,6 +2065,200 @@ export default function InternalLayout() {
                   >
                     <Smartphone size={14} />
                     <span>Panduan HP</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {concurrentSessionAlert && (
+              <div
+                role="alert"
+                aria-live="assertive"
+                style={{
+                  marginBottom: '0.85rem',
+                  padding: '0.85rem 1rem',
+                  borderRadius: '8px',
+                  background: '#FFFBEB',
+                  border: '1px solid #D97706',
+                  borderLeft: '4px solid #B45309',
+                  color: '#072534',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.85rem',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: '1 1 260px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.2rem', flexWrap: 'wrap' }}>
+                    <AlertTriangle size={16} color="#92400E" />
+                    <strong style={{ fontSize: '0.82rem', fontFamily: 'Outfit, sans-serif', color: '#78350F' }}>
+                      Peringatan Sesi Ganda Realtime: Akun Aktif di Sesi Lain
+                    </strong>
+                    <span
+                      style={{
+                        fontFamily: 'var(--ent-mono)',
+                        fontSize: '0.64rem',
+                        fontWeight: 800,
+                        color: '#92400E',
+                        background: '#FEF3C7',
+                        border: '1px solid #F59E0B',
+                        padding: '1px 6px',
+                        borderRadius: '4px',
+                      }}
+                    >
+                      {concurrentSessionAlert.activeCount || 2} SESI AKTIF
+                    </span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '0.75rem', color: '#334155', lineHeight: 1.5 }}>
+                    {concurrentSessionAlert.message || `Akun ${currentUser.email} terdeteksi sedang login bersamaan pada tab atau perangkat lain.`}
+                    {' '}Jika bukan Anda, segera akhiri sesi lain di bawah ini.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await revokeOtherSessions();
+                      setSessionActionFeedback(
+                        res?.revokedCount
+                          ? `${res.revokedCount} sesi lain untuk akun ${currentUser.email} berhasil diakhiri.`
+                          : 'Sesi lain untuk akun Anda telah diputus secara realtime.',
+                      );
+                    }}
+                    style={{
+                      minHeight: '44px',
+                      padding: '0.45rem 0.85rem',
+                      borderRadius: '6px',
+                      border: '1px solid #92400E',
+                      background: '#92400E',
+                      color: '#FFFFFF',
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Akhiri Sesi Lain
+                  </button>
+                  <button
+                    type="button"
+                    onClick={dismissConcurrentAlert}
+                    style={{
+                      minHeight: '44px',
+                      padding: '0.45rem 0.8rem',
+                      borderRadius: '6px',
+                      border: '1px solid #64748B',
+                      background: '#FFFFFF',
+                      color: '#072534',
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Tutup Peringatan
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {sessionActionFeedback && (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  marginBottom: '0.85rem',
+                  padding: '0.7rem 0.95rem',
+                  borderRadius: '8px',
+                  background: '#F0FDF4',
+                  border: '1px solid #166534',
+                  color: '#14532D',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.65rem',
+                  flexWrap: 'wrap',
+                  fontSize: '0.76rem',
+                  fontWeight: 600,
+                }}
+              >
+                <span>{sessionActionFeedback}</span>
+                <button
+                  type="button"
+                  onClick={() => setSessionActionFeedback('')}
+                  style={{
+                    minHeight: '44px',
+                    minWidth: '44px',
+                    padding: '0 0.65rem',
+                    borderRadius: '6px',
+                    border: '1px solid #166534',
+                    background: '#FFFFFF',
+                    color: '#14532D',
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
+
+            {liveWorkflowToast && (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  marginBottom: '0.85rem',
+                  padding: '0.8rem 1rem',
+                  borderRadius: '8px',
+                  background: liveWorkflowToast.kind === 'REVISION' ? '#FFFBEB' : '#EDF3F6',
+                  border: `1px solid ${liveWorkflowToast.kind === 'REVISION' ? '#D97706' : '#094E68'}`,
+                  borderLeft: `4px solid ${liveWorkflowToast.kind === 'REVISION' ? '#B45309' : '#094E68'}`,
+                  color: '#072534',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.75rem',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: '1 1 240px' }}>
+                  <strong style={{ display: 'block', fontSize: '0.8rem', fontFamily: 'Outfit, sans-serif', color: liveWorkflowToast.kind === 'REVISION' ? '#92400E' : '#094E68' }}>
+                    {liveWorkflowToast.title}
+                  </strong>
+                  <span style={{ fontSize: '0.74rem', color: '#334155', lineHeight: 1.45 }}>
+                    {liveWorkflowToast.message}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markNotificationRead(liveWorkflowToast.id, currentUser?.email);
+                      const rawUrl = liveWorkflowToast.actionUrl || '/internal';
+                      setLiveWorkflowToast(null);
+                      const [pathnamePart, hashPart] = rawUrl.split('#');
+                      navigate(pathnamePart || '/internal');
+                      if (hashPart) {
+                        window.setTimeout(() => {
+                          const targetEl = document.getElementById(hashPart);
+                          if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }, 220);
+                      }
+                    }}
+                    className="ent-btn ent-btn-primary"
+                    style={{ minHeight: '44px' }}
+                  >
+                    <span>{liveWorkflowToast.actionLabel || 'Buka Sekarang'}</span>
+                    <ArrowUpRight size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLiveWorkflowToast(null)}
+                    className="ent-btn"
+                    style={{ minHeight: '44px' }}
+                  >
+                    <span>Tutup</span>
                   </button>
                 </div>
               </div>
@@ -2339,7 +2340,7 @@ export default function InternalLayout() {
                     1. Notifikasi Layar Kunci &amp; Bilah Status HP
                   </strong>
                   <span style={{ fontSize: '0.73rem', color: '#334155', lineHeight: 1.45 }}>
-                    Saat akun Anda masih login, instruksi siaran PRP dan penambahan baris KPI baru akan muncul langsung di layar HP walaupun browser sedang di latar belakang.
+                    Saat akun Anda masih login, instruksi siaran Admin, pengesahan, dan catatan revisi eviden akan muncul langsung di layar HP walaupun browser sedang di latar belakang.
                   </span>
                 </div>
                 <strong
@@ -2372,7 +2373,7 @@ export default function InternalLayout() {
                         id: `performa-enable-${Date.now()}`,
                         force: true,
                         title: 'PERFORMA ITPLN Terhubung',
-                        body: 'Notifikasi layar HP telah diaktifkan untuk menerima siaran dan catatan revisi PRP.',
+                        body: 'Notifikasi layar HP telah diaktifkan untuk menerima siaran dan catatan revisi Admin.',
                         url: '/internal',
                         priority: 'IMPORTANT',
                       });

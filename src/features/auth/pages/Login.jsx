@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   Building2,
   Layers,
-  Lock,
   LogIn,
   ShieldCheck,
   Check,
@@ -19,7 +18,7 @@ import { requestOsNotificationPermission } from '../../../lib/pwaNotifications';
 
 export default function Login() {
   const navigate = useNavigate();
-  const { login, authenticate, completeDualLogin, mockAccounts } = useAuth();
+  const { login, authenticate, mockAccounts, revokedNotice } = useAuth();
 
   const [usersRevision, setUsersRevision] = useState(0);
   useEffect(() => {
@@ -172,48 +171,22 @@ export default function Login() {
         if (!result?.success) {
           setLoading(false);
           setErrorMessage(
-            result?.message || 'Gagal melakukan autentikasi. Periksa kembali kredensial Unit Kerja Anda.',
+            result?.message || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.',
           );
           return;
         }
 
-        if (result.requiresWorkspaceChoice) {
-          setLoading(false);
-          setPendingDualUser(result.user);
-          transitionToWorkspaceGate();
-          return;
-        }
-
-        performPortalExit('/internal');
+        const targetRoute = result.user?.role === 'superadmin_prp'
+          ? '/internal/admin'
+          : result.user?.role === 'spi'
+            ? '/internal/spi-rekap'
+            : '/internal/dashboard';
+        performPortalExit(targetRoute);
       } catch (err) {
         setLoading(false);
         setErrorMessage(err?.message || 'Terjadi gangguan jaringan saat menghubungi server autentikasi.');
       }
     }, 280);
-  };
-
-  const transitionToWorkspaceGate = () => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setStep('workspace_gate');
-      return;
-    }
-
-    gsap.to(formStageRef.current, {
-      y: -14,
-      opacity: 0,
-      duration: 0.28,
-      ease: 'power3.inOut',
-      onComplete: () => {
-        setStep('workspace_gate');
-        requestAnimationFrame(() => {
-          gsap.fromTo(
-            '.gate-stagger',
-            { y: 16, opacity: 0 },
-            { y: 0, opacity: 1, duration: 0.5, stagger: 0.05, ease: 'expo.out' },
-          );
-        });
-      },
-    });
   };
 
   const handleBackToCredentials = () => {
@@ -272,20 +245,19 @@ export default function Login() {
   };
 
   const submitLabel = loading
-    ? 'Memverifikasi Kredensial Unit...'
+    ? 'Memverifikasi Kredensial...'
     : activeAccount.role === 'superadmin_prp'
-      ? 'Masuk Dashboard Eksekutif & PRP'
+      ? 'Masuk sebagai Admin'
       : activeAccount.role === 'spi'
-        ? 'Masuk Ruang Verifikasi SPI'
-        : activeAccount.role === 'dual'
-          ? `Masuk Unit ${activeAccount.unit || activeAccount.name}`
-          : `Masuk Portal Unit (${activeAccount.unit || activeAccount.name})`;
+        ? 'Masuk Akun Unit SPI'
+        : `Masuk Portal KPI (${activeAccount.unit || activeAccount.name})`;
 
   const formatUnitOptionLabel = (acc) => {
     const unitLabel = acc.unit || acc.name;
-    if (acc.role === 'superadmin_prp') return `${unitLabel} - Pusat Kendali & Eksekutif`;
-    if (acc.role === 'spi') return `${unitLabel} - Verifikasi SPI (Read-Only)`;
-    return `${unitLabel} (${acc.email})`;
+    if (acc.role === 'superadmin_prp') return `Admin (${acc.email}) - Otoritas Penuh Seluruh Unit KPI`;
+    if (acc.role === 'spi') return `${unitLabel} (${acc.email}) - Rekap Tervalidasi & Input Mandiri SPI`;
+    const picCode = acc.picCodes?.length ? ` [PIC: ${acc.picCodes.join(', ')}]` : '';
+    return `${unitLabel}${picCode} (${acc.email})`;
   };
 
   return (
@@ -591,40 +563,17 @@ export default function Login() {
                 }}
               >
                 {activeAccount.role === 'superadmin_prp'
-                  ? 'ADMIN PUSAT'
+                  ? 'OTORITAS ADMIN'
                   : activeAccount.role === 'spi'
-                    ? 'AUDITOR VIEW-ONLY'
+                    ? 'UNIT SPI · REKAP & INPUT'
                     : activeAccount.picCodes?.length
-                      ? `KODE UNIT: ${activeAccount.picCodes[0]}`
-                      : 'UNIT AKTIF'}
+                      ? `KODE PIC: ${activeAccount.picCodes[0]}`
+                      : 'UNIT KPI AKTIF'}
               </strong>
             </div>
 
-            <svg
-              viewBox="0 0 440 36"
-              fill="none"
-              aria-hidden="true"
-              style={{ width: '100%', height: '32px', display: 'block', marginBottom: '0.35rem' }}
-            >
-              <path
-                ref={svgLineIkuRef}
-                d="M 220 4 C 220 20, 110 14, 110 34"
-                stroke={isIkuActive ? '#C5DEE8' : 'rgba(197, 222, 232, 0.35)'}
-                strokeWidth="2"
-                strokeDasharray={isIkuActive ? 'none' : '4 5'}
-              />
-              <path
-                ref={svgLineKpiRef}
-                d="M 220 4 C 220 20, 330 14, 330 34"
-                stroke={isKpiActive ? '#C5DEE8' : 'rgba(197, 222, 232, 0.35)'}
-                strokeWidth="2"
-                strokeDasharray={isKpiActive ? 'none' : '4 5'}
-              />
-              <circle cx="220" cy="5" r="4" fill="#1B9AAA" />
-            </svg>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', paddingTop: '0.5rem', borderTop: '1px solid rgba(197, 222, 232, 0.25)' }}>
-              <div style={{ opacity: isIkuActive ? 1 : 0.68 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', paddingTop: '0.75rem', borderTop: '1px solid rgba(197, 222, 232, 0.25)' }}>
+              <div>
                 <div
                   style={{
                     display: 'flex',
@@ -634,21 +583,21 @@ export default function Login() {
                     color: '#C5DEE8',
                   }}
                 >
-                  {isIkuActive ? <Check size={14} /> : <Lock size={13} />}
+                  <Check size={14} />
                   <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase' }}>
-                    Modul 8 IKU
+                    Otoritas Portal KPI
                   </span>
                 </div>
                 <div style={{ fontSize: '0.84rem', fontWeight: 700, fontFamily: "'Outfit', sans-serif", color: '#ffffff' }}>
-                  {activeAccount.role === 'spi'
-                    ? 'Verifikasi SPI (View-Only)'
-                    : isIkuActive
-                      ? 'Akses Diizinkan'
-                      : 'Tidak Termasuk Cakupan Unit'}
+                  {activeAccount.role === 'superadmin_prp'
+                    ? 'Review, Sahkan, & Batal Sahkan'
+                    : activeAccount.role === 'spi'
+                      ? 'Rekap Tervalidasi & Input Mandiri SPI'
+                      : `Inputan & Dashboard KPI (${(activeAccount.picCodes || []).join(', ') || 'PIC'})`}
                 </div>
               </div>
 
-              <div style={{ borderLeft: '1px solid rgba(197, 222, 232, 0.28)', paddingLeft: '1rem', opacity: isKpiActive ? 1 : 0.68 }}>
+              <div style={{ borderLeft: '1px solid rgba(197, 222, 232, 0.28)', paddingLeft: '1rem' }}>
                 <div
                   style={{
                     display: 'flex',
@@ -658,19 +607,13 @@ export default function Login() {
                     color: '#C5DEE8',
                   }}
                 >
-                  {isKpiActive ? <Check size={14} /> : <Lock size={13} />}
+                  <ShieldCheck size={14} />
                   <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase' }}>
-                    Modul KPI Unit
+                    Isolasi Sesi Multi-Tab
                   </span>
                 </div>
                 <div style={{ fontSize: '0.84rem', fontWeight: 700, fontFamily: "'Outfit', sans-serif", color: '#ffffff' }}>
-                  {isKpiActive
-                    ? activeAccount.role === 'spi'
-                      ? 'Verifikasi SPI (View-Only & Unduh Bukti)'
-                      : activeAccount.picCodes?.length && activeAccount.role !== 'superadmin_prp'
-                        ? `PIC Utama Unit ${activeAccount.picCodes[0]}`
-                        : 'Akses Penuh Direktorat PRP'
-                    : 'Tidak Termasuk Cakupan Unit'}
+                  Aman Lintas Tab &amp; Deteksi Sesi Ganda
                 </div>
               </div>
             </div>
@@ -863,7 +806,7 @@ export default function Login() {
                 </label>
               </div>
 
-              {errorMessage && (
+              {(revokedNotice || errorMessage) && (
                 <div
                   role="alert"
                   style={{
@@ -881,7 +824,7 @@ export default function Login() {
                   }}
                 >
                   <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                  <span>{errorMessage}</span>
+                  <span>{errorMessage || revokedNotice}</span>
                 </div>
               )}
 
