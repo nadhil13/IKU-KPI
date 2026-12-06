@@ -40,7 +40,8 @@ import {
 } from '../kpiWorkflowStore';
 import { computeKpiItem, formatIndonesianNumber, getKpiAchievementMeta, resolveItemPicRoles } from '../kpiSchema';
 import { downloadKpiExcelViaBackend, downloadKpiPdfViaBackend } from '../../../lib/reportClient';
-import { uploadEvidenceFileToServer, downloadProtectedEvidenceFile, hasEvidenceBinary } from '../../../lib/evidenceClient';
+import { uploadEvidenceFileToServer, downloadProtectedEvidenceFile, hasEvidenceBinary, normalizeEvidenceMimeType } from '../../../lib/evidenceClient';
+import { flushPendingStorePushNow } from '../../../lib/realtimeSync';
 import { readAudit } from '../../internal/adminStore';
 
 const labels = {
@@ -756,7 +757,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           : 'Status Pengesahan Final Admin: Dalam Proses Konsolidasi'}
                       </span>
                       <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#072534', fontVariantNumeric: 'tabular-nums' }}>
-                        · Progres pengesahan: {renbangStatus.validatedUnits}/{renbangStatus.totalUnits} Unit ({renbangStatus.progressPercent}%)
+                        {`· Progres pengesahan PIC Utama: ${renbangStatus.validatedUnits}/${renbangStatus.totalUnits} Unit (${renbangStatus.progressPercent}%)`}
                       </span>
                     </div>
                     <span style={{ fontSize: '0.75rem', color: '#334155' }}>
@@ -1094,7 +1095,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               onClick={() => mutate(() => ensureDefaultKpiDistribution(KPI_SECTIONS_CONFIG))}
             >
               <Plus size={14} />
-              <span>Inisialisasi Formulir 29 Indikator &amp; PIC ITPLN</span>
+              <span>Inisialisasi Formulir 30 Indikator &amp; PIC ITPLN</span>
             </button>
           </div>
         )}
@@ -1137,13 +1138,31 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             })
             .filter(Boolean);
 
+          const allUnitMetrics = f.units.map((u) => {
+            const isSpiUnit = u.email?.toLowerCase() === 'spi@itpln.ac.id';
+            const assignedCount = getEditableItemsForUser(f, {
+              role: isSpiUnit ? 'spi' : 'kpi_only',
+              status: 'Aktif',
+              email: u.email,
+              picCodes: u.picCodes || (isSpiUnit ? ['SPI'] : []),
+              unit: u.name,
+            }).length;
+            return { email: u.email, assignedCount };
+          });
+          const primaryUnitTotal = allUnitMetrics.filter((m) => m.assignedCount > 0).length;
+          const coPicOnlyTotal = allUnitMetrics.length - primaryUnitTotal;
+
           return (
           <section key={f.id} className="inbox-unit-card" style={{ borderBottom: '1px solid #D8E4EA' }}>
             <div style={{ padding: '0.8rem 1.3rem', background: '#F7FAFB', borderBottom: '1px solid #D8E4EA', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
               <h3 style={{ margin: 0, fontSize: '0.84rem', fontWeight: 700, color: '#072534', fontFamily: 'Outfit, sans-serif' }}>
-                Periode {f.period} · Versi v{f.version}
+                {`Periode ${f.period} · Versi v${f.version}`}
               </h3>
-              <span className="ent-badge">{f.units.length} akun unit/PIC terdaftar</span>
+              <span className="ent-badge">
+                {coPicOnlyTotal > 0
+                  ? `${primaryUnitTotal} Unit PIC Utama · ${coPicOnlyTotal} Unit Co-PIC (${f.units.length} Total Akun)`
+                  : `${f.units.length} akun unit/PIC terdaftar`}
+              </span>
             </div>
 
             <div className="resp-desktop-table">
@@ -1174,25 +1193,27 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                               </strong>
                             ) : <span style={{ color: '#475569' }}>-</span>}
                             <span style={{ fontSize: '0.69rem', color: '#475569' }}>
-                              ({assignedCount} baris PIC Utama)
+                              {assignedCount > 0 ? `(${assignedCount} baris PIC Utama)` : '(Co-PIC Kolaborasi)'}
                             </span>
                           </div>
                         </td>
                         <td style={{ padding: '0.75rem 0.85rem' }}>
-                          <span className={badgeFor(effectiveStatus)}>
-                            {labels[effectiveStatus] || 'Belum submit'}
+                          <span className={assignedCount === 0 && effectiveStatus === 'EMPTY' ? 'ent-badge' : badgeFor(effectiveStatus)}>
+                            {assignedCount === 0 && effectiveStatus === 'EMPTY'
+                              ? 'Co-PIC Kolaborasi'
+                              : (labels[effectiveStatus] || 'Belum submit')}
                           </span>
                         </td>
                         <td style={{ padding: '0.75rem 0.85rem', color: '#334155', fontSize: '0.73rem' }}>
                           {evList.length > 0 ? (
                             <div>
-                              <strong style={{ color: '#072534' }}>{verifiedCount}/{evList.length}</strong> terverifikasi
+                              <strong style={{ color: '#072534' }}>{`${verifiedCount}/${evList.length} terverifikasi`}</strong>
                               <div style={{ fontSize: '0.67rem', color: '#475569' }}>
-                                {fileCount > 0 ? `${fileCount} berkas` : ''}{fileCount > 0 && linkCount > 0 ? ' · ' : ''}{linkCount > 0 ? `${linkCount} tautan` : ''}
+                                {`${fileCount > 0 ? `${fileCount} berkas` : ''}${fileCount > 0 && linkCount > 0 ? ' · ' : ''}${linkCount > 0 ? `${linkCount} tautan` : ''}`}
                               </div>
                             </div>
                           ) : (
-                            <span style={{ color: '#475569' }}>Belum ada</span>
+                            <span style={{ color: '#475569' }}>{assignedCount === 0 ? 'Kolaborasi (non-submit)' : 'Belum ada'}</span>
                           )}
                         </td>
                         <td style={{ padding: '0.75rem 0.85rem', fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: '#072534' }}>
@@ -1297,8 +1318,10 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                         <strong style={{ color: '#072534', fontSize: '0.84rem', display: 'block' }}>{u.name}</strong>
                         <small style={{ color: '#475569', fontSize: '0.72rem' }}>{u.email}</small>
                       </div>
-                      <span className={badgeFor(effectiveStatus)}>
-                        {labels[effectiveStatus] || 'Belum submit'}
+                      <span className={assignedCount === 0 && effectiveStatus === 'EMPTY' ? 'ent-badge' : badgeFor(effectiveStatus)}>
+                        {assignedCount === 0 && effectiveStatus === 'EMPTY'
+                          ? 'Co-PIC Kolaborasi'
+                          : (labels[effectiveStatus] || 'Belum submit')}
                       </span>
                     </div>
 
@@ -1308,7 +1331,9 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           {(u.picCodes || []).join(', ')}
                         </strong>
                       )}
-                      <span style={{ fontSize: '0.7rem', color: '#475569' }}>({assignedCount} indikator PIC Utama)</span>
+                      <span style={{ fontSize: '0.7rem', color: '#475569' }}>
+                        {assignedCount > 0 ? `(${assignedCount} indikator PIC Utama)` : '(Co-PIC Kolaborasi)'}
+                      </span>
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', paddingTop: '0.2rem' }}>
@@ -1853,24 +1878,27 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                 onChange={(event) => {
                                   const f = event.target.files?.[0];
                                   if (!f) return;
-                                  const mime = String(f.type || '').toLowerCase();
+                                  const mime = normalizeEvidenceMimeType(f.name, f.type);
                                   if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime) || f.size > MAX_EVIDENCE_FILE_BYTES) {
                                     setError('Format berkas wajib PDF/PNG/JPG/WEBP maksimal 5 MB.');
                                     event.target.value = '';
                                     return;
                                   }
+                                  setNewUnitEv((prev) => ({
+                                    ...prev,
+                                    label: prev.label.trim() ? prev.label : f.name.replace(/\.[^.]+$/, ''),
+                                    file: {
+                                      fileName: f.name,
+                                      mimeType: mime,
+                                      fileSize: f.size,
+                                      rawFile: f,
+                                      dataUrl: '',
+                                    },
+                                  }));
                                   const reader = new FileReader();
                                   reader.onload = () => {
-                                    setNewUnitEv((prev) => ({
-                                      ...prev,
-                                      label: prev.label.trim() ? prev.label : f.name.replace(/\.[^.]+$/, ''),
-                                      file: {
-                                        fileName: f.name,
-                                        mimeType: mime,
-                                        fileSize: f.size,
-                                        dataUrl: String(reader.result || ''),
-                                      },
-                                    }));
+                                    const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
+                                    setNewUnitEv((prev) => (prev?.file?.rawFile === f ? { ...prev, file: { ...prev.file, dataUrl: normalizedUrl } } : prev));
                                   };
                                   reader.readAsDataURL(f);
                                 }}
@@ -1890,7 +1918,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                               style={{ minHeight: '44px', fontSize: '0.72rem' }}
                               onClick={() => mutate(async () => {
                                 let fileMeta = newUnitEv.kind === 'file' ? (newUnitEv.file || {}) : {};
-                                if (newUnitEv.kind === 'file' && fileMeta.dataUrl && !fileMeta.fileId) {
+                                if (newUnitEv.kind === 'file' && (fileMeta.dataUrl || fileMeta.rawFile) && !fileMeta.fileId) {
                                   fileMeta = await uploadEvidenceFileToServer(fileMeta, {
                                     period: form.period || '2026',
                                     unitCode: unitPicCodes?.[0] || unitDisplayName || 'UNIT',
@@ -1906,6 +1934,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                   description: newUnitEv.description,
                                   ...fileMeta,
                                 });
+                                flushPendingStorePushNow().catch(() => undefined);
                                 setNewUnitEv(null);
                                 setSavedNotice(`Bukti baru berhasil ditambahkan dan disimpan terstruktur untuk ${unitDisplayName}.`);
                               })}
@@ -2188,23 +2217,26 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                       onChange={(event) => {
                                         const f = event.target.files?.[0];
                                         if (!f) return;
-                                        const mime = String(f.type || '').toLowerCase();
+                                        const mime = normalizeEvidenceMimeType(f.name, f.type);
                                         if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime) || f.size > MAX_EVIDENCE_FILE_BYTES) {
                                           setError('Format wajib PDF/PNG/JPG/WEBP maksimal 5 MB.');
                                           event.target.value = '';
                                           return;
                                         }
+                                        setEvActionPanel((prev) => ({
+                                          ...prev,
+                                          file: {
+                                            fileName: f.name,
+                                            mimeType: mime,
+                                            fileSize: f.size,
+                                            rawFile: f,
+                                            dataUrl: '',
+                                          },
+                                        }));
                                         const reader = new FileReader();
                                         reader.onload = () => {
-                                          setEvActionPanel((prev) => ({
-                                            ...prev,
-                                            file: {
-                                              fileName: f.name,
-                                              mimeType: mime,
-                                              fileSize: f.size,
-                                              dataUrl: String(reader.result || ''),
-                                            },
-                                          }));
+                                          const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
+                                          setEvActionPanel((prev) => (prev?.file?.rawFile === f ? { ...prev, file: { ...prev.file, dataUrl: normalizedUrl } } : prev));
                                         };
                                         reader.readAsDataURL(f);
                                       }}
@@ -2224,7 +2256,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                     style={{ minHeight: '44px', fontSize: '0.71rem' }}
                                     onClick={() => mutate(async () => {
                                       let fileMeta = evActionPanel.kind === 'file' && evActionPanel.file ? evActionPanel.file : {};
-                                      if (evActionPanel.kind === 'file' && fileMeta.dataUrl && !fileMeta.fileId) {
+                                      if (evActionPanel.kind === 'file' && (fileMeta.dataUrl || fileMeta.rawFile) && !fileMeta.fileId) {
                                         fileMeta = await uploadEvidenceFileToServer(fileMeta, {
                                           period: form.period || '2026',
                                           unitCode: unitPicCodes?.[0] || unitDisplayName || 'UNIT',
@@ -2239,6 +2271,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                         description: evActionPanel.description,
                                         ...fileMeta,
                                       });
+                                      flushPendingStorePushNow().catch(() => undefined);
                                       setEvActionPanel(null);
                                       setSavedNotice(`Bukti "${updated.label}" berhasil diedit Admin PRP.`);
                                     })}
@@ -2335,7 +2368,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             const fId = previewDoc._formId || form?.id;
             const em = previewDoc._email || selected?.email;
             let finalMeta = metadata;
-            if (metadata?.kind === 'file' && metadata.dataUrl && !metadata.fileId) {
+            if (metadata?.kind === 'file' && (metadata.dataUrl || metadata.rawFile) && !metadata.fileId) {
               const targetForm = state.forms.find((f) => f.id === fId) || form || latestForm;
               const matchedUnit = (targetForm?.units || []).find((u) => u.email?.toLowerCase() === String(em || '').toLowerCase());
               const uploaded = await uploadEvidenceFileToServer(metadata, {
@@ -2344,9 +2377,11 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 ownerEmail: em,
                 indicatorId: metadata.indicatorId || ev.indicatorId || 'UMUM',
               });
-              finalMeta = { ...metadata, ...uploaded };
+              const { rawFile: _omitRawFile, ...restMeta } = metadata;
+              finalMeta = { ...restMeta, ...uploaded };
             }
             const updated = updateUnitEvidenceByAdmin(fId, em, currentUser, ev.id, finalMeta);
+            flushPendingStorePushNow().catch(() => undefined);
             setPreviewDoc({ ...updated, _formId: fId, _email: em });
             setSavedNotice(`Bukti "${updated.label}" berhasil diperbarui Admin PRP.`);
           },

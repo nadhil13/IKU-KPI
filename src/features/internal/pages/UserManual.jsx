@@ -37,7 +37,7 @@ export default function UserManual() {
   const roleLabel = isAdmin
     ? 'Admin'
     : isSpi
-      ? 'Satuan Pengawasan Intern (SPI)'
+      ? 'Satuan Pengawasan Internal (SPI)'
       : `Unit Kerja (${(currentUser?.picCodes || []).join(', ') || currentUser?.unit || 'PIC'})`;
 
   useEffect(() => {

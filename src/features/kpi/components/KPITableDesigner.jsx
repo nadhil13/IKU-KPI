@@ -37,7 +37,7 @@ import {
 import './KPITableDesigner.css';
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
-const newSub = (index = 1) => ({ key: createId('input'), label: `Isian ${index}`, placeholder: '0' });
+const newSub = (index = 1) => ({ key: createId('input'), label: `Isian ${index}`, placeholder: 'Isi angka' });
 const blankItem = (code, no) => ({
   id: createId(code),
   no: String(no),
@@ -1208,20 +1208,27 @@ export default function KPITableDesigner() {
               {selected && (
                 <div className="formula-info">
                   {formulaEditable ? (
-                    <>
-                      <span className={formulaError ? 'error' : 'valid'}>
-                        {formulaError ? <TriangleAlert size={13} /> : <CircleCheck size={13} />} {formulaError || 'Rumus valid'}
-                      </span>
-                      {!formulaError && <span className="desc">= {describeKpiFormula(selectedExpr, selected.subrows, directory.labels)}</span>}
-                      <span className="sim">
-                        Capaian{' '}
-                        <strong style={{ color: getKpiAchievementMeta(results.get(selected.id)?.ratioPercent, { isPenaltySection: selectedSection?.isPenaltySection }).color }}>
-                          {results.get(selected.id)?.ratioPercent == null ? '-' : `${formatIndonesianNumber(results.get(selected.id).ratioPercent)}%`}
-                        </strong>
-                        {' · '}Skor <strong>{formatIndonesianNumber(results.get(selected.id)?.weightedScore)}</strong>
-                      </span>
-                      {selected.calcType !== 'custom' && <span className="hint">Mengetik langsung di kolom fx akan memakai rumus kustom berbasis kolom A-K &amp; baris 1-N (mis. =E3/E4*100 atau =SUM(E3:E8)).</span>}
-                    </>
+                    (() => {
+                      const selectedRes = results.get(selected.id);
+                      const invalidSimSub = selectedRes?.parsedSubs?.find((s) => s.isInvalid) || null;
+                      const combinedError = formulaError || (invalidSimSub ? `Input simulasi tidak valid: ${invalidSimSub.validationError || 'Format salah'}` : '');
+                      return (
+                        <>
+                          <span className={combinedError ? 'error' : 'valid'}>
+                            {combinedError ? <TriangleAlert size={13} /> : <CircleCheck size={13} />} {combinedError || 'Rumus valid'}
+                          </span>
+                          {!combinedError && <span className="desc">= {describeKpiFormula(selectedExpr, selected.subrows, directory.labels)}</span>}
+                          <span className="sim">
+                            Capaian{' '}
+                            <strong style={{ color: getKpiAchievementMeta(selectedRes?.ratioPercent, { isPenaltySection: selectedSection?.isPenaltySection }).color }}>
+                              {selectedRes?.ratioPercent == null ? '-' : `${formatIndonesianNumber(selectedRes.ratioPercent)}%`}
+                            </strong>
+                            {' · '}{selectedSection?.isPenaltySection ? 'Penalti' : 'Skor'} <strong>{formatIndonesianNumber(selectedRes?.weightedScore)}</strong>
+                          </span>
+                          {selected.calcType !== 'custom' && <span className="hint">Mengetik langsung di kolom fx akan memakai rumus kustom berbasis kolom A-K &amp; baris 1-N (mis. =E3/E4*100 atau =SUM(E3:E8)).</span>}
+                        </>
+                      );
+                    })()
                   ) : (
                     <span className="hint">{CALC_TYPES[selected.calcType]?.expression}</span>
                   )}
@@ -1713,18 +1720,24 @@ export default function KPITableDesigner() {
                                 </div>
                               </td>
                               <td
-                                className={`ref-cell sim ${refClass(excelERef, iRef)}`}
-                                title={`Sel ${excelERef}`}
+                                className={`ref-cell sim ${refClass(excelERef, iRef)} ${result?.parsedSubs?.[subi]?.isInvalid ? 'sim-invalid' : ''}`}
+                                title={result?.parsedSubs?.[subi]?.validationError || `Sel ${excelERef}`}
                                 {...pickHandlers(excelERef)}
                               >
                                 <Cell
                                   aria-label={`Simulasi ${excelERef}`}
+                                  aria-invalid={Boolean(result?.parsedSubs?.[subi]?.isInvalid)}
                                   className="right"
                                   value={simValues[sub.key]}
-                                  placeholder={sub.placeholder || '0'}
+                                  placeholder={sub.placeholder && sub.placeholder !== '0' ? sub.placeholder : 'Isi angka'}
                                   onFocus={() => setActiveCellCoord(excelERef)}
                                   onChange={(value) => setSimValues((current) => ({ ...current, [sub.key]: value }))}
                                 />
+                                {result?.parsedSubs?.[subi]?.isInvalid && (
+                                  <div role="alert" className="sim-error-hint">
+                                    {result.parsedSubs[subi].validationError || 'Format angka tidak valid'}
+                                  </div>
+                                )}
                               </td>
                               {subi === 0 && (
                                 <>
@@ -1736,6 +1749,7 @@ export default function KPITableDesigner() {
                                   >
                                     <Cell
                                       type="number"
+                                      min="0"
                                       step="any"
                                       className="right"
                                       aria-label={`Bobot ${excelFRef}`}
@@ -1752,6 +1766,7 @@ export default function KPITableDesigner() {
                                   >
                                     <Cell
                                       type="number"
+                                      min="0"
                                       step="any"
                                       className="right"
                                       aria-label={`Target ${excelGRef}`}

@@ -209,7 +209,9 @@ export default function AdminPRPDashboard() {
           coPics,
           bobot: item.bobot,
           targetNum: Number(item.targetNum) || 0,
-          targetLabel: `${item.targetDisplay || formatIndonesianNumber(item.targetNum, 2)}${unitSuffix}`,
+          targetLabel: item.calcType === 'compliance_audit_ratio'
+            ? '0% (Nol temuan)'
+            : `${item.targetDisplay || formatIndonesianNumber(item.targetNum, 2)}${unitSuffix}`,
           actualDisplay: compactActualLabel || '-',
           primaryNumericActual,
           ratioPercent: isFilled ? computed.ratioPercent : null,
@@ -230,6 +232,7 @@ export default function AdminPRPDashboard() {
         id: secCode,
         code: secCode,
         title: sec.title,
+        isPenaltySection: Boolean(sec.isPenaltySection),
         totalItems: rows.length,
         filledItems: filledSecRows.length,
         totalWeight: secTotalWeight,
@@ -283,13 +286,14 @@ export default function AdminPRPDashboard() {
       greenCount: filledRows.filter((r) => r.meta.tier === 'green').length,
       yellowCount: filledRows.filter((r) => r.meta.tier === 'yellow').length,
       redCount: filledRows.filter((r) => r.meta.tier === 'red').length,
-      belowTargetCount: filledRows.filter((r) => !r.isPenaltySection && r.ratioPercent < 100).length,
+      belowTargetCount: filledRows.filter((r) => r.ratioPercent < 100).length,
       emptyCount: allRows.length - filledRows.length,
       totalActualSum,
       totalTargetSum,
       avgRatioPercent,
       avgMeta: avgRatioPercent !== null ? getKpiAchievementMeta(avgRatioPercent) : null,
       perspectiveSummaries,
+      allRows,
       filteredRows:
         perspectiveFilter === 'ALL'
           ? allRows
@@ -416,6 +420,7 @@ export default function AdminPRPDashboard() {
       lineSelector: '.prp-keyline',
       revealGroups: [{ selector: '.exec-anim-block', stagger: 0.055 }],
       odometerSelector: '.prp-exec-odometer',
+      instantVisible: true,
     });
   }, [selectedPeriodId]);
 
@@ -982,15 +987,62 @@ export default function AdminPRPDashboard() {
               </select>
             </label>
 
-            <button
-              type="button"
-              className="ent-btn"
-              style={{ minHeight: '44px' }}
-              onClick={() => setShowIndicatorRows((prev) => !prev)}
+            <div
+              role="group"
+              aria-label="Mode tampilan tabel dashboard eksekutif"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                border: '1px solid #94A3B8',
+                borderRadius: '6px',
+                overflow: 'hidden',
+                background: '#FFFFFF',
+                minHeight: '44px',
+              }}
             >
-              <Eye size={14} />
-              <span>{showIndicatorRows ? 'Ringkas ke Agregat' : 'Tampilkan Matriks Angka'}</span>
-            </button>
+              <button
+                type="button"
+                aria-pressed={showIndicatorRows}
+                onClick={() => setShowIndicatorRows(true)}
+                style={{
+                  minHeight: '44px',
+                  padding: '0.45rem 0.85rem',
+                  border: 'none',
+                  borderRight: '1px solid #CBD5E1',
+                  background: showIndicatorRows ? '#094E68' : '#FFFFFF',
+                  color: showIndicatorRows ? '#FFFFFF' : '#072534',
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem',
+                }}
+              >
+                <Eye size={14} aria-hidden="true" />
+                <span>Matriks Indikator ({execDashboard.filteredRows.length})</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={!showIndicatorRows}
+                onClick={() => setShowIndicatorRows(false)}
+                style={{
+                  minHeight: '44px',
+                  padding: '0.45rem 0.85rem',
+                  border: 'none',
+                  background: !showIndicatorRows ? '#094E68' : '#FFFFFF',
+                  color: !showIndicatorRows ? '#FFFFFF' : '#072534',
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem',
+                }}
+              >
+                <span>Ringkasan Agregat</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1107,8 +1159,10 @@ export default function AdminPRPDashboard() {
                   <strong style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', color: '#094E68', fontWeight: 800 }}>
                     PERSPEKTIF {sec.code}
                   </strong>
-                  <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', color: '#475569', fontWeight: 700 }}>
-                    Bobot {formatIndonesianNumber(sec.totalWeight, 1)}
+                  <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', color: sec.isPenaltySection ? '#92400E' : '#475569', fontWeight: 700 }}>
+                    {sec.isPenaltySection
+                      ? `Maks. Penalti ${formatIndonesianNumber(sec.totalWeight, 1)}`
+                      : `Bobot ${formatIndonesianNumber(sec.totalWeight, 1)}`}
                   </span>
                 </div>
                 <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#072534', marginTop: '0.2rem' }}>
@@ -1138,7 +1192,19 @@ export default function AdminPRPDashboard() {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.45rem', fontSize: '0.75rem' }}>
                   <span>
-                    Skor: <strong style={{ color: '#072534' }}>{formatIndonesianNumber(sec.totalScore, 2)}</strong>
+                    {sec.isPenaltySection ? (
+                      <>
+                        Penalti:{' '}
+                        <strong style={{ color: sec.totalScore < 0 ? '#B91C1C' : '#166534' }}>
+                          {formatIndonesianNumber(sec.totalScore, 2)}
+                          {sec.avgRatio !== null && sec.totalScore === 0 ? ' (Patuh)' : ''}
+                        </strong>
+                      </>
+                    ) : (
+                      <>
+                        Skor: <strong style={{ color: '#072534' }}>{formatIndonesianNumber(sec.totalScore, 2)}</strong>
+                      </>
+                    )}
                   </span>
                   <strong style={{ color: sec.avgMeta ? sec.avgMeta.color : '#475569', fontWeight: 800 }}>
                     {sec.avgRatio !== null ? `Capaian ${formatIndonesianNumber(sec.avgRatio, 1)}%` : 'Belum terisi'}
@@ -1167,7 +1233,7 @@ export default function AdminPRPDashboard() {
         )}
 
         {/* Aggregate Indicator Summary Table WITHOUT Evidence Attachments */}
-        {showIndicatorRows && (
+        {showIndicatorRows ? (
           <HorizontalTableViewport panLabel="Geser tabel ringkasan eksekutif indikator KPI">
             <table className="prp-exec-table">
               <thead>
@@ -1175,11 +1241,11 @@ export default function AdminPRPDashboard() {
                   <th>Kode / Sel</th>
                   <th>Indikator Kinerja</th>
                   <th>PIC Utama &amp; Co-PIC</th>
-                  <th style={{ textAlign: 'right' }}>Bobot</th>
-                  <th style={{ textAlign: 'right' }}>Target 100%</th>
+                  <th style={{ textAlign: 'right' }}>Bobot / Penalti</th>
+                  <th style={{ textAlign: 'right' }}>Target</th>
                   <th style={{ textAlign: 'right' }}>Angka Realisasi</th>
                   <th style={{ textAlign: 'right' }}>Capaian Riil (%)</th>
-                  <th style={{ textAlign: 'right' }}>Skor</th>
+                  <th style={{ textAlign: 'right' }}>Skor / Penalti</th>
                 </tr>
               </thead>
               <tbody>
@@ -1204,8 +1270,10 @@ export default function AdminPRPDashboard() {
                         </span>
                       )}
                     </td>
-                    <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums' }}>
-                      {formatIndonesianNumber(row.bobot, 2)}
+                    <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                      {row.isPenaltySection
+                        ? `Maks. ${formatIndonesianNumber(row.bobot, 2)}`
+                        : formatIndonesianNumber(row.bobot, 2)}
                     </td>
                     <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
                       {row.targetLabel}
@@ -1236,13 +1304,75 @@ export default function AdminPRPDashboard() {
                         fontFamily: 'var(--ent-mono)',
                         fontWeight: 800,
                         fontVariantNumeric: 'tabular-nums',
-                        color: row.weightedScore < 0 ? '#B91C1C' : '#072534',
+                        whiteSpace: 'nowrap',
+                        color: row.weightedScore < 0 ? '#B91C1C' : (row.isPenaltySection && row.ratioPercent !== null ? '#166534' : '#072534'),
                       }}
                     >
-                      {formatIndonesianNumber(row.weightedScore, 2)}
+                      {row.isPenaltySection
+                        ? (row.ratioPercent === null
+                            ? '-'
+                            : (row.weightedScore === 0 ? '0 (Patuh)' : formatIndonesianNumber(row.weightedScore, 2)))
+                        : formatIndonesianNumber(row.weightedScore, 2)}
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </HorizontalTableViewport>
+        ) : (
+          <HorizontalTableViewport panLabel="Geser tabel ringkasan agregat per perspektif KPI">
+            <table className="prp-exec-table" aria-label="Tabel Ringkasan Agregat Perspektif KPI">
+              <thead>
+                <tr>
+                  <th>Perspektif</th>
+                  <th>Cakupan Indikator</th>
+                  <th style={{ textAlign: 'right' }}>Rata-rata Capaian (%)</th>
+                  <th style={{ textAlign: 'right' }}>Bobot / Maks. Penalti</th>
+                  <th style={{ textAlign: 'right' }}>Skor / Penalti</th>
+                </tr>
+              </thead>
+              <tbody>
+                {execDashboard.perspectiveSummaries
+                  .filter((sec) => perspectiveFilter === 'ALL' || sec.id === perspectiveFilter)
+                  .map((sec) => {
+                    const secRows = Array.isArray(sec.rows) ? sec.rows : [];
+                    const secFilled = Number.isFinite(sec.filledItems)
+                      ? sec.filledItems
+                      : secRows.filter((r) => r.ratioPercent !== null).length;
+                    return (
+                      <tr key={sec.id}>
+                        <td>
+                          <strong style={{ fontFamily: 'var(--ent-mono)', color: '#094E68', marginRight: '0.45rem' }}>
+                            {sec.code}.
+                          </strong>
+                          <strong style={{ color: '#072534' }}>{sec.title}</strong>
+                          {sec.isPenaltySection && (
+                            <span style={{ display: 'block', fontSize: '0.7rem', color: '#92400E', marginTop: '0.15rem' }}>
+                              Pengurang kepatuhan (0 berarti patuh penuh tanpa potongan)
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ fontFamily: 'var(--ent-mono)', fontWeight: 700, color: '#334155' }}>
+                          {secFilled}/{secRows.length} indikator terisi
+                        </td>
+                        <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontWeight: 800, color: sec.avgMeta ? sec.avgMeta.color : '#475569' }}>
+                          {sec.avgRatio !== null ? `${formatIndonesianNumber(sec.avgRatio, 2)}%` : 'Belum terisi'}
+                        </td>
+                        <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums' }}>
+                          {sec.isPenaltySection
+                            ? `Maks. ${formatIndonesianNumber(sec.totalWeight, 1)}`
+                            : formatIndonesianNumber(sec.totalWeight, 1)}
+                        </td>
+                        <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontWeight: 800, color: sec.totalScore < 0 ? '#B91C1C' : (sec.isPenaltySection && sec.avgRatio !== null ? '#166534' : '#072534') }}>
+                          {sec.isPenaltySection
+                            ? (sec.avgRatio === null
+                                ? '0,00'
+                                : (sec.totalScore === 0 ? '0,00 (Patuh)' : formatIndonesianNumber(sec.totalScore, 2)))
+                            : formatIndonesianNumber(sec.totalScore, 2)}
+                        </td>
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
           </HorizontalTableViewport>

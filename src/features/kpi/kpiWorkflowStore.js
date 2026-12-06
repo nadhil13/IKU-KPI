@@ -175,7 +175,8 @@ const EMAIL_OUTBOX_KEY = 'prp_email_outbox_v1';
 function readActiveAccessToken() {
   try {
     if (typeof sessionStorage !== 'undefined') {
-      const tabToken = sessionStorage.getItem('performa_tab_access_token');
+      const tabToken = sessionStorage.getItem('performa_tab_token_v1')
+        || sessionStorage.getItem('performa_tab_access_token');
       if (tabToken) return tabToken;
     }
     if (typeof localStorage !== 'undefined') {
@@ -244,7 +245,7 @@ function dispatchWorkflowNotification({
         transport: 'SMTP_GATEWAY_READY',
         sentAt: now,
       };
-      localStorage.setItem(EMAIL_OUTBOX_KEY, JSON.stringify([emailRecord, ...(Array.isArray(outbox) ? outbox : [])].slice(0, 400)));
+      localStorage.setItem(EMAIL_OUTBOX_KEY, JSON.stringify([emailRecord, ...(Array.isArray(outbox) ? outbox : [])].slice(0, 250)));
       if (typeof fetch === 'function') {
         const token = readActiveAccessToken();
         if (token) {
@@ -295,7 +296,7 @@ function dispatchWorkflowNotification({
       emailRecordId: emailRecord?.id || null,
       emailRecipients: recipients,
     };
-    localStorage.setItem(NOTIF_KEY, JSON.stringify([entry, ...(Array.isArray(existing) ? existing : [])].slice(0, 400)));
+    localStorage.setItem(NOTIF_KEY, JSON.stringify([entry, ...(Array.isArray(existing) ? existing : [])].slice(0, 250)));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('prp-notifications-updated'));
     }
@@ -453,7 +454,17 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
 
   if (isFileUpload) {
     const fileName = String(metadata.fileName || '').trim();
-    const mimeType = String(metadata.mimeType || '').trim().toLowerCase();
+    const rawMime = String(metadata.mimeType || '').trim().toLowerCase();
+    const lowerName = fileName.toLowerCase();
+    const mimeType = ALLOWED_EVIDENCE_MIME_TYPES.includes(rawMime)
+      ? (rawMime === 'image/jpg' ? 'image/jpeg' : rawMime)
+      : (lowerName.endsWith('.pdf') && (!rawMime || rawMime === 'application/octet-stream' || rawMime === 'application/x-pdf' || rawMime === 'application/acrobat')
+          ? 'application/pdf'
+          : (lowerName.endsWith('.png') && (!rawMime || rawMime === 'application/octet-stream')
+              ? 'image/png'
+              : ((lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) && (!rawMime || rawMime === 'application/octet-stream')
+                  ? 'image/jpeg'
+                  : (lowerName.endsWith('.webp') && (!rawMime || rawMime === 'application/octet-stream') ? 'image/webp' : rawMime))));
 
     if (hasServerFile) {
       const fileId = String(metadata.fileId || '').trim();
@@ -492,7 +503,7 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
       };
     }
 
-    const rawDataUrl = String(metadata.dataUrl || '');
+    const rawDataUrl = String(metadata.dataUrl || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mimeType};base64,`);
     const dataUrl = mimeType === 'application/pdf'
       ? ensureValidPdfDataUrl(rawDataUrl, [metadata.label, fileName ? `(${fileName})` : ''].filter(Boolean).join(' '))
       : rawDataUrl;
@@ -1033,10 +1044,17 @@ export function doesFormMatchPeriod(form, period) {
   const formPeriod = String(form.period || '').trim();
   if (!target || !formPeriod) return false;
   if (formPeriod.toLowerCase() === target.toLowerCase() || form.id === target) return true;
-  const targetYearMatch = target.match(/\b(20\d{2})\b/);
-  const formYearMatch = formPeriod.match(/\b(20\d{2})\b/);
-  if (targetYearMatch && formYearMatch && targetYearMatch[1] === formYearMatch[1]) {
-    if (/^\d{4}$/.test(target) || /^\d{4}$/.test(formPeriod)) return true;
+  const targetYears = target.match(/\b(20\d{2})\b/g) || [];
+  const formYears = formPeriod.match(/\b(20\d{2})\b/g) || [];
+  if (targetYears.length > 0 && formYears.length > 0) {
+    const targetPrimary = targetYears[targetYears.length - 1];
+    const formPrimary = formYears[formYears.length - 1];
+    if (targetPrimary === formPrimary) {
+      if (/^\d{4}$/.test(target) || /^\d{4}$/.test(formPeriod)) return true;
+    }
+    if (targetYears.some((y) => formYears.includes(y)) && (/^\d{4}$/.test(target) || /^\d{4}$/.test(formPeriod))) {
+      return true;
+    }
   }
   return false;
 }
@@ -1110,8 +1128,8 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
   };
 
   (Array.isArray(rawPeriods) ? rawPeriods : []).forEach((p) => {
-    const ymAll = String(p.id || p.start || p.label || p.end || '').match(/\b(20\d{2})\b/g);
-    const yearKey = ymAll && ymAll.length ? ymAll[0] : String(p.id || p.label || '2026');
+    const ymAll = String(p.id || p.label || p.end || p.start || '').match(/\b(20\d{2})\b/g);
+    const yearKey = ymAll && ymAll.length ? ymAll[ymAll.length - 1] : String(p.id || p.label || '2026');
     const prev = byYear.get(yearKey);
     const evaluated = evaluateStatus(p, yearKey);
     if (!prev || (!prev.inputOpen && evaluated.inputOpen)) {
@@ -1408,8 +1426,9 @@ export function ensureDefaultKpiDistribution(defaultSections, period = String(ne
     }),
   }));
   const normalized = normalizeKpiSections(rawSections);
+  const canonicalPeriodSlug = String(period || '2026').replace(/[^a-zA-Z0-9_-]+/g, '_') || '2026';
   const form = {
-    id: createId('form'),
+    id: `form_kpi_${canonicalPeriodSlug}`,
     version: 1,
     period,
     sections: normalized,
@@ -1484,7 +1503,7 @@ export function distributeKpiForm(sections, { period = String(new Date().getFull
   return form;
 }
 
-export function getUnitKpiForm(email, state = readKpiWorkflow(), period = null) {
+export function getUnitKpiForm(email, state = readKpiWorkflow(), period = null, { fallbackToLatest = true } = {}) {
   const normalizedEmail = email?.toLowerCase();
   if (!normalizedEmail || !state.forms?.length) return null;
   const isSpiAccount = normalizedEmail === 'spi@itpln.ac.id'
@@ -1499,6 +1518,7 @@ export function getUnitKpiForm(email, state = readKpiWorkflow(), period = null) 
       const anyPeriodForm = [...state.forms].reverse().find((form) => doesFormMatchPeriod(form, period));
       if (anyPeriodForm) return anyPeriodForm;
     }
+    if (!fallbackToLatest) return null;
   }
   const directMatch = [...state.forms].reverse().find((form) => form.units?.some((unit) => unit.email === normalizedEmail));
   if (directMatch) return directMatch;
@@ -2121,6 +2141,7 @@ export function resetUnitKpiByAdmin(formId, targetEmail, actor = null) {
     evidence: nextEvidence,
     revisions: nextRevisions,
     adminOverrides: nextOverrides,
+    _deletedUnitKeys: [...new Set([...(state._deletedUnitKeys || []), key])],
   });
 }
 
@@ -2154,6 +2175,7 @@ export function resetAllFormKpiData(formId, actor = null) {
     evidence: nextEvidence,
     adminOverrides: nextOverrides,
     revisions: nextRevisions,
+    _fullFormResetIds: [...new Set([...(state._fullFormResetIds || []), targetId])],
   });
 }
 
@@ -2269,16 +2291,28 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
 
   const candidates = [];
   const boardUnits = [...(form.units || [])];
-  if (!boardUnits.some((u) => u.email?.toLowerCase() === 'spi@itpln.ac.id')) {
-    const spiKey = submissionKey(form.id, 'spi@itpln.ac.id');
-    if (state.submissions?.[spiKey] || state.drafts?.[spiKey] || (state.evidence?.[spiKey]?.length > 0)) {
+  const boardUnitEmails = new Set(boardUnits.map((u) => String(u.email || '').toLowerCase()).filter(Boolean));
+  const formPrefix = `${form.id}:`;
+  const appendMissingUnitFromMap = (mapObj) => {
+    for (const [entryKey, entryVal] of Object.entries(mapObj || {})) {
+      if (!entryKey.startsWith(formPrefix)) continue;
+      const email = entryKey.slice(formPrefix.length).trim().toLowerCase();
+      if (!email || boardUnitEmails.has(email)) continue;
+      boardUnitEmails.add(email);
+      const isSpiEmail = email === 'spi@itpln.ac.id';
+      const fallbackPic = Array.isArray(entryVal?.picCodes) && entryVal.picCodes.length > 0
+        ? entryVal.picCodes
+        : (isSpiEmail ? ['SPI'] : []);
       boardUnits.push({
-        email: 'spi@itpln.ac.id',
-        name: 'Satuan Pengawasan Intern (SPI)',
-        picCodes: ['SPI'],
+        email,
+        name: entryVal?.unit || (isSpiEmail ? 'Satuan Pengawasan Internal (SPI)' : email),
+        picCodes: fallbackPic,
       });
     }
-  }
+  };
+  appendMissingUnitFromMap(state.submissions);
+  appendMissingUnitFromMap(state.drafts);
+  appendMissingUnitFromMap(state.evidence);
   boardUnits.forEach((unit) => {
     const key = submissionKey(form.id, unit.email);
     const sub = state.submissions?.[key];
@@ -2301,15 +2335,16 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
       return;
     }
     if (sub) {
+      const canOverlayDraft = draft && ['NEEDS_REVISION', 'REJECTED'].includes(sub.status);
       candidates.push({
         email: unit.email,
         unit: sub.unit || unit.name,
         picCodes: sub.picCodes || unit.picCodes || [],
         status: sub.status,
         priority: STATUS_PRIORITY[sub.status] ?? 0,
-        timestamp: sub.reviewedAt || sub.submittedAt || '',
-        values: sub.values || {},
-        notes: sub.notes || {},
+        timestamp: (canOverlayDraft && draft.updatedAt) || sub.reviewedAt || sub.submittedAt || '',
+        values: canOverlayDraft ? { ...(sub.values || {}), ...(draft.values || {}) } : (sub.values || {}),
+        notes: canOverlayDraft ? { ...(sub.notes || {}), ...(draft.notes || {}) } : (sub.notes || {}),
         evidence: ev,
       });
     } else if (draft || ev.length > 0) {
@@ -2852,12 +2887,13 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
   const rawUnits = Array.isArray(form.units) && form.units.length > 0 ? form.units : getKpiUnits();
   const scopedUnits = rawUnits.filter((unit) => {
     const email = String(unit?.email || '').trim().toLowerCase();
-    if (!email || email === 'spi@itpln.ac.id') return false;
+    if (!email) return false;
+    const isSpiUnit = email === 'spi@itpln.ac.id';
     const assigned = getEditableItemsForUser(form, {
-      role: 'kpi_only',
+      role: isSpiUnit ? 'spi' : 'kpi_only',
       status: 'Aktif',
       email,
-      picCodes: unit.picCodes || [],
+      picCodes: unit.picCodes || (isSpiUnit ? ['SPI'] : []),
       unit: unit.name,
     });
     return assigned.length > 0;
@@ -3268,7 +3304,7 @@ export function saveSpiIndicatorAudit(formId, user, indicatorId = 'D_5', itemPat
             [spiSubKey]: {
               formId: form.id,
               email: user.email.toLowerCase(),
-              unit: user.unit || user.name || 'Satuan Pengawasan Intern (SPI)',
+              unit: user.unit || user.name || 'Satuan Pengawasan Internal (SPI)',
               picCodes: ['SPI'],
               values: d5Values,
               notes: nextAuditNote.trim() ? { D_5: nextAuditNote.trim() } : {},
@@ -3287,7 +3323,7 @@ export function saveSpiIndicatorAudit(formId, user, indicatorId = 'D_5', itemPat
         ...(existingSub || {}),
         formId: form.id,
         email: user.email.toLowerCase(),
-        unit: user.unit || user.name || 'Satuan Pengawasan Intern (SPI)',
+        unit: user.unit || user.name || 'Satuan Pengawasan Internal (SPI)',
         picCodes: ['SPI'],
         assignedIndicatorIds: ['D_5'],
         values: d5Values,

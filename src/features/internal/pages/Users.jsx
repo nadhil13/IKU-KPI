@@ -19,7 +19,7 @@ const usersList = MOCK_ACCOUNTS;
 const roleLabels = {
   all: 'Semua peran',
   kpi_only: 'Unit Kerja KPI (PIC Utama)',
-  spi: 'Satuan Pengawasan Intern (SPI)',
+  spi: 'Satuan Pengawasan Internal (SPI)',
   superadmin_prp: 'Admin',
 };
 
@@ -253,7 +253,7 @@ export default function Users() {
     const titleText = editing.role === 'kpi_only'
       ? `PIC Utama Unit ${cleanPicCodes.join(', ')}`
       : editing.role === 'spi'
-        ? 'Satuan Pengawasan Intern (SPI)'
+        ? 'Satuan Pengawasan Internal (SPI)'
         : 'Admin';
 
     const scopeText = editing.role === 'spi'
@@ -801,7 +801,7 @@ export default function Users() {
                     onChange={(e) => setEditing({ ...editing, role: e.target.value })}
                   >
                       <option value="kpi_only">Unit Kerja KPI (PIC Utama)</option>
-                      <option value="spi">Satuan Pengawasan Intern (SPI)</option>
+                      <option value="spi">Satuan Pengawasan Internal (SPI)</option>
                       <option value="superadmin_prp">Admin</option>
                   </select>
                 </label>

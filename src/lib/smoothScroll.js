@@ -306,6 +306,7 @@ export function runArchitecturalMotion(rootEl, config = {}) {
     revealGroups = [],
     odometerSelector = '',
     parallaxSelector = '',
+    instantVisible = false,
   } = config;
 
   if (prefersReducedMotion()) {
@@ -360,13 +361,15 @@ export function runArchitecturalMotion(rootEl, config = {}) {
         if (inViewMasks.length) {
           gsap.fromTo(
             inViewMasks,
-            { opacity: 0, y: maskShift, clipPath: 'inset(0 0 100% 0)' },
+            instantVisible
+              ? { opacity: 0.92, y: 6 }
+              : { opacity: 0, y: maskShift, clipPath: 'inset(0 0 100% 0)' },
             {
               opacity: 1,
               y: 0,
-              clipPath: 'inset(0 0 0% 0)',
-              duration: isDesktop ? 0.72 : 0.54,
-              stagger: 0.08,
+              ...(instantVisible ? {} : { clipPath: 'inset(0 0 0% 0)' }),
+              duration: instantVisible ? 0.24 : (isDesktop ? 0.72 : 0.54),
+              stagger: instantVisible ? 0.03 : 0.08,
               ease: 'expo.out',
               clearProps: 'transform,clipPath',
               overwrite: 'auto',
@@ -406,13 +409,13 @@ export function runArchitecturalMotion(rootEl, config = {}) {
         if (heroItems.length) {
           gsap.fromTo(
             heroItems,
-            { opacity: 0, y: heroShift },
+            { opacity: instantVisible ? 0.92 : 0, y: instantVisible ? 5 : heroShift },
             {
               opacity: 1,
               y: 0,
-              duration: isDesktop ? 0.6 : 0.46,
-              delay: maskRevealSelector ? 0.08 : 0,
-              stagger: 0.055,
+              duration: instantVisible ? 0.22 : (isDesktop ? 0.6 : 0.46),
+              delay: instantVisible ? 0 : (maskRevealSelector ? 0.08 : 0),
+              stagger: instantVisible ? 0.02 : 0.055,
               ease: 'expo.out',
               clearProps: 'transform',
               overwrite: 'auto',
@@ -550,13 +553,13 @@ export function runArchitecturalMotion(rootEl, config = {}) {
         if (inViewBatch.length) {
           gsap.fromTo(
             inViewBatch,
-            { opacity: 0, y: Math.round(revealShift * 0.75) },
+            { opacity: instantVisible ? 0.94 : 0, y: instantVisible ? 6 : Math.round(revealShift * 0.75) },
             {
               opacity: 1,
               y: 0,
-              duration: isDesktop ? 0.54 : 0.42,
-              delay: 0.06,
-              stagger: Math.min(stagger, 0.055),
+              duration: instantVisible ? 0.24 : (isDesktop ? 0.54 : 0.42),
+              delay: instantVisible ? 0 : 0.06,
+              stagger: instantVisible ? 0.02 : Math.min(stagger, 0.055),
               ease: 'expo.out',
               clearProps: 'transform',
               overwrite: 'auto',

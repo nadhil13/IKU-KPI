@@ -18,7 +18,7 @@ export const MASTER_KPI_PICS = Object.freeze([
   { code: 'BAG', name: 'Biro Anggaran (BAG)', category: 'bureaus' },
   { code: 'BKU', name: 'Biro Keuangan (BKU)', category: 'bureaus' },
   { code: 'PJM', name: 'Pusat Jaminan Mutu (PJM)', category: 'units' },
-  { code: 'PRP', name: 'Direktorat Perencanaan & Pengembangan (PRP)', category: 'teams' },
+  { code: 'PRP', name: 'Pusat Perencanaan dan Pengembangan (PRP)', category: 'teams' },
   { code: 'BPKA', name: 'Biro Pengembangan Karir & Alumni (BPKA)', category: 'bureaus' },
   { code: 'BKK', name: 'Biro Kemahasiswaan & Konseling (BKK)', category: 'bureaus' },
   { code: 'BKAI', name: 'Biro Kerja Sama Akademik Internasional (BKAI)', category: 'bureaus' },
@@ -32,9 +32,9 @@ export const MASTER_KPI_PICS = Object.freeze([
   { code: 'BSDM', name: 'Biro Sumber Daya Manusia (BSDM)', category: 'bureaus' },
   { code: 'BKAN', name: 'Biro Kerja Sama Akademik Nasional (BKAN)', category: 'bureaus' },
   { code: 'BPTI', name: 'Biro Pengembangan Teknologi Informasi (BPTI)', category: 'bureaus' },
-  { code: 'SPI', name: 'Satuan Pengawasan Intern (SPI)', category: 'teams' },
+  { code: 'SPI', name: 'Satuan Pengawasan Internal (SPI)', category: 'teams' },
   { code: 'Akuntansi', name: 'Tim Akuntansi & Pelaporan (Akuntansi)', category: 'teams' },
-  { code: 'WBS', name: 'Whistleblowing System (WBS)', category: 'teams' },
+  { code: 'WBS', name: 'Unit Kepatuhan & Whistleblowing System (WBS)', category: 'teams' },
 ]);
 
 const CANONICAL_PIC_MAP = new Map(MASTER_KPI_PICS.map((entry) => [entry.code.toLowerCase(), entry.code]));
@@ -466,7 +466,7 @@ export function formatPresetExcelFormula(calcType, itemExcelMeta = null) {
     case 'tracer_study':
       return `SUM(E${r(0)}:E${r(5)})/E${r(6)}*100/${g}*100`;
     case 'compliance_integration_pct':
-      return `E${r(0)}`;
+      return `MIN(100;MAX(0;E${r(0)}))`;
     case 'compliance_audit_ratio':
       return `100-E${r(0)}/E${r(1)}*100`;
     default:
@@ -771,6 +771,67 @@ export function buildKpiCellDirectory(sections = [], values = {}, { skipDerivedO
   return { cells, labels, allowedRefs, excelCoordsByItem, legacyToExcel };
 }
 
+export const MAX_SAFE_KPI_NUMBER = 1_000_000_000;
+
+export function validateKpiSubrowValue(item, sub, raw) {
+  const trimmed = String(raw ?? '').trim();
+  const isDateCalcType = item?.calcType === 'compliance_date_single' || item?.calcType === 'compliance_date_dual';
+  if (!trimmed) {
+    return { valid: true, error: '' };
+  }
+  if (isDateCalcType) {
+    const dateObj = parseFlexibleDate(trimmed);
+    return dateObj
+      ? { valid: true, error: '' }
+      : { valid: false, error: 'Format tanggal tidak valid (contoh: 28-Nov-26).' };
+  }
+  if (sub?.isTextInput) {
+    const dateObj = parseFlexibleDate(trimmed);
+    const num = parseIndonesianNumber(trimmed);
+    return (dateObj || num !== null)
+      ? { valid: true, error: '' }
+      : { valid: false, error: 'Format angka atau tanggal tidak valid.' };
+  }
+  const num = parseIndonesianNumber(trimmed);
+  if (num === null || !Number.isFinite(num)) {
+    return { valid: false, error: 'Masukkan angka yang valid (contoh: 95 atau 3,5).' };
+  }
+  if (num < 0) {
+    return { valid: false, error: 'Nilai realisasi tidak boleh negatif.' };
+  }
+  if (num > MAX_SAFE_KPI_NUMBER) {
+    return { valid: false, error: 'Nilai melebihi batas kewajaran maksimum (1.000.000.000).' };
+  }
+
+  const itemId = String(item?.id || '').toUpperCase();
+  const satuan = String(item?.satuan || '').trim().toLowerCase();
+  const targetNum = Number(item?.targetNum) || 0;
+
+  if (itemId === 'B_3' && num > 4) {
+    return { valid: false, error: 'Indeks EDOM harus berada pada skala 0 sampai 4.' };
+  }
+  if (itemId === 'B_4' && num > 5) {
+    return { valid: false, error: 'Indeks kepuasan layanan harus berada pada skala 0 sampai 5.' };
+  }
+  if (
+    (item?.calcType === 'compliance_integration_pct'
+      || (item?.calcType === 'single_target' && satuan === '%' && targetNum === 100))
+    && num > 100
+  ) {
+    return { valid: false, error: 'Persentase wajib berada pada rentang 0% sampai 100%.' };
+  }
+  if (
+    targetNum > 0
+    && (item?.calcType === 'single_target' || item?.calcType === 'sum_two_target' || item?.calcType === 'primary_with_meta')
+    && !sub?.isDenominator
+    && num > Math.max(1_000_000, targetNum * 100)
+  ) {
+    return { valid: false, error: `Nilai melebihi batas kewajaran terhadap target (${formatIndonesianNumber(targetNum, 2)}).` };
+  }
+
+  return { valid: true, error: '' };
+}
+
 /**
  * Menghitung satu baris indikator KPI.
  * Persentase capaian riil (ratioPercent) tidak dikunci di 100% (dapat >100% sesuai realisasi lapangan),
@@ -786,14 +847,56 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
     const trimmed = String(raw).trim();
     const num = parseIndonesianNumber(raw);
     const dateObj = (sub.isTextInput || isDateCalcType) ? parseFlexibleDate(raw) : null;
+    const check = validateKpiSubrowValue(item, sub, raw);
+    const isInvalid = !check.valid;
+    const validationError = check.error;
     const isFilled = isDateCalcType
-      ? trimmed !== '' && dateObj !== null
-      : (sub.isTextInput ? trimmed !== '' && (dateObj !== null || num !== null) : num !== null);
-    const isInvalid = isDateCalcType
-      ? trimmed !== '' && dateObj === null
-      : (sub.isTextInput ? trimmed !== '' && dateObj === null && num === null : trimmed !== '' && num === null);
-    return { ...sub, raw, num, dateObj, isFilled, isInvalid };
+      ? trimmed !== '' && !isInvalid && dateObj !== null
+      : (sub.isTextInput ? trimmed !== '' && !isInvalid && (dateObj !== null || num !== null) : !isInvalid && num !== null);
+    return { ...sub, raw, num, dateObj, isFilled, isInvalid, validationError };
   });
+
+  // Validasi silang antar sub-baris (pembagi nol dan pembilang audit > total rekomendasi)
+  if (item.calcType === 'compliance_audit_ratio') {
+    const sUn = parsedSubs[0];
+    const sTot = parsedSubs[1];
+    if (sUn && sTot && !sUn.isInvalid && !sTot.isInvalid && sUn.num !== null && sTot.num !== null) {
+      if (sTot.num <= 0 && sUn.num > 0) {
+        sTot.isInvalid = true;
+        sTot.isFilled = false;
+        sTot.validationError = 'Total rekomendasi harus lebih besar dari 0 jika ada temuan.';
+      } else if (sUn.num > sTot.num) {
+        sUn.isInvalid = true;
+        sUn.isFilled = false;
+        sUn.validationError = 'Jumlah belum ditindaklanjuti tidak boleh melebihi total rekomendasi.';
+      }
+    }
+  } else if (['ratio_two', 'ratio_target_pct', 'ratio_inverse_target_pct'].includes(item.calcType)) {
+    const sDen = parsedSubs[1];
+    if (sDen && !sDen.isInvalid && sDen.num !== null && sDen.num <= 0) {
+      sDen.isInvalid = true;
+      sDen.isFilled = false;
+      sDen.validationError = 'Nilai pembagi harus lebih besar dari 0.';
+    }
+  } else if (item.calcType === 'tracer_study') {
+    const sResp = parsedSubs[6];
+    if (sResp && !sResp.isInvalid && sResp.num !== null && sResp.num <= 0) {
+      sResp.isInvalid = true;
+      sResp.isFilled = false;
+      sResp.validationError = 'Jumlah responden harus lebih besar dari 0.';
+    }
+  }
+
+  const firstInvalidSub = parsedSubs.find((sub) => sub.isInvalid);
+  if (firstInvalidSub) {
+    return {
+      parsedSubs,
+      ratioPercent: null,
+      weightedScore: null,
+      hasValidationError: true,
+      extraNote: firstInvalidSub.validationError || 'Input tidak valid.',
+    };
+  }
 
   const n = (index) => parsedSubs[index]?.num ?? null;
   const computePresetScore = (pct) => (
@@ -952,7 +1055,7 @@ export function computeKpiItem(item, values, isPenaltySection, allSections = nul
     if (Math.abs(weightedScore) < 1e-9) weightedScore = 0;
   }
 
-  return { parsedSubs, ratioPercent, weightedScore, extraNote };
+  return { parsedSubs, ratioPercent, weightedScore, hasValidationError: false, extraNote };
 }
 
 const toDisplay = (value) => formatIndonesianNumber(Number(value) || 0, 2);

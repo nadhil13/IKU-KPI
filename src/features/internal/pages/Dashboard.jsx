@@ -460,8 +460,9 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
     void tick;
     if (!currentUser || resolvedMode !== 'unit-dashboard') return null;
     const wf = readKpiWorkflow();
-    const form = getUnitKpiForm(currentUser.email, wf, effectiveYear)
-      || getFormForPeriod(effectiveYear, wf, { fallbackToLatest: true });
+    const form = getUnitKpiForm(currentUser.email, wf, effectiveYear, { fallbackToLatest: false })
+      || getFormForPeriod(effectiveYear, wf, { fallbackToLatest: false });
+    const hasPeriodSnapshot = Boolean(form);
     const sections = normalizeKpiSections(form?.sections || KPI_SECTIONS_CONFIG);
     const excelRowMap = computeKpiExcelRowMap(sections);
     const sub = form ? readUnitSubmission(form.id, currentUser.email, wf) : null;
@@ -530,7 +531,9 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
           primaryPic: picRoles.primaryPic,
           coPics: picRoles.coPics,
           bobot: item.bobot,
-          targetLabel: `${item.targetDisplay || formatIndonesianNumber(item.targetNum, 2)}${item.satuan && item.satuan !== '-' ? ` ${item.satuan}` : ''}`,
+          targetLabel: item.calcType === 'compliance_audit_ratio'
+            ? '0% (Nol temuan)'
+            : `${item.targetDisplay || formatIndonesianNumber(item.targetNum, 2)}${item.satuan && item.satuan !== '-' ? ` ${item.satuan}` : ''}`,
           ratioPercent: isFilled ? computed.ratioPercent : null,
           weightedScore: isFilled ? (computed.weightedScore || 0) : null,
           achMeta,
@@ -555,14 +558,16 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
 
     const primaryRows = assignedRows.filter((r) => r.isPrimary);
     const filledPrimary = primaryRows.filter((r) => r.ratioPercent !== null);
-    const onTargetCount = filledPrimary.filter((r) => !r.isPenaltySection && r.ratioPercent >= 100).length;
-    const needsEvalCount = filledPrimary.filter((r) => !r.isPenaltySection && r.ratioPercent < 100).length;
+    const onTargetCount = filledPrimary.filter((r) => r.ratioPercent >= 100).length;
+    const needsEvalCount = filledPrimary.filter((r) => r.ratioPercent < 100).length;
+    const isPenaltyOnlyUnit = primaryRows.length > 0 && primaryRows.every((r) => r.isPenaltySection);
     const totalScore = primaryRows.reduce((sum, r) => sum + (r.weightedScore || 0), 0);
     const effectiveStatus = sub?.status || (draft || evidence.length > 0 ? 'DRAFT' : 'EMPTY');
     const activeRevisions = assignedRows.filter((r) => r.revComment);
 
     return {
       form,
+      hasPeriodSnapshot,
       sections,
       mergedValues,
       mergedNotes,
@@ -575,6 +580,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
       filledCount: filledPrimary.length,
       onTargetCount,
       needsEvalCount,
+      isPenaltyOnlyUnit,
       totalScore,
       sectionSummary,
     };
@@ -599,6 +605,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
         { selector: '.dash-anim-section', stagger: 0.06 },
       ],
       odometerSelector: '.dash-unit-odometer',
+      instantVisible: true,
     });
   }, [resolvedMode, effectiveYear, hasUnitAnalytics]);
 
@@ -615,7 +622,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
   const titleSecondary = resolvedMode === 'spi-rekap'
     ? 'Capaian & Eviden Seluruh Unit.'
     : resolvedMode === 'spi-input'
-      ? 'Satuan Pengawasan Intern (SPI).'
+      ? 'Satuan Pengawasan Internal (SPI).'
       : `${currentUser?.unit || 'Unit Kerja Anda'}.`;
 
   return (
@@ -637,19 +644,21 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
           textTransform: 'uppercase',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap', minWidth: 0 }}>
           <strong style={{ color: '#094E68' }}>
             {isSpi
               ? (resolvedMode === 'spi-input' ? 'INPUT MANDIRI KPI UNIT SPI' : 'REKAPITULASI TERVALIDASI ADMIN (SPI)')
               : `UNIT KERJA PIC: ${picLabel}`}
           </strong>
-          <span>·</span>
-          <span>STANDAR TARGET CAPAIAN 100% · PERIODE 2025/2026</span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {`STANDAR CAPAIAN 100% · ${String(selectedPeriod?.label || `Periode ${effectiveYear}`).toUpperCase()}`}
+          </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
-            <Calendar size={14} color="#0E7480" aria-hidden="true" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', maxWidth: '100%', minWidth: 0 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', maxWidth: '100%', minWidth: 0 }}>
+            <Calendar size={14} color="#0E7480" aria-hidden="true" style={{ flexShrink: 0 }} />
             <select
               name="dashboard_period_filter"
               aria-label="Pilih periode evaluasi KPI"
@@ -657,6 +666,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               onChange={(e) => handlePeriodChange(e.target.value)}
               style={{
                 minHeight: '44px',
+                maxWidth: '100%',
                 padding: '0.35rem 0.65rem',
                 borderRadius: '6px',
                 background: '#F7FAFB',
@@ -673,7 +683,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                   const openFlag = Boolean(period.inputOpen ?? period.isOpenForInput);
                   return (
                     <option key={period.id || period.year} value={period.year || period.id}>
-                      {period.label || `Periode ${period.year || period.id}`} [{openFlag ? 'AKTIF · Terbuka' : 'TERKUNCI · Arsip'}]
+                      {`${period.label || `Periode ${period.year || period.id}`} [${openFlag ? 'AKTIF · Terbuka' : 'TERKUNCI · Arsip'}]`}
                     </option>
                   );
                 })
@@ -682,7 +692,14 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               )}
             </select>
           </div>
-          <strong style={{ fontSize: '0.7rem', color: isPeriodOpen ? '#166534' : '#B91C1C' }}>
+          <strong
+            style={{
+              fontSize: '0.7rem',
+              color: isPeriodOpen ? '#166534' : '#B91C1C',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
             {isPeriodOpen ? 'STATUS PERIODE: AKTIF' : 'STATUS PERIODE: TERKUNCI'}
           </strong>
         </div>
@@ -719,7 +736,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
             {resolvedMode === 'spi-rekap'
               ? 'Menampilkan rekapitulasi capaian kinerja dan berkas eviden seluruh unit kerja yang telah disahkan oleh Admin beserta ekspor Excel dan PDF.'
               : resolvedMode === 'spi-input'
-                ? 'Ruang penginputan mandiri target indikator kinerja khusus unit Satuan Pengawasan Intern (SPI) beserta unggahan bukti dukung resmi.'
+                ? 'Ruang penginputan mandiri target indikator kinerja khusus unit Satuan Pengawasan Internal (SPI) beserta unggahan bukti dukung resmi.'
                 : resolvedMode === 'unit-input'
                   ? `Isi angka capaian sel Excel pada indikator PIC Utama (${picLabel}), lampirkan berkas bukti dukung, lalu kirim ke Admin untuk disahkan.`
                   : `Ringkasan pemantauan capaian internal unit (${picLabel}), status pengesahan Admin, evaluasi target 100%, dan kelengkapan berkas eviden.`}
@@ -782,19 +799,22 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                 overflow: 'hidden',
               }}
             >
-              {(kpiLiveMetrics.sectionScores || []).map((sec) => (
+              {(kpiLiveMetrics.sectionScores || []).map((sec) => {
+                const isPenaltySec = sec.code === 'D' || Number(sec.weight) < 0;
+                return (
                 <div key={sec.code} style={{ padding: '1rem 1.2rem', borderRight: '1px solid #D8E4EA' }}>
-                  <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.62rem', fontWeight: 700, color: '#0E7480' }}>
-                    BAGIAN {sec.code}
+                  <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.62rem', fontWeight: 700, color: isPenaltySec ? '#92400E' : '#0E7480' }}>
+                    {isPenaltySec ? `BAGIAN ${sec.code} (PENALTI)` : `BAGIAN ${sec.code}`}
                   </span>
-                  <div style={{ fontFamily: 'Outfit, sans-serif', fontSize: '1.75rem', fontWeight: 800, color: '#072534', margin: '0.35rem 0 0.2rem', fontVariantNumeric: 'tabular-nums' }}>
+                  <div style={{ fontFamily: 'Outfit, sans-serif', fontSize: '1.75rem', fontWeight: 800, color: Number(sec.score) < 0 ? '#B91C1C' : '#072534', margin: '0.35rem 0 0.2rem', fontVariantNumeric: 'tabular-nums' }}>
                     {formatIndonesianNumber(sec.score || 0, 2)}
                   </div>
                   <div style={{ fontSize: '0.73rem', color: '#475569' }}>
-                    {sec.completed}/{sec.total} butir · Bobot {sec.weightDisplay}
+                    {`${sec.completed}/${sec.total} butir · ${isPenaltySec ? `Maks. penalti ${sec.weightDisplay}` : `Bobot ${sec.weightDisplay}`}`}
                   </div>
                 </div>
-              ))}
+                );
+              })}
               <div style={{ padding: '1rem 1.2rem' }}>
                 <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.62rem', fontWeight: 700, color: '#094E68' }}>
                   TOTAL SKOR UNIT
@@ -803,7 +823,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                   {formatIndonesianNumber(kpiLiveMetrics.totalScore || 0, 2)}
                 </div>
                 <div style={{ fontSize: '0.73rem', color: '#475569' }}>
-                  Terisi {kpiLiveMetrics.filledCount}/{kpiLiveMetrics.totalCount} indikator PIC
+                  {`Terisi ${kpiLiveMetrics.filledCount}/${kpiLiveMetrics.totalCount} indikator PIC`}
                 </div>
               </div>
             </div>
@@ -811,6 +831,39 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
         </div>
       ) : unitAnalytics ? (
         <div style={{ marginTop: '1.35rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          {!unitAnalytics.hasPeriodSnapshot && (
+            <div
+              role="status"
+              style={{
+                padding: '0.9rem 1.15rem',
+                borderRadius: '8px',
+                background: '#FFFBEB',
+                border: '1px solid #F59E0B',
+                color: '#78350F',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '0.75rem',
+              }}
+            >
+              <span>
+                {`Periode arsip ${selectedPeriod?.label || effectiveYear} terkunci dan belum memiliki rekaman distribusi pengajuan KPI untuk unit ini. Menampilkan kerangka indikator standar dengan nilai kosong (hanya lihat).`}
+              </span>
+              {activePeriod && String(activePeriod.year || activePeriod.id) !== String(effectiveYear) && (
+                <button
+                  type="button"
+                  className="ent-btn"
+                  style={{ minHeight: '40px', background: '#FFFFFF' }}
+                  onClick={() => handlePeriodChange(activePeriod.year || activePeriod.id)}
+                >
+                  {`Kembali ke ${activePeriod.label || 'Periode Aktif'}`}
+                </button>
+              )}
+            </div>
+          )}
           {(unitAnalytics.effectiveStatus === 'NEEDS_REVISION' || unitAnalytics.activeRevisions.length > 0) && (
             <div
               role="alert"
@@ -885,24 +938,35 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                 {STATUS_LABELS[unitAnalytics.effectiveStatus] || unitAnalytics.effectiveStatus}
               </div>
               <div style={{ fontSize: '0.73rem', color: '#475569', marginTop: '0.2rem' }}>
-                {unitAnalytics.evidence.length} berkas/tautan eviden dilampirkan
+                {`${unitAnalytics.evidence.length} berkas/tautan eviden dilampirkan`}
               </div>
             </div>
 
             <div className="dash-anim-card" style={{ padding: '1.1rem 1.2rem', borderRight: '1px solid #D8E4EA' }}>
-              <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: '#0E7480' }}>
-                SKOR CAPAIAN INTERNAL UNIT
+              <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: unitAnalytics.isPenaltyOnlyUnit ? '#92400E' : '#0E7480' }}>
+                {unitAnalytics.isPenaltyOnlyUnit ? 'PENALTI KEPATUHAN UNIT (D)' : 'SKOR CAPAIAN INTERNAL UNIT'}
               </span>
               <div
                 className="dash-unit-odometer"
                 data-target={Number(unitAnalytics.totalScore || 0)}
                 data-decimals="2"
-                style={{ fontFamily: 'Outfit, sans-serif', fontSize: '1.9rem', fontWeight: 800, color: '#094E68', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}
+                style={{
+                  fontFamily: 'Outfit, sans-serif',
+                  fontSize: '1.9rem',
+                  fontWeight: 800,
+                  color: unitAnalytics.totalScore < 0 ? '#B91C1C' : (unitAnalytics.isPenaltyOnlyUnit && unitAnalytics.filledCount > 0 ? '#166534' : '#094E68'),
+                  marginTop: '0.2rem',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
               >
                 {formatIndonesianNumber(unitAnalytics.totalScore, 2)}
               </div>
               <div style={{ fontSize: '0.73rem', color: '#475569' }}>
-                Terisi {unitAnalytics.filledCount}/{unitAnalytics.primaryRows.length} indikator PIC Utama
+                {unitAnalytics.isPenaltyOnlyUnit
+                  ? (unitAnalytics.filledCount > 0 && unitAnalytics.totalScore === 0
+                      ? `Patuh penuh tanpa potongan · ${unitAnalytics.filledCount}/${unitAnalytics.primaryRows.length} indikator`
+                      : `Terisi ${unitAnalytics.filledCount}/${unitAnalytics.primaryRows.length} indikator kepatuhan`)
+                  : `Terisi ${unitAnalytics.filledCount}/${unitAnalytics.primaryRows.length} indikator PIC Utama`}
               </div>
             </div>
 
@@ -1033,7 +1097,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                     <th style={{ padding: '0.68rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>INDIKATOR KINERJA</th>
                     <th style={{ padding: '0.68rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>PERAN PIC</th>
                     <th style={{ padding: '0.68rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textAlign: 'right' }}>BOBOT</th>
-                    <th style={{ padding: '0.68rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textAlign: 'right' }}>TARGET 100%</th>
+                    <th style={{ padding: '0.68rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textAlign: 'right' }}>TARGET</th>
                     <th style={{ padding: '0.68rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textAlign: 'right' }}>CAPAIAN (%)</th>
                     <th style={{ padding: '0.68rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textAlign: 'right' }}>SKOR</th>
                     <th style={{ padding: '0.68rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>BUKTI &amp; REVISI</th>
@@ -1066,8 +1130,10 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                             {row.isPrimary ? `PIC Utama (${row.primaryPic})` : `Co-PIC (Utama: ${row.primaryPic})`}
                           </strong>
                         </td>
-                        <td style={{ padding: '0.7rem 0.8rem', textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums' }}>
-                          {formatIndonesianNumber(row.bobot, 2)}
+                        <td style={{ padding: '0.7rem 0.8rem', textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                          {row.isPenaltySection
+                            ? `Maks. ${formatIndonesianNumber(row.bobot, 2)}`
+                            : formatIndonesianNumber(row.bobot, 2)}
                         </td>
                         <td style={{ padding: '0.7rem 0.8rem', textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
                           {row.targetLabel}
@@ -1080,8 +1146,12 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                             {row.achMeta.label}
                           </span>
                         </td>
-                        <td style={{ padding: '0.7rem 0.8rem', textAlign: 'right', fontFamily: 'var(--ent-mono)', fontWeight: 800 }}>
-                          {row.weightedScore !== null ? formatIndonesianNumber(row.weightedScore, 2) : '-'}
+                        <td style={{ padding: '0.7rem 0.8rem', textAlign: 'right', fontFamily: 'var(--ent-mono)', fontWeight: 800, whiteSpace: 'nowrap', color: Number(row.weightedScore) < 0 ? '#B91C1C' : (row.isPenaltySection && row.ratioPercent !== null ? '#166534' : '#072534') }}>
+                          {row.weightedScore !== null
+                            ? (row.isPenaltySection && row.weightedScore === 0
+                                ? '0 (Patuh)'
+                                : formatIndonesianNumber(row.weightedScore, 2))
+                            : '-'}
                         </td>
                         <td style={{ padding: '0.7rem 0.8rem', minWidth: '200px' }}>
                           {row.revComment && (

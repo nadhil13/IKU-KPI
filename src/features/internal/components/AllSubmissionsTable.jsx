@@ -17,6 +17,7 @@ import { readSystemConfig } from '../adminStore';
 
 const STATUS = {
   EMPTY: 'Belum mengirim',
+  COPIC_ONLY: 'Co-PIC Kolaborasi',
   DRAFT: 'Draft',
   SUBMITTED: 'Menunggu review',
   NEEDS_REVISION: 'Perlu revisi',
@@ -32,6 +33,7 @@ const BADGE_CLASS = {
   REJECTED: 'ent-badge ent-badge-rejected',
   LOCKED: 'ent-badge ent-badge-locked',
   DRAFT: 'ent-badge',
+  COPIC_ONLY: 'ent-badge',
   EMPTY: 'ent-badge',
 };
 
@@ -46,16 +48,17 @@ function collectRows() {
       const fileCount = evidence.filter((e) => e.kind === 'file').length;
       const linkCount = evidence.length - fileCount;
       const verifiedCount = evidence.filter((e) => e.status === 'VERIFIED').length;
-      const effectiveStatus = record?.status || (draft || evidence.length > 0 ? 'DRAFT' : 'EMPTY');
       const picBadge = (record?.picCodes || unit.picCodes || []).join(', ');
       const isSpi = unit.email?.toLowerCase() === 'spi@itpln.ac.id';
       const assignedCount = getEditableItemsForUser(form, {
         role: isSpi ? 'spi' : 'kpi_only',
         status: 'Aktif',
         email: unit.email,
-        picCodes: unit.picCodes,
+        picCodes: unit.picCodes || (isSpi ? ['SPI'] : []),
         unit: unit.name,
       }).length;
+      const effectiveStatus = record?.status
+        || (draft || evidence.length > 0 ? 'DRAFT' : (assignedCount === 0 ? 'COPIC_ONLY' : 'EMPTY'));
       return {
         key: `kpi:${form.id}:${unit.email}`,
         unit: record?.unit || unit.name,
@@ -67,10 +70,12 @@ function collectRows() {
         updatedAt: record?.history?.at(-1)?.at || record?.submittedAt || draft?.updatedAt || '',
         filled: record
           ? `Skor ${formatIndonesianNumber(record.totalScore ?? 0, 2)}`
-          : (draft ? `${Object.keys(draft.values || {}).length} isian draft` : `${assignedCount} indikator PIC`),
+          : (draft
+              ? `${Object.keys(draft.values || {}).length} isian draft`
+              : (assignedCount === 0 ? 'Co-PIC Kolaborasi' : `${assignedCount} indikator PIC`)),
         evidence: evidence.length
           ? `${verifiedCount}/${evidence.length} terverifikasi (${fileCount ? `${fileCount} berkas` : ''}${fileCount && linkCount ? ', ' : ''}${linkCount ? `${linkCount} tautan` : ''})`
-          : 'Belum ada',
+          : (assignedCount === 0 ? 'Kolaborasi (non-submit)' : 'Belum ada'),
         formId: form.id,
       };
     }));
@@ -149,8 +154,7 @@ export default function AllSubmissionsTable({ onReviewKpi }) {
         <div>
           <h2>Daftar Pengajuan KPI Seluruh Unit Kerja</h2>
           <span>
-            {rows.length} rekaman unit · <strong>{count('SUBMITTED')}</strong> menunggu review · <strong>{count('APPROVED') + count('LOCKED')}</strong> disahkan · {count('NEEDS_REVISION')} perlu revisi
-            {deadline ? ` · Tenggat global ${new Date(deadline).toLocaleString('id-ID')}` : ''}
+            {`${rows.filter((r) => r.assignedCount > 0).length} unit PIC Utama · ${rows.filter((r) => r.assignedCount === 0).length} unit Co-PIC · ${count('SUBMITTED')} menunggu review · ${count('APPROVED') + count('LOCKED')} disahkan · ${count('NEEDS_REVISION')} perlu revisi${deadline ? ` · Tenggat global ${new Date(deadline).toLocaleString('id-ID')}` : ''}`}
           </span>
         </div>
       </div>

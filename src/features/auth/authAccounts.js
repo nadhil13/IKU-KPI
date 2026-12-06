@@ -23,7 +23,7 @@ export const MOCK_ACCOUNTS = [
     email: 'prp.unit@itpln.ac.id',
     password: 'password',
     name: 'Pusat Perencanaan dan Pengembangan (PRP)',
-    shortName: 'Unit PRP',
+    shortName: 'PRP',
     role: 'kpi_only',
     roleTitle: 'Unit Kerja PRP',
     badge: 'UNIT: PRP',
@@ -78,7 +78,7 @@ export const MOCK_ACCOUNTS = [
     allowedPortals: ['kpi'],
     picCodes: ['BAKT'],
     unit: 'Biro Akuntansi (BAKT)',
-    avatar: 'BAK',
+    avatar: 'BAKT',
     description: 'PIC Utama indikator realisasi pendapatan, efisiensi biaya operasi, dan ketepatan laporan keuangan.',
   },
   {
@@ -142,7 +142,7 @@ export const MOCK_ACCOUNTS = [
     allowedPortals: ['kpi'],
     picCodes: ['BPKA'],
     unit: 'Biro Pengembangan Karir & Alumni (BPKA)',
-    avatar: 'BPK',
+    avatar: 'BPKA',
     description: 'PIC Utama indikator Tracer Study dan penerimaan lulusan melalui program kerjasama offtaker.',
   },
   {
@@ -174,7 +174,7 @@ export const MOCK_ACCOUNTS = [
     allowedPortals: ['kpi'],
     picCodes: ['BKAI'],
     unit: 'Biro Kerja Sama Akademik Internasional (BKAI)',
-    avatar: 'BKI',
+    avatar: 'BKAI',
     description: 'PIC Utama indikator kerjasama program internasional dengan perguruan tinggi luar negeri.',
   },
   {
@@ -190,7 +190,7 @@ export const MOCK_ACCOUNTS = [
     allowedPortals: ['kpi'],
     picCodes: ['BPIK'],
     unit: 'Biro Pemasaran, Informasi & Komunikasi (BPIK)',
-    avatar: 'BPK',
+    avatar: 'BPIK',
     description: 'PIC Utama efektivitas penjaringan calon mahasiswa baru dari sekolah unggulan dan seleksi industri/pemda.',
   },
   {
@@ -199,7 +199,7 @@ export const MOCK_ACCOUNTS = [
     email: 'fak@itpln.ac.id',
     password: 'password',
     name: 'Fakultas & Program Studi (FAK)',
-    shortName: 'Fakultas',
+    shortName: 'FAK',
     role: 'kpi_only',
     roleTitle: 'Unit Kerja Fakultas (FAK)',
     badge: 'UNIT: FAK',
@@ -222,7 +222,7 @@ export const MOCK_ACCOUNTS = [
     allowedPortals: ['kpi'],
     picCodes: ['LPPM'],
     unit: 'Lembaga Penelitian & Pengabdian kepada Masyarakat (LPPM)',
-    avatar: 'LPM',
+    avatar: 'LPPM',
     description: 'PIC Utama indikator penelitian, publikasi ilmiah, sitasi, PKM, HKI, dan kapasitas reviewer dosen.',
   },
   {
@@ -230,14 +230,14 @@ export const MOCK_ACCOUNTS = [
     code: '15',
     email: 'sdm@itpln.ac.id',
     password: 'password',
-    name: 'Biro Sumber Daya Manusia (SDM)',
+    name: 'Bagian Sumber Daya Manusia (SDM)',
     shortName: 'SDM',
     role: 'kpi_only',
     roleTitle: 'Unit Kerja SDM',
     badge: 'UNIT: SDM',
     allowedPortals: ['kpi'],
     picCodes: ['SDM'],
-    unit: 'Biro Sumber Daya Manusia (SDM)',
+    unit: 'Bagian Sumber Daya Manusia (SDM)',
     avatar: 'SDM',
     description: 'PIC Utama indikator peningkatan kualitas jabatan fungsional dosen.',
   },
@@ -254,7 +254,7 @@ export const MOCK_ACCOUNTS = [
     allowedPortals: ['kpi'],
     picCodes: ['BKAN'],
     unit: 'Biro Kerja Sama Akademik Nasional (BKAN)',
-    avatar: 'BKN',
+    avatar: 'BKAN',
     description: 'PIC Utama indikator kerjasama akademik nasional dengan industri dan perguruan tinggi.',
   },
   {
@@ -270,7 +270,7 @@ export const MOCK_ACCOUNTS = [
     allowedPortals: ['kpi'],
     picCodes: ['BPTI'],
     unit: 'Biro Pengembangan Teknologi Informasi (BPTI)',
-    avatar: 'BTI',
+    avatar: 'BPTI',
     description: 'PIC Utama indikator integrasi sistem informasi akademik dan keuangan (Siakad & SimKug).',
   },
   {
@@ -278,16 +278,96 @@ export const MOCK_ACCOUNTS = [
     code: '18',
     email: 'wbs@itpln.ac.id',
     password: 'password',
-    name: 'Unit Kepatuhan & Tindak Lanjut Audit (WBS)',
+    name: 'Unit Kepatuhan & Whistleblowing System (WBS)',
     shortName: 'WBS',
     role: 'kpi_only',
     roleTitle: 'Unit Kerja WBS',
     badge: 'UNIT: WBS',
     allowedPortals: ['kpi'],
     picCodes: ['WBS'],
-    unit: 'Unit Kepatuhan & Tindak Lanjut Audit (WBS)',
+    unit: 'Unit Kepatuhan & Whistleblowing System (WBS)',
     avatar: 'WBS',
-    description: 'PIC Utama indikator tindak lanjut rekomendasi audit dan temuan pada Perspektif Kepatuhan.',
+    description: 'PIC Utama indikator tindak lanjut rekomendasi audit dan kepatuhan Whistleblowing System.',
+  },
+  {
+    id: 'user-kpi-bkm',
+    code: '19',
+    email: 'bkm@itpln.ac.id',
+    password: 'password',
+    name: 'Biro Kemahasiswaan (BKM)',
+    shortName: 'BKM',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja BKM',
+    badge: 'UNIT: BKM',
+    allowedPortals: ['kpi'],
+    picCodes: ['BKM'],
+    unit: 'Biro Kemahasiswaan (BKM)',
+    avatar: 'BKM',
+    description: 'Unit kerja pengelola dan Co-PIC indikator layanan serta aktivitas kemahasiswaan ITPLN.',
+  },
+  {
+    id: 'user-kpi-bsar',
+    code: '20',
+    email: 'bsar@itpln.ac.id',
+    password: 'password',
+    name: 'Biro Sarana & Prasarana (BSAR)',
+    shortName: 'BSAR',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja BSAR',
+    badge: 'UNIT: BSAR',
+    allowedPortals: ['kpi'],
+    picCodes: ['BSAR'],
+    unit: 'Biro Sarana & Prasarana (BSAR)',
+    avatar: 'BSAR',
+    description: 'Unit kerja pengelola dan Co-PIC kepuasan fasilitas sarana dan prasarana kampus.',
+  },
+  {
+    id: 'user-kpi-bpad',
+    code: '21',
+    email: 'bpad@itpln.ac.id',
+    password: 'password',
+    name: 'Biro Pengelolaan Aset & Dukungan (BPAD)',
+    shortName: 'BPAD',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja BPAD',
+    badge: 'UNIT: BPAD',
+    allowedPortals: ['kpi'],
+    picCodes: ['BPAD'],
+    unit: 'Biro Pengelolaan Aset & Dukungan (BPAD)',
+    avatar: 'BPAD',
+    description: 'Unit kerja pengelola aset, logistik, dan dukungan layanan operasional kampus.',
+  },
+  {
+    id: 'user-kpi-bsdm',
+    code: '22',
+    email: 'bsdm@itpln.ac.id',
+    password: 'password',
+    name: 'Biro Sumber Daya Manusia (BSDM)',
+    shortName: 'BSDM',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja BSDM',
+    badge: 'UNIT: BSDM',
+    allowedPortals: ['kpi'],
+    picCodes: ['BSDM'],
+    unit: 'Biro Sumber Daya Manusia (BSDM)',
+    avatar: 'BSDM',
+    description: 'Unit kerja Co-PIC pengembangan kompetensi SDM dan tata kelola kepegawaian.',
+  },
+  {
+    id: 'user-kpi-akuntansi',
+    code: '23',
+    email: 'akuntansi@itpln.ac.id',
+    password: 'password',
+    name: 'Tim Akuntansi & Pelaporan (Akuntansi)',
+    shortName: 'Akuntansi',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja Akuntansi',
+    badge: 'UNIT: AKUNTANSI',
+    allowedPortals: ['kpi'],
+    picCodes: ['Akuntansi'],
+    unit: 'Tim Akuntansi & Pelaporan (Akuntansi)',
+    avatar: 'AKNT',
+    description: 'Tim kolaborasi pencatatan dan kepatuhan pelaporan keuangan institusi.',
   },
 ];
 
@@ -315,7 +395,7 @@ export const readMergedUsers = () => {
   getStoredUsers().forEach((user) => {
     if (typeof user?.email !== 'string') return;
     const email = user.email.trim().toLowerCase();
-    if (!email || email === 'iku@itpln.ac.id' || user.role === 'iku_only') return;
+    if (!email || email === 'iku@itpln.ac.id' || email === 'kpi@itpln.ac.id' || user.role === 'iku_only') return;
     const base = merged.get(email);
     let nextRole = user.role === 'dual' ? 'kpi_only' : (user.role || base?.role || 'kpi_only');
     let nextPicCodes = Array.isArray(user.picCodes)
@@ -363,7 +443,7 @@ export const readMergedUsers = () => {
       if (patch.name === 'Unit Pelaporan Manajemen PRP') {
         patch.name = 'Pusat Perencanaan dan Pengembangan (PRP)';
       }
-      patch.shortName = 'Unit PRP';
+      patch.shortName = 'PRP';
       patch.roleTitle = 'Unit Kerja PRP';
       patch.badge = 'UNIT: PRP';
       patch.unit = 'Pusat Perencanaan dan Pengembangan (PRP)';

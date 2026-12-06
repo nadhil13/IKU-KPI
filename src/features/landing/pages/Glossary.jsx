@@ -40,7 +40,7 @@ const GLOSSARY_TERMS = [
   },
   {
     term: 'SPI',
-    expansion: 'Satuan Pengawasan Intern ITPLN',
+    expansion: 'Satuan Pengawasan Internal ITPLN',
     category: 'Pengawasan Internal',
     group: 'PERAN',
     description:

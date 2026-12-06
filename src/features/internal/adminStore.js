@@ -28,10 +28,10 @@ export const DEFAULT_ITPLN_ORGANIZATION = Object.freeze({
     'Biro Pengembangan Teknologi Informasi (BPTI)',
   ],
   teams: [
-    'Direktorat Perencanaan & Pengembangan (PRP)',
-    'Satuan Pengawasan Intern (SPI)',
+    'Pusat Perencanaan dan Pengembangan (PRP)',
+    'Satuan Pengawasan Internal (SPI)',
     'Tim Akuntansi & Pelaporan (Akuntansi)',
-    'Whistleblowing System (WBS)',
+    'Unit Kepatuhan & Whistleblowing System (WBS)',
   ],
 });
 

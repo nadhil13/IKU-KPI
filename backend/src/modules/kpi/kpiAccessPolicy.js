@@ -4,6 +4,7 @@
  * serta menyinkronkan penambahan/perubahan baris indikator ke formulir aktif seluruh unit secara realtime.
  */
 import { appendAuditLog } from '../../services/database.js';
+import { validateKpiSubrowValue } from '../../../../src/features/kpi/kpiSchema.js';
 
 export function normalizePicList(raw) {
   if (!raw) return [];
@@ -92,6 +93,40 @@ export function syncActiveFormWithPublishedSections(existingWorkflow, nextSectio
   };
 }
 
+function periodYearTokens(raw) {
+  const matches = String(raw || '').match(/\b(20\d{2})\b/g);
+  return matches ? [...new Set(matches)] : [];
+}
+
+function doesBackendFormPeriodMatch(formA, formB) {
+  const pA = String(formA?.period || '').trim().toLowerCase();
+  const pB = String(formB?.period || '').trim().toLowerCase();
+  if (!pA || !pB) return false;
+  if (pA === pB) return true;
+  const yA = periodYearTokens(pA);
+  const yB = periodYearTokens(pB);
+  return yA.length > 0 && yB.length > 0 && yA.some((y) => yB.includes(y));
+}
+
+function findUnitEntryWithFormFallback(mapObj, form, callerEmail, incomingForms = [], totalBaseForms = 1) {
+  if (!mapObj || typeof mapObj !== 'object') return { present: false, exactMatch: false, value: undefined };
+  const exactKey = `${form.id}:${callerEmail}`;
+  if (Object.prototype.hasOwnProperty.call(mapObj, exactKey)) {
+    return { present: true, exactMatch: true, value: mapObj[exactKey] };
+  }
+  const suffix = `:${callerEmail}`;
+  const incFormById = new Map((Array.isArray(incomingForms) ? incomingForms : []).map((f) => [String(f?.id || ''), f]));
+  for (const [k, val] of Object.entries(mapObj)) {
+    if (!k.toLowerCase().endsWith(suffix)) continue;
+    const altFormId = k.slice(0, k.lastIndexOf(':'));
+    const incForm = incFormById.get(altFormId);
+    if ((incForm && doesBackendFormPeriodMatch(incForm, form)) || (totalBaseForms === 1 && incFormById.size <= 1)) {
+      return { present: true, exactMatch: false, value: val };
+    }
+  }
+  return { present: false, exactMatch: false, value: undefined };
+}
+
 export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWorkflow, callerUser, ip) {
   const callerEmail = callerUser.email.toLowerCase();
   const base = existingWorkflow && typeof existingWorkflow === 'object'
@@ -156,9 +191,12 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
     });
 
     const unitKey = `${form.id}:${callerEmail}`;
+    const incomingForms = Array.isArray(incoming.forms) ? incoming.forms : [];
+    const incomingKnowsFormId = incomingForms.some((f) => String(f?.id) === String(form.id));
+    const draftLookup = findUnitEntryWithFormFallback(incoming.drafts, form, callerEmail, incomingForms, forms.length);
 
-    if (incoming.drafts && Object.prototype.hasOwnProperty.call(incoming.drafts, unitKey)) {
-      const rawDraft = incoming.drafts[unitKey];
+    if (draftLookup.present) {
+      const rawDraft = draftLookup.value;
       if (!rawDraft) {
         delete nextDrafts[unitKey];
       } else {
@@ -192,18 +230,19 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           updatedAt: new Date().toISOString(),
         };
       }
-    } else if (incoming.drafts && !Object.prototype.hasOwnProperty.call(incoming.drafts, unitKey)) {
+    } else if (incoming.drafts && incomingKnowsFormId && !Object.prototype.hasOwnProperty.call(incoming.drafts, unitKey)) {
       delete nextDrafts[unitKey];
     }
 
     const prevSubForUnit = base.submissions?.[unitKey];
     const isUnitSubmissionLocked = prevSubForUnit && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(prevSubForUnit.status);
+    const evLookup = findUnitEntryWithFormFallback(incoming.evidence, form, callerEmail, incomingForms, forms.length);
 
-    if (incoming.evidence && Object.prototype.hasOwnProperty.call(incoming.evidence, unitKey)) {
+    if (evLookup.present) {
       if (isUnitSubmissionLocked) {
         nextEvidence[unitKey] = base.evidence?.[unitKey] || [];
       } else {
-        const rawEvList = Array.isArray(incoming.evidence[unitKey]) ? incoming.evidence[unitKey] : [];
+        const rawEvList = Array.isArray(evLookup.value) ? evLookup.value : [];
         const prevEvById = new Map(((base.evidence && base.evidence[unitKey]) || []).map((e) => [e.id, e]));
         const seenEvIds = new Set();
         const cleanEvList = [];
@@ -250,12 +289,13 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           delete nextEvidence[unitKey];
         }
       }
-    } else if (incoming.evidence && !Object.prototype.hasOwnProperty.call(incoming.evidence, unitKey) && !isUnitSubmissionLocked) {
+    } else if (incoming.evidence && incomingKnowsFormId && !Object.prototype.hasOwnProperty.call(incoming.evidence, unitKey) && !isUnitSubmissionLocked) {
       delete nextEvidence[unitKey];
     }
 
-    if (incoming.submissions && Object.prototype.hasOwnProperty.call(incoming.submissions, unitKey)) {
-      const rawSub = incoming.submissions[unitKey];
+    const subLookup = findUnitEntryWithFormFallback(incoming.submissions, form, callerEmail, incomingForms, forms.length);
+    if (subLookup.present) {
+      const rawSub = subLookup.value;
       const prevSub = base.submissions?.[unitKey];
       const isPrevFinalLocked = prevSub && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(prevSub.status);
       if (!rawSub) {
@@ -292,8 +332,26 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
               );
             }
           }
+          if (rawSub.status === 'SUBMITTED') {
+            for (const sec of (form.sections || [])) {
+              for (const item of (sec.items || [])) {
+                if (!editableItemIds.has(item.id)) continue;
+                for (const sub of (item.subrows || [])) {
+                  const val = rawSub.values?.[sub.key];
+                  const check = validateKpiSubrowValue(item, sub, val);
+                  if (!check.valid) {
+                    throw Object.assign(
+                      new Error(`Nilai tidak valid pada indikator ${sec.code}.${item.no} (${sub.label || sub.key}): ${check.error}`),
+                      { status: 400 },
+                    );
+                  }
+                }
+              }
+            }
+          }
           nextSubmissions[unitKey] = {
             ...rawSub,
+            formId: form.id,
             email: callerEmail,
             picCodes: callerUser.picCodes || [],
           };
@@ -356,13 +414,16 @@ export function evaluateRenbangValidationForForm(form, workflow) {
   if (Array.isArray(form.units) && form.units.length > 0) {
     form.units.forEach((u) => {
       const email = String(u?.email || '').trim().toLowerCase();
-      if (!email || email === 'spi@itpln.ac.id') return;
-      const unitPics = normalizePicList(u?.picCodes || []);
-      const hasAssignedRow = allSectionItems.length === 0 || unitPics.length === 0 || allSectionItems.some((item) => {
-        const rowPics = normalizePicList(item?.pics ?? item?.picDisplay ?? []);
-        return rowPics.length === 0 || rowPics.some((p) => unitPics.includes(p));
-      });
-      if (hasAssignedRow) candidateEmails.add(email);
+      if (!email) return;
+      const isSpiUnit = email === 'spi@itpln.ac.id';
+      const unitPics = normalizePicList(u?.picCodes || (isSpiUnit ? ['SPI'] : []));
+      const hasPrimaryRow = allSectionItems.length === 0
+        || (unitPics.length === 0 && !isSpiUnit)
+        || allSectionItems.some((item) => {
+          const primary = resolveRowPrimaryPic(item);
+          return primary ? unitPics.includes(primary) : false;
+        });
+      if (hasPrimaryRow) candidateEmails.add(email);
     });
   } else {
     const prefix = `${formId}:`;
@@ -521,11 +582,13 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
     return out;
   };
 
-  // Siapkan nilai lintas-baris (khusus evaluasi rumus koordinat Excel & kolaborasi Co-PIC Read-Only)
-  // tanpa mengekspos objek submission/draft penuh milik unit lain.
+  // Siapkan nilai lintas-baris (khusus evaluasi rumus koordinat Excel, kolaborasi Co-PIC Read-Only,
+  // serta override Admin pada baris PIC milik unit sendiri) tanpa mengekspos objek unit lain.
+  const scopedAdminOverrides = {};
   const sanitizedForms = (Array.isArray(workflow.forms) ? workflow.forms : []).map((form) => {
     const sharedValues = {};
     const coPicSubKeys = new Set();
+    const ownEditableSubKeys = new Set();
     const allCustomFormulaSubKeys = new Set();
     const subKeyByCoord = new Map();
     let rowCursor = 2;
@@ -535,12 +598,14 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
         const primary = resolveRowPrimaryPic(item);
         const allRowPics = normalizePicList(item?.coPics?.length ? [primary, ...item.coPics] : (item?.pics ?? item?.picDisplay ?? []));
         const isCallerCoPic = allRowPics.some((p) => p !== primary && callerPics.has(p));
+        const isOwnEditable = canCallerEditKpiRow(item, callerUser);
         const subs = item.subrows || item.inputs || [];
         subs.forEach((sub, idx) => {
           const rNum = rowCursor + idx;
           if (sub?.key) {
             subKeyByCoord.set(`E${rNum}`, sub.key);
             if (isCallerCoPic) coPicSubKeys.add(sub.key);
+            if (isOwnEditable) ownEditableSubKeys.add(sub.key);
           }
         });
         rowCursor += Math.max(1, subs.length);
@@ -570,13 +635,25 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
           }
         }
       }
-      const adminOvr = workflow.adminOverrides?.[form.id];
-      if (adminOvr?.values) {
-        for (const [k, v] of Object.entries(adminOvr.values)) {
-          if (allowedSharedKeys.has(k) && String(v ?? '').trim() !== '') {
-            sharedValues[k] = v;
-          }
+    }
+
+    const adminOvr = workflow.adminOverrides?.[form.id];
+    if (adminOvr?.values) {
+      const ownOvrValues = {};
+      for (const [k, v] of Object.entries(adminOvr.values)) {
+        if (String(v ?? '').trim() === '') continue;
+        if (allowedSharedKeys.has(k)) {
+          sharedValues[k] = v;
         }
+        if (ownEditableSubKeys.has(k)) {
+          ownOvrValues[k] = v;
+        }
+      }
+      if (Object.keys(ownOvrValues).length > 0) {
+        scopedAdminOverrides[form.id] = {
+          ...adminOvr,
+          values: ownOvrValues,
+        };
       }
     }
     return Object.keys(sharedValues).length > 0 ? { ...form, sharedValues } : form;
@@ -588,5 +665,6 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
     submissions: filterByOwnEmail(workflow.submissions),
     evidence: filterByOwnEmail(workflow.evidence),
     drafts: filterByOwnEmail(workflow.drafts),
+    adminOverrides: scopedAdminOverrides,
   };
 }

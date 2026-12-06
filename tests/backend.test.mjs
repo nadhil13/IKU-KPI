@@ -1796,3 +1796,336 @@ test('Keamanan & Penyimpanan Berkas Privat Terstruktur (<periode>/<UNIT>/<INDIKA
     }
   }
 });
+
+test('Regresi Putaran 1 & 2 (B1-B8, Temuan 1-6): Multi-unit bukti PNG/PDF/Drive, remap form.id, nol false SECURITY_VIOLATION, persistensi APPROVED/LOCKED, override Admin terlihat unit, validasi rentang server, & GET /api/v1/audit lengkap', async () => {
+  const tmpUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-regresi-p1p2-'));
+  const prevUploadsDir = process.env.PERFORMA_UPLOADS_DIR;
+  process.env.PERFORMA_UPLOADS_DIR = tmpUploadsDir;
+  closeDatabase();
+  getDatabase(':memory:');
+
+  try {
+    // 1. Verifikasi 23 akun (1 Admin + 22 entitas Master PIC) aktif 1-to-1 termasuk 5 akun baru (BKM, BSAR, BPAD, BSDM, Akuntansi)
+    const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'admin@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.json.accessToken;
+
+    const ppaLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(ppaLogin.status, 200);
+    const ppaToken = ppaLogin.json.accessToken;
+
+    const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(baktLogin.status, 200);
+    const baktToken = baktLogin.json.accessToken;
+
+    const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'spi@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(spiLogin.status, 200);
+    const spiToken = spiLogin.json.accessToken;
+
+    const bkmLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'bkm@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(bkmLogin.status, 200);
+    assert.deepEqual(bkmLogin.json.user.picCodes, ['BKM']);
+
+    // 2. Pastikan kanonis prp_kpi_distribution_v1 sudah ter-seed otomatis di server (form_kpi_2026)
+    const adminBoot0 = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+    assert.equal(adminBoot0.status, 200);
+    const canonicalFormId = adminBoot0.json.stores.prp_kpi_distribution_v1?.forms?.[0]?.id;
+    assert.equal(canonicalFormId, 'form_kpi_2026');
+
+    // 3. PPA unggah PNG ke server + lampirkan tautan Drive lalu kirim menggunakan form.id lokal yang berbeda (simulasi form.id drift)
+    const validPngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf000000050001e226059b0000000049454e44ae426082',
+      'hex',
+    );
+    const validPdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'latin1');
+
+    const ppaUploadPng = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: ppaToken,
+      body: {
+        period: '2026',
+        indicatorId: 'A_1a',
+        fileName: 'rekap-pmb-ppa.png',
+        mimeType: 'image/png',
+        dataUrl: `data:image/png;base64,${validPngBytes.toString('base64')}`,
+      },
+    });
+    assert.equal(ppaUploadPng.status, 201);
+    const ppaPngFileId = ppaUploadPng.json.file.fileId;
+
+    const ppaLocalFormId = 'form_local_drift_ppa';
+    const ppaSubmitPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: ppaToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            forms: [{ id: ppaLocalFormId, period: '2026', sections: [] }],
+            evidence: {
+              [`${ppaLocalFormId}:ppa@itpln.ac.id`]: [
+                {
+                  id: 'ev_ppa_png',
+                  indicatorId: 'A_1a',
+                  kind: 'file',
+                  label: 'Bukti PNG PMB PPA',
+                  fileId: ppaPngFileId,
+                  fileName: 'rekap-pmb-ppa.png',
+                  mimeType: 'image/png',
+                  status: 'PENDING',
+                },
+                {
+                  id: 'ev_ppa_drive',
+                  indicatorId: 'A_1a',
+                  kind: 'link',
+                  label: 'Tautan Drive PMB PPA',
+                  url: 'https://drive.google.com/file/d/ppa-pmb-2026/view',
+                  status: 'PENDING',
+                },
+              ],
+            },
+            submissions: {
+              [`${ppaLocalFormId}:ppa@itpln.ac.id`]: {
+                formId: ppaLocalFormId,
+                email: 'ppa@itpln.ac.id',
+                unit: 'Pusat Pelayanan Akademik (PPA)',
+                picCodes: ['PPA'],
+                status: 'SUBMITTED',
+                values: { a_1a_num: '2000', a_1a_den: '2000' },
+                submittedAt: new Date().toISOString(),
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(ppaSubmitPush.status, 200, 'Pengiriman PPA wajib sukses 200 meskipun form.id lokal sempat berbeda');
+
+    // 4. BAKT unggah PDF + kirim SETELAH PPA sudah punya fileId server -> WAJIB 200 (tidak boleh 403 SECURITY_VIOLATION!)
+    const baktUploadPdf = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: baktToken,
+      body: {
+        period: '2026',
+        indicatorId: 'A_1b',
+        fileName: 'laporan-pendapatan-bakt.pdf',
+        mimeType: 'application/pdf',
+        dataUrl: `data:application/pdf;base64,${validPdfBytes.toString('base64')}`,
+      },
+    });
+    assert.equal(baktUploadPdf.status, 201);
+    const baktPdfFileId = baktUploadPdf.json.file.fileId;
+
+    // 4a. Uji validasi rentang ekstrem di server: angka 999999999999 wajib ditolak 400
+    const baktBadRange = await invokeApi('POST', '/api/v1/sync/push', {
+      token: baktToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            submissions: {
+              'form_kpi_2026:bakt@itpln.ac.id': {
+                formId: 'form_kpi_2026',
+                email: 'bakt@itpln.ac.id',
+                status: 'SUBMITTED',
+                values: { a_1b_num: '99999999999999', a_1b_den: '100' },
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(baktBadRange.status, 400, 'Angka ekstrem di luar batas wajar wajib ditolak server dengan 400');
+
+    // 4b. BAKT kirim nilai valid + PDF bukti + notifikasi pengajuan ke Admin
+    const baktSubmitPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: baktToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            evidence: {
+              'form_kpi_2026:bakt@itpln.ac.id': [
+                {
+                  id: 'ev_bakt_pdf',
+                  indicatorId: 'A_1b',
+                  kind: 'file',
+                  label: 'SK Laporan Keuangan BAKT',
+                  fileId: baktPdfFileId,
+                  fileName: 'laporan-pendapatan-bakt.pdf',
+                  mimeType: 'application/pdf',
+                  status: 'PENDING',
+                },
+              ],
+            },
+            submissions: {
+              'form_kpi_2026:bakt@itpln.ac.id': {
+                formId: 'form_kpi_2026',
+                email: 'bakt@itpln.ac.id',
+                unit: 'Biro Akuntansi (BAKT)',
+                picCodes: ['BAKT'],
+                status: 'SUBMITTED',
+                values: { a_1b_num: '85', a_1b_den: '100' },
+                submittedAt: new Date().toISOString(),
+              },
+            },
+          },
+          prp_notifications_v1: [
+            {
+              id: 'notif-bakt-submit-valid',
+              kind: 'SUBMISSION_STATUS',
+              title: 'Pengajuan KPI BAKT',
+              message: 'BAKT mengirim data KPI',
+              targetType: 'ROLE',
+              targetValue: 'superadmin_prp',
+              includeSuperadmin: true,
+              actorEmail: 'bakt@itpln.ac.id',
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        },
+      },
+    });
+    assert.equal(baktSubmitPush.status, 200, 'Pengiriman BAKT wajib sukses 200 tanpa false SECURITY_VIOLATION');
+
+    // 5. SPI kirim indikator D_6 = 90 + tautan Drive -> WAJIB 200 dan sampai ke antrean Admin
+    const spiSubmitPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: spiToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            evidence: {
+              'form_kpi_2026:spi@itpln.ac.id': [
+                {
+                  id: 'ev_spi_drive',
+                  indicatorId: 'D_6',
+                  kind: 'link',
+                  label: 'PKPT SPI 2026',
+                  url: 'https://drive.google.com/file/d/spi-pkpt-2026/view',
+                  status: 'PENDING',
+                },
+              ],
+            },
+            submissions: {
+              'form_kpi_2026:spi@itpln.ac.id': {
+                formId: 'form_kpi_2026',
+                email: 'spi@itpln.ac.id',
+                unit: 'Satuan Pengawasan Internal (SPI)',
+                picCodes: ['SPI'],
+                status: 'SUBMITTED',
+                values: { d_6_spi_val: '90' },
+                submittedAt: new Date().toISOString(),
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(spiSubmitPush.status, 200);
+
+    // 6. Admin cek bootstrap: KETIGA unit (PPA, BAKT, SPI) WAJIB ada sebagai SUBMITTED lengkap dengan semua buktinya
+    const adminBoot1 = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+    const adminWf = adminBoot1.json.stores.prp_kpi_distribution_v1;
+    assert.equal(adminWf.submissions['form_kpi_2026:ppa@itpln.ac.id']?.status, 'SUBMITTED');
+    assert.equal(adminWf.evidence['form_kpi_2026:ppa@itpln.ac.id']?.length, 2);
+    assert.equal(adminWf.submissions['form_kpi_2026:bakt@itpln.ac.id']?.status, 'SUBMITTED');
+    assert.equal(adminWf.evidence['form_kpi_2026:bakt@itpln.ac.id']?.length, 1);
+    assert.equal(adminWf.submissions['form_kpi_2026:spi@itpln.ac.id']?.status, 'SUBMITTED');
+
+    // 7. Admin menetapkan override untuk BAKT & mengesahkan + mengunci BAKT (LOCKED)
+    const adminApproveBakt = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            ...adminWf,
+            adminOverrides: {
+              form_kpi_2026: {
+                values: { a_1b_num: '92', a_1b_den: '100', a_1a_num: '1999' },
+                notes: { A_1b: 'Penyesuaian verifikasi Admin' },
+              },
+            },
+            submissions: {
+              ...adminWf.submissions,
+              'form_kpi_2026:bakt@itpln.ac.id': {
+                ...adminWf.submissions['form_kpi_2026:bakt@itpln.ac.id'],
+                status: 'LOCKED',
+                reviewedAt: new Date().toISOString(),
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(adminApproveBakt.status, 200);
+
+    // 7a. BAKT bootstrap: wajib melihat override Admin untuk indikator miliknya (a_1b_num), tapi TIDAK boleh melihat override PPA (a_1a_num)
+    const baktBootAfterOvr = await invokeApi('GET', '/api/v1/bootstrap', { token: baktToken });
+    const baktScopedOvr = baktBootAfterOvr.json.stores.prp_kpi_distribution_v1.adminOverrides?.form_kpi_2026?.values || {};
+    assert.equal(baktScopedOvr.a_1b_num, '92');
+    assert.equal(baktScopedOvr.a_1a_num, undefined);
+
+    // 8. Perlindungan B8 (anti-kehilangan LOCKED/APPROVED): push Admin basi yang kehilangan kunci BAKT TIDAK BOLEH menghapus BAKT LOCKED
+    const staleAdminPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            forms: adminWf.forms,
+            submissions: {
+              'form_kpi_2026:ppa@itpln.ac.id': adminWf.submissions['form_kpi_2026:ppa@itpln.ac.id'],
+            },
+            evidence: {
+              'form_kpi_2026:ppa@itpln.ac.id': adminWf.evidence['form_kpi_2026:ppa@itpln.ac.id'],
+            },
+            drafts: {},
+          },
+        },
+      },
+    });
+    assert.equal(staleAdminPush.status, 200);
+    const adminBoot2 = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+    assert.equal(
+      adminBoot2.json.stores.prp_kpi_distribution_v1.submissions['form_kpi_2026:bakt@itpln.ac.id']?.status,
+      'LOCKED',
+      'Catatan BAKT yang sudah LOCKED tidak boleh terhapus oleh push Admin yang tidak membawa _deletedUnitKeys',
+    );
+
+    // 9. Verifikasi GET /api/v1/audit: nol false SECURITY_VIOLATION dari alur sah, loginSummary memuat seluruh 23 akun dengan lastLoginAt akurat
+    const auditAll = await invokeApi('GET', '/api/v1/audit?limit=500', { token: adminToken });
+    assert.equal(auditAll.status, 200);
+    assert.equal(auditAll.json.ok, true);
+    assert.equal(auditAll.json.loginSummary.length, 23);
+    const loggedInEmails = new Set(
+      auditAll.json.loginSummary.filter((row) => Boolean(row.lastLoginAt)).map((row) => row.email),
+    );
+    assert.ok(loggedInEmails.has('admin@itpln.ac.id'));
+    assert.ok(loggedInEmails.has('ppa@itpln.ac.id'));
+    assert.ok(loggedInEmails.has('bakt@itpln.ac.id'));
+    assert.ok(loggedInEmails.has('spi@itpln.ac.id'));
+    assert.ok(loggedInEmails.has('bkm@itpln.ac.id'));
+
+    const secViolationsBefore = await invokeApi('GET', '/api/v1/audit?action=SECURITY_VIOLATION', { token: adminToken });
+    assert.equal(secViolationsBefore.status, 200);
+    assert.equal(secViolationsBefore.json.entries.length, 0, 'Alur pengiriman sah PPA, BAKT, & SPI tidak boleh menimbulkan 1 pun SECURITY_VIOLATION');
+
+    assert.equal(verifyAuditChain().valid, true);
+  } finally {
+    if (prevUploadsDir === undefined) {
+      delete process.env.PERFORMA_UPLOADS_DIR;
+    } else {
+      process.env.PERFORMA_UPLOADS_DIR = prevUploadsDir;
+    }
+    closeDatabase();
+    getDatabase(':memory:');
+    try {
+      fs.rmSync(tmpUploadsDir, { recursive: true, force: true });
+    } catch {
+      // Abaikan file lock sementara di Windows
+    }
+  }
+});

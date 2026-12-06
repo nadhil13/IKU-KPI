@@ -721,7 +721,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
             {kpiRows.filledCount}/{kpiRows.rows.length}
           </div>
           <span style={{ fontSize: '0.73rem', color: '#475569' }}>
-            {allBoardEvidence.length} berkas/tautan eviden telah disahkan
+            {`${allBoardEvidence.length} berkas/tautan eviden telah disahkan`}
           </span>
         </div>
 

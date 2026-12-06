@@ -39,6 +39,9 @@ import {
   readSpiAuditRecords,
   appendAuditLog,
   listAuditLogs,
+  queryAuditLogs,
+  listDistinctAuditActions,
+  listUserLoginSummaries,
   verifyAuditChain,
   createBroadcast,
   listBroadcastsForUser,
@@ -64,6 +67,7 @@ import {
   registerSseClient,
   publishRealtimeEvent,
   publishTargetedBroadcastEvent,
+  publishAuditLogEvent,
   notifyConcurrentLoginByEmail,
   notifyRevokedSessions,
   getRealtimeStats,
@@ -232,6 +236,14 @@ function enforceAndMigrateEvidenceFilesInWorkflow(workflow, caller, ip) {
     const colonIdx = entryKey.lastIndexOf(':');
     const formId = colonIdx === -1 ? '' : entryKey.slice(0, colonIdx);
     const ownerEmail = (colonIdx === -1 ? callerLower : entryKey.slice(colonIdx + 1)).trim().toLowerCase();
+
+    // Non-superadmin hanya diperiksa & dimigrasi pada entri bukti miliknya sendiri;
+    // entri milik unit lain sudah dipastikan tidak berubah oleh validateAndMergeKpiWorkflowForUnit.
+    if (!isSuperadmin && ownerEmail !== callerLower) {
+      nextEvidence[entryKey] = rawList;
+      continue;
+    }
+
     const period = formPeriodById.get(formId) || forms[forms.length - 1]?.period || '2026';
     const unitCode = resolveUnitCodeForEmail(ownerEmail, 'UNIT');
 
@@ -934,6 +946,7 @@ export async function handleApiRequest(req, res) {
         ? 'Admin'
         : `${refreshedUser.role} (${refreshedUser.unit || refreshedUser.name})`;
       appendAuditLog('LOGIN_BERHASIL', `${roleAuditLabel} berhasil masuk pada ${loginIso}`, refreshedUser.email, ip);
+      publishAuditLogEvent(listAuditLogs(25));
 
       if (priorActiveSessions.length > 0) {
         notifyConcurrentLoginByEmail(refreshedUser.email, {
@@ -1114,7 +1127,7 @@ export async function handleApiRequest(req, res) {
         delete safeStores.prp_spi_audit_v1;
       }
       const broadcasts = listBroadcastsForUser(caller);
-      const rawAudit = listAuditLogs(200);
+      const rawAudit = listAuditLogs(500);
       const audit = ['superadmin_prp', 'spi'].includes(caller.role)
         ? rawAudit
         : rawAudit.filter((entry) => String(entry.actor || '').toLowerCase() === caller.email.toLowerCase());
@@ -1128,6 +1141,41 @@ export async function handleApiRequest(req, res) {
         audit,
         serverTime: new Date().toISOString(),
       });
+      return true;
+    }
+
+    if (pathname === '/api/v1/audit' && req.method === 'GET') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk membaca jejak audit sistem.' });
+        return true;
+      }
+      if (!['superadmin_prp', 'spi'].includes(caller.role)) {
+        sendJson(res, 403, { ok: false, error: 'Hanya Admin dan Auditor SPI yang berwenang membaca jejak audit penuh.' });
+        return true;
+      }
+      const action = urlObj.searchParams.get('action') || '';
+      const actor = urlObj.searchParams.get('actor') || '';
+      const q = urlObj.searchParams.get('q') || '';
+      const from = urlObj.searchParams.get('from') || '';
+      const to = urlObj.searchParams.get('to') || '';
+      const limit = Number(urlObj.searchParams.get('limit') || 500);
+      const result = queryAuditLogs({ action, actor, q, from, to, limit });
+      const availableActions = listDistinctAuditActions();
+      const loginSummary = listUserLoginSummaries();
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          totalCount: result.totalCount,
+          entries: result.entries,
+          availableActions,
+          loginSummary,
+          serverTime: new Date().toISOString(),
+        },
+        { 'Cache-Control': 'no-store, max-age=0' },
+      );
       return true;
     }
 
@@ -2005,16 +2053,59 @@ export async function handleApiRequest(req, res) {
                 && typeof existingRecord.value === 'object'
                 && incomingVal
                 && typeof incomingVal === 'object'
-                && Number.isFinite(expectedVer)
-                && expectedVer > 0
-                && existingRecord.version > expectedVer
               ) {
+                const deletedKeys = new Set(
+                  Array.isArray(incomingVal._deletedUnitKeys) ? incomingVal._deletedUnitKeys.map((k) => String(k)) : [],
+                );
+                const fullResetFormIds = new Set(
+                  Array.isArray(incomingVal._fullFormResetIds) ? incomingVal._fullFormResetIds.map((id) => String(id)) : [],
+                );
+                const isExplicitlyClearedKey = (entryKey) => {
+                  if (deletedKeys.has(entryKey)) return true;
+                  const fId = entryKey.includes(':') ? entryKey.slice(0, entryKey.lastIndexOf(':')) : '';
+                  return fullResetFormIds.has(fId);
+                };
+
+                const isStaleVersion = Number.isFinite(expectedVer) && expectedVer > 0 && existingRecord.version > expectedVer;
+                const preserveMissing = (existMap = {}, incMap = {}, mergeRecency = false) => {
+                  const out = mergeRecency ? mergeUnitRecordMapsByRecency(existMap, incMap) : { ...(incMap || {}) };
+                  for (const [k, exVal] of Object.entries(existMap || {})) {
+                    if (exVal && !Object.prototype.hasOwnProperty.call(incMap || {}, k) && !isExplicitlyClearedKey(k)) {
+                      out[k] = exVal;
+                    }
+                  }
+                  return out;
+                };
+                const preserveMissingEvidence = (existMap = {}, incMap = {}, mergeRecency = false) => {
+                  const out = mergeRecency ? mergeEvidenceMapsByRecency(existMap, incMap) : { ...(incMap || {}) };
+                  for (const [k, exArr] of Object.entries(existMap || {})) {
+                    if (Array.isArray(exArr) && exArr.length > 0 && !Object.prototype.hasOwnProperty.call(incMap || {}, k) && !isExplicitlyClearedKey(k)) {
+                      out[k] = exArr;
+                    }
+                  }
+                  return out;
+                };
+
+                const preserveMissingDrafts = (existMap = {}, incMap = {}, incSubs = {}, mergeRecency = false) => {
+                  const out = mergeRecency ? mergeUnitRecordMapsByRecency(existMap, incMap) : { ...(incMap || {}) };
+                  for (const [k, exVal] of Object.entries(existMap || {})) {
+                    const subStatus = incSubs?.[k]?.status;
+                    const clearedBySubmission = ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(subStatus);
+                    if (exVal && !Object.prototype.hasOwnProperty.call(incMap || {}, k) && !isExplicitlyClearedKey(k) && !clearedBySubmission) {
+                      out[k] = exVal;
+                    }
+                  }
+                  return out;
+                };
+
+                const { _deletedUnitKeys: _omitDeleted, _fullFormResetIds: _omitFullReset, ...cleanIncoming } = incomingVal;
+                const mergedSubmissions = preserveMissing(existingRecord.value.submissions, incomingVal.submissions, isStaleVersion);
                 valueToWrite = {
                   ...existingRecord.value,
-                  ...incomingVal,
-                  submissions: mergeUnitRecordMapsByRecency(existingRecord.value.submissions, incomingVal.submissions),
-                  evidence: mergeEvidenceMapsByRecency(existingRecord.value.evidence, incomingVal.evidence),
-                  drafts: mergeUnitRecordMapsByRecency(existingRecord.value.drafts, incomingVal.drafts),
+                  ...cleanIncoming,
+                  submissions: mergedSubmissions,
+                  evidence: preserveMissingEvidence(existingRecord.value.evidence, incomingVal.evidence, isStaleVersion),
+                  drafts: preserveMissingDrafts(existingRecord.value.drafts, incomingVal.drafts, mergedSubmissions, isStaleVersion),
                 };
               }
               const preparedAdminWorkflow = enforceAndMigrateEvidenceFilesInWorkflow(valueToWrite, caller, ip);
@@ -2342,6 +2433,13 @@ export async function handleApiRequest(req, res) {
     return true;
   } catch (err) {
     const status = Number.isInteger(err?.status) ? err.status : 500;
+    if (status === 403 || status === 409) {
+      try {
+        publishAuditLogEvent(listAuditLogs(25));
+      } catch {
+        // Abaikan kegagalan siaran SSE audit
+      }
+    }
     sendJson(res, status, {
       ok: false,
       error: err?.message || 'Terjadi kesalahan internal pada server.',

@@ -149,3 +149,39 @@ test('per-tab session isolation prevents cross-tab account eviction while detect
   globalThis.sessionStorage = makeStorage(tab1Session);
   sessionIso.clearTabPresence();
 });
+
+test('Regresi Temuan 6: seluruh 22 entitas Master PIC memiliki akun 1-to-1 terpisah tanpa salah pemetaan BKM/BSAR/BPAD/BSDM/Akuntansi', async () => {
+  const { MASTER_KPI_PICS } = await import('../src/features/kpi/kpiSchema.js');
+  const { MOCK_ACCOUNTS } = await import('../src/features/auth/authAccounts.js');
+  const { DEFAULT_ITPLN_ORGANIZATION } = await import('../src/features/internal/adminStore.js');
+
+  assert.equal(MASTER_KPI_PICS.length, 22);
+  assert.equal(MOCK_ACCOUNTS.length, 23, 'Harus ada tepat 1 Admin + 22 akun unit/SPI');
+
+  for (const pic of MASTER_KPI_PICS) {
+    const owners = MOCK_ACCOUNTS.filter((acc) => Array.isArray(acc.picCodes) && acc.picCodes.includes(pic.code));
+    assert.equal(owners.length, 1, `Kode PIC ${pic.code} harus dimiliki tepat 1 akun resmi`);
+  }
+
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.picCodes.includes('BKM'))?.email, 'bkm@itpln.ac.id');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.picCodes.includes('BSAR'))?.email, 'bsar@itpln.ac.id');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.picCodes.includes('BPAD'))?.email, 'bpad@itpln.ac.id');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.picCodes.includes('BSDM'))?.email, 'bsdm@itpln.ac.id');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.picCodes.includes('Akuntansi'))?.email, 'akuntansi@itpln.ac.id');
+
+  // Pastikan nama tim PRP dan SPI seragam secara kanonis
+  assert.ok(DEFAULT_ITPLN_ORGANIZATION.teams.includes('Pusat Perencanaan dan Pengembangan (PRP)'));
+  assert.ok(DEFAULT_ITPLN_ORGANIZATION.teams.includes('Satuan Pengawasan Internal (SPI)'));
+
+  // Regresi B12 & B15: monogram avatar 100% unik (BPKA != BPIK, dll.) dan shortName konsisten
+  const avatars = MOCK_ACCOUNTS.map((a) => a.avatar);
+  assert.equal(new Set(avatars).size, MOCK_ACCOUNTS.length, 'Setiap akun wajib memiliki monogram avatar unik tanpa bentrok');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'bpka@itpln.ac.id')?.avatar, 'BPKA');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'bpik@itpln.ac.id')?.avatar, 'BPIK');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'bkai@itpln.ac.id')?.avatar, 'BKAI');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'bkan@itpln.ac.id')?.avatar, 'BKAN');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'bpti@itpln.ac.id')?.avatar, 'BPTI');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'lppm@itpln.ac.id')?.avatar, 'LPPM');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'prp.unit@itpln.ac.id')?.shortName, 'PRP');
+  assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'fak@itpln.ac.id')?.shortName, 'FAK');
+});

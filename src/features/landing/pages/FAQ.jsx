@@ -507,7 +507,7 @@ export default function FAQ() {
                     (021) 5440342
                   </div>
                   <div style={{ fontSize: '0.92rem', color: '#334155', lineHeight: 1.6 }}>
-                    Sekretariat Direktorat Perencanaan &amp; Pengembangan (PRP)
+                    Pusat Perencanaan dan Pengembangan (PRP)
                     <br />
                     Senin s.d. Jumat, 08.00 - 16.00 WIB
                   </div>

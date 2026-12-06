@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Building2, Check, Database, GitBranch, Pencil, Plus, RotateCcw, Search, ShieldCheck, Trash2, Users, X } from 'lucide-react';
-import { MOCK_ACCOUNTS } from '../../auth/authAccounts';
+import { readMergedUsers } from '../../auth/authAccounts';
 import { useAuth } from '../../auth/hooks/useAuth';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
 import { runArchitecturalMotion } from '../../../lib/smoothScroll';
@@ -26,31 +26,53 @@ const DEFAULT_PIC_EMAIL_BY_CODE = {
   BKK: 'bkk@itpln.ac.id',
   BKAI: 'bkai@itpln.ac.id',
   BPIK: 'bpik@itpln.ac.id',
-  BKM: 'bpik@itpln.ac.id',
-  BSAR: 'bpik@itpln.ac.id',
-  BPAD: 'bpik@itpln.ac.id',
+  BKM: 'bkm@itpln.ac.id',
+  BSAR: 'bsar@itpln.ac.id',
+  BPAD: 'bpad@itpln.ac.id',
   FAK: 'fak@itpln.ac.id',
   LPPM: 'lppm@itpln.ac.id',
   SDM: 'sdm@itpln.ac.id',
-  BSDM: 'sdm@itpln.ac.id',
+  BSDM: 'bsdm@itpln.ac.id',
   BKAN: 'bkan@itpln.ac.id',
   BPTI: 'bpti@itpln.ac.id',
   SPI: 'spi@itpln.ac.id',
-  Akuntansi: 'wbs@itpln.ac.id',
+  Akuntansi: 'akuntansi@itpln.ac.id',
   WBS: 'wbs@itpln.ac.id',
+};
+
+const LEGACY_ORG_PIC_FIX = {
+  BKM: { old: 'bpik@itpln.ac.id', next: 'bkm@itpln.ac.id' },
+  BSAR: { old: 'bpik@itpln.ac.id', next: 'bsar@itpln.ac.id' },
+  BPAD: { old: 'bpik@itpln.ac.id', next: 'bpad@itpln.ac.id' },
+  BSDM: { old: 'sdm@itpln.ac.id', next: 'bsdm@itpln.ac.id' },
+  Akuntansi: { old: 'wbs@itpln.ac.id', next: 'akuntansi@itpln.ac.id' },
+};
+
+const LEGACY_ORG_NAME_FIX = {
+  'Direktorat Perencanaan & Pengembangan (PRP)': 'Pusat Perencanaan dan Pengembangan (PRP)',
+  'Satuan Pengawasan Intern (SPI)': 'Satuan Pengawasan Internal (SPI)',
+  'Whistleblowing System (WBS)': 'Unit Kepatuhan & Whistleblowing System (WBS)',
 };
 
 const normalizeOrgItem = (entry, idx, type) => {
   if (entry && typeof entry === 'object') {
+    const code = String(entry.code || '');
+    const rawName = String(entry.name || '');
+    const rawEmail = String(entry.picEmail || '').trim().toLowerCase();
+    const picFix = LEGACY_ORG_PIC_FIX[code];
+    const resolvedEmail = picFix && (!rawEmail || rawEmail === picFix.old)
+      ? picFix.next
+      : (rawEmail || DEFAULT_PIC_EMAIL_BY_CODE[code] || '');
     return {
       id: entry.id || `org-${type}-${idx}`,
-      name: String(entry.name || ''),
-      code: String(entry.code || ''),
+      name: LEGACY_ORG_NAME_FIX[rawName] || rawName,
+      code,
       parentId: String(entry.parentId || ''),
-      picEmail: String(entry.picEmail || ''),
+      picEmail: resolvedEmail,
     };
   }
-  const label = String(entry || '').trim();
+  const rawLabel = String(entry || '').trim();
+  const label = LEGACY_ORG_NAME_FIX[rawLabel] || rawLabel;
   const extractedCode = extractPicCodeFromOrgEntry(label);
   return {
     id: `org-${type}-${idx}-${extractedCode || 'item'}`,
@@ -71,20 +93,7 @@ const loadOrganization = () => {
   );
 };
 
-const loadAccounts = () => {
-  let stored = [];
-  try {
-    const value = JSON.parse(localStorage.getItem('prp_users') || '[]');
-    if (Array.isArray(value)) stored = value;
-  } catch { /* fallback */ }
-  const accounts = new Map();
-  [...MOCK_ACCOUNTS, ...stored].forEach((account) => {
-    if (typeof account?.email !== 'string') return;
-    const email = account.email.trim().toLowerCase();
-    if (email) accounts.set(email, { ...accounts.get(email), ...account, email });
-  });
-  return [...accounts.values()];
-};
+const loadAccounts = () => readMergedUsers();
 
 const flatten = (organization) => Object.entries(organization).flatMap(([type, items]) => items.map((item) => ({ ...item, type })));
 const keyOf = (item) => `${item.type}:${item.id}`;

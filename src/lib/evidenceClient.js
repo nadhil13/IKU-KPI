@@ -7,8 +7,8 @@
  * - Membuka pratinjau & mengunduh berkas privat memakai token sesi Authorization: Bearer (tanpa token di URL)
  * - Fallback kompatibel penuh untuk berkas inline Base64 legacy atau mode luring (tanpa melewati blokir keamanan server).
  */
-import { readTabAccessToken } from './sessionIsolation';
-import { apiUrl } from './apiConfig';
+import { readTabAccessToken } from './sessionIsolation.js';
+import { apiUrl } from './apiConfig.js';
 
 export const MAX_EVIDENCE_FILE_BYTES = 5 * 1024 * 1024;
 export const ALLOWED_EVIDENCE_MIME_TYPES = Object.freeze([
@@ -18,6 +18,26 @@ export const ALLOWED_EVIDENCE_MIME_TYPES = Object.freeze([
   'image/jpg',
   'image/webp',
 ]);
+
+export function normalizeEvidenceMimeType(fileName = '', rawMime = '') {
+  const mime = String(rawMime || '').trim().toLowerCase();
+  if (ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
+    return mime === 'image/jpg' ? 'image/jpeg' : mime;
+  }
+  const lowerName = String(fileName || '').trim().toLowerCase();
+  const isGenericOrPdfAlias = !mime
+    || mime === 'application/octet-stream'
+    || mime === 'application/x-pdf'
+    || mime === 'application/acrobat'
+    || mime === 'applications/vnd.pdf'
+    || mime === 'text/pdf'
+    || mime === 'binary/octet-stream';
+  if (lowerName.endsWith('.pdf') && isGenericOrPdfAlias) return 'application/pdf';
+  if (lowerName.endsWith('.png') && (!mime || mime === 'application/octet-stream' || mime === 'image/x-png')) return 'image/png';
+  if ((lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) && (!mime || mime === 'application/octet-stream' || mime === 'image/pjpeg')) return 'image/jpeg';
+  if (lowerName.endsWith('.webp') && (!mime || mime === 'application/octet-stream')) return 'image/webp';
+  return mime;
+}
 
 export function isServerStoredEvidence(ev) {
   if (!ev || typeof ev !== 'object') return false;
@@ -92,7 +112,7 @@ export async function uploadEvidenceFileToServer(fileOrPayload, context = {}) {
 
   if (typeof File !== 'undefined' && fileOrPayload instanceof File) {
     fileName = fileOrPayload.name;
-    mimeType = String(fileOrPayload.type || '').toLowerCase();
+    mimeType = normalizeEvidenceMimeType(fileOrPayload.name, fileOrPayload.type);
     fileSize = fileOrPayload.size;
     if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mimeType)) {
       throw new Error('Format berkas wajib berupa PDF, PNG, JPG, atau WEBP.');
@@ -100,7 +120,8 @@ export async function uploadEvidenceFileToServer(fileOrPayload, context = {}) {
     if (fileSize <= 0 || fileSize > MAX_EVIDENCE_FILE_BYTES) {
       throw new Error('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Google Drive untuk dokumen besar.');
     }
-    dataUrl = await readFileAsDataUrl(fileOrPayload);
+    const rawUrl = await readFileAsDataUrl(fileOrPayload);
+    dataUrl = rawUrl.replace(/^data:[^;,\s]*;base64,/i, `data:${mimeType};base64,`);
   } else if (fileOrPayload && typeof fileOrPayload === 'object') {
     if (fileOrPayload.fileId && fileOrPayload.fileUrl) {
       return {
@@ -109,9 +130,13 @@ export async function uploadEvidenceFileToServer(fileOrPayload, context = {}) {
         dataUrl: '',
       };
     }
+    if (typeof File !== 'undefined' && fileOrPayload.rawFile instanceof File && !fileOrPayload.dataUrl) {
+      return uploadEvidenceFileToServer(fileOrPayload.rawFile, context);
+    }
     fileName = String(fileOrPayload.fileName || '').trim();
-    mimeType = String(fileOrPayload.mimeType || '').trim().toLowerCase();
-    dataUrl = String(fileOrPayload.dataUrl || '').trim();
+    mimeType = normalizeEvidenceMimeType(fileName, fileOrPayload.mimeType);
+    const rawUrl = String(fileOrPayload.dataUrl || '').trim();
+    dataUrl = rawUrl ? rawUrl.replace(/^data:[^;,\s]*;base64,/i, `data:${mimeType};base64,`) : '';
     fileSize = Number(fileOrPayload.fileSize) || Math.round((dataUrl.length * 3) / 4);
     if (!fileName || !dataUrl) {
       throw new Error('Berkas bukti wajib dipilih.');

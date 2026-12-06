@@ -269,7 +269,7 @@ export default function Profile() {
               </div>
             </label>
             <label htmlFor="profile-new-password">
-              Kata Sandi Baru (min. {minimumPasswordLength()} karakter)
+              <span>{`Kata Sandi Baru (min. ${minimumPasswordLength()} karakter)`}</span>
               <div className="profile-password-field">
                 <input
                   id="profile-new-password"

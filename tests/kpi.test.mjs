@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { evaluateKpiFormula, validateKpiFormula } from '../src/features/kpi/formulaEngine.js';
+import { KPI_SECTIONS_CONFIG } from '../src/features/kpi/kpiTemplateConfig.js';
 
 // Muat modul aplikasi tanpa bundler; mock hanya akun/auth dan API browser.
 const engineUrl = new URL('../src/features/kpi/formulaEngine.js', import.meta.url).href;
@@ -15,6 +16,8 @@ const {
   canUserEditKpiItem,
   normalizePicCodes,
   saveKpiValidationRules,
+  validateKpiSubrowValue,
+  formatPresetExcelFormula,
 } = await import(schemaUrl);
 
 test('validasi bobot akurat: Σ baris per bagian, total 100, tanpa noise float', () => {
@@ -1273,4 +1276,83 @@ test('Pemisahan Unit PRP vs Admin, Notifikasi Submit Otomatis, Batal Sahkan, Pen
     { notes: { D_6: 'Lampiran tanda tangan telah dilengkapi' } },
   );
   assert.equal(resubmittedAfterReject.status, 'SUBMITTED');
+});
+
+test('Regresi Temuan 5 & B2/B5: validasi rentang kewajaran angka KPI (anti-99T, anti-huruf, skala IPK/EDOM/persen, penyebut nol) dan pencocokan periode garis miring', () => {
+  // 1. Angka ekstrem 99.999.999.999.999 pada A_1a (target 2000) wajib invalid & tidak dihitung 124 triliun persen
+  const a1a = KPI_SECTIONS_CONFIG[0].items.find((it) => it.id === 'A_1a');
+  const extremeCheck = validateKpiSubrowValue(a1a, a1a.subrows[0], '99999999999999');
+  assert.equal(extremeCheck.valid, false);
+  const extremeComputed = computeKpiItem(a1a, { a_1a_num: '99999999999999', a_1a_den: '2000' }, false);
+  assert.equal(extremeComputed.hasValidationError, true);
+  assert.equal(extremeComputed.ratioPercent, null);
+  assert.equal(extremeComputed.weightedScore, null);
+
+  // 2. Input teks non-angka ("abc") pada simulasi / lembar input wajib invalid
+  const alphaCheck = validateKpiSubrowValue(a1a, a1a.subrows[0], 'abc');
+  assert.equal(alphaCheck.valid, false);
+  const alphaComputed = computeKpiItem(a1a, { a_1a_num: 'abc', a_1a_den: '2000' }, false);
+  assert.equal(alphaComputed.hasValidationError, true);
+  assert.equal(alphaComputed.ratioPercent, null);
+
+  // 3. Nilai negatif wajib invalid
+  assert.equal(validateKpiSubrowValue(a1a, a1a.subrows[0], '-10').valid, false);
+
+  // 4. Skala khusus: B_3 (EDOM 0-4) dan B_4 (Kepuasan 0-5)
+  const b3 = KPI_SECTIONS_CONFIG[1].items.find((it) => it.id === 'B_3');
+  const b4 = KPI_SECTIONS_CONFIG[1].items.find((it) => it.id === 'B_4');
+  assert.equal(validateKpiSubrowValue(b3, b3.subrows[0], '5').valid, false);
+  assert.equal(validateKpiSubrowValue(b3, b3.subrows[0], '3.8').valid, true);
+  assert.equal(validateKpiSubrowValue(b4, b4.subrows[0], '6').valid, false);
+  assert.equal(validateKpiSubrowValue(b4, b4.subrows[0], '4.5').valid, true);
+
+  // 5. Persentase kepatuhan Bagian D (0-100%) dan D_5 (tidak ditindaklanjuti <= total temuan)
+  const d4 = KPI_SECTIONS_CONFIG[3].items.find((it) => it.id === 'D_4');
+  const d5 = KPI_SECTIONS_CONFIG[3].items.find((it) => it.id === 'D_5');
+  assert.equal(validateKpiSubrowValue(d4, d4.subrows[0], '120').valid, false);
+  assert.equal(validateKpiSubrowValue(d4, d4.subrows[0], '100').valid, true);
+  const d5Invalid = computeKpiItem(d5, { d_5_un: '12', d_5_tot: '10' }, true);
+  assert.equal(d5Invalid.hasValidationError, true);
+  assert.equal(d5Invalid.ratioPercent, null);
+
+  // 6. Penyebut nol pada indikator rasio wajib invalid
+  const zeroDenComputed = computeKpiItem(a1a, { a_1a_num: '100', a_1a_den: '0' }, false);
+  assert.equal(zeroDenComputed.hasValidationError, true);
+  assert.equal(zeroDenComputed.ratioPercent, null);
+
+  // 7. Pencocokan periode "2025/2026" <-> "2026"
+  assert.equal(store.doesFormMatchPeriod({ period: '2026' }, '2025/2026'), true);
+  assert.equal(store.doesFormMatchPeriod({ period: '2025/2026' }, '2026'), true);
+  assert.equal(store.doesFormMatchPeriod({ period: '2024/2025' }, '2026'), false);
+
+  // 8. Regresi B10: getUnitKpiForm({ fallbackToLatest: false }) tidak boleh bocor ke 2026 saat membuka arsip 2024/2025
+  const only2026Wf = {
+    forms: [{ id: 'form_kpi_2026', period: '2026', units: [{ email: 'pjm@itpln.ac.id', picCodes: ['PJM'] }], sections: KPI_SECTIONS_CONFIG }],
+    submissions: {},
+    evidence: {},
+    drafts: {},
+  };
+  assert.equal(store.getUnitKpiForm('pjm@itpln.ac.id', only2026Wf, '2024/2025', { fallbackToLatest: false }), null);
+  assert.equal(store.getUnitKpiForm('pjm@itpln.ac.id', only2026Wf, '2026', { fallbackToLatest: false })?.id, 'form_kpi_2026');
+
+  // 9. Regresi B13, B14, B15: target rapi, tanpa placeholder "0", C_2c punya Co-PIC FAK, tanpa salah ketik, & rumus D_4 non-trivial
+  const allTemplateItems = KPI_SECTIONS_CONFIG.flatMap((s) => s.items || []);
+  const b1b = allTemplateItems.find((i) => i.id === 'B_1b');
+  const b6 = allTemplateItems.find((i) => i.id === 'B_6');
+  const c2c = allTemplateItems.find((i) => i.id === 'C_2c');
+  const c2g = allTemplateItems.find((i) => i.id === 'C_2g');
+  const d3 = allTemplateItems.find((i) => i.id === 'D_3');
+  assert.equal(b1b.targetDisplay, '100');
+  assert.equal(d3.targetDisplay, 'Juli 2026 / Januari 2027');
+  assert.deepEqual(d3.subrowTargets, ['Juli 2026', 'Januari 2027']);
+  assert.ok(c2c.pics.includes('FAK'), 'C_2c Sitasi wajib mencantumkan Co-PIC FAK seperti C_2a/b/d/e/f');
+  assert.ok(!/Ikker\b/.test(b6.formula), 'Rumus B_6 tidak boleh mengandung typo Ikker');
+  assert.ok(!/assesment/i.test(`${c2g.formula} ${c2g.subrows[0].label}`), 'C_2g tidak boleh mengandung typo assesment');
+  for (const it of allTemplateItems) {
+    for (const sub of (it.subrows || [])) {
+      assert.notEqual(sub.placeholder, '0', `Subrow ${sub.key} tidak boleh memakai placeholder "0"`);
+    }
+  }
+  const d4Formula = formatPresetExcelFormula('compliance_integration_pct', { startRow: 51, subRows: [51] });
+  assert.equal(d4Formula, 'MIN(100;MAX(0;E51))');
 });

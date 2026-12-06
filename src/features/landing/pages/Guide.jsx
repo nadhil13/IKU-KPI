@@ -29,7 +29,7 @@ const GUIDE_SECTIONS = [
   },
   {
     idx: '03',
-    tag: 'AKUN SATUAN PENGAWASAN INTERN (SPI)',
+    tag: 'AKUN SATUAN PENGAWASAN INTERNAL (SPI)',
     title: 'Input Mandiri KPI SPI & Rekapitulasi Pasca-Validasi',
     desc: 'Akun SPI memiliki 4 menu khusus: Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit, Input Mandiri KPI SPI, Profil Unit, serta Buku Panduan.',
     checklist: [
@@ -129,7 +129,7 @@ export default function Guide() {
                 maxWidth: 520,
               }}
             >
-              Tahapan kerja resmi bagi Unit Kerja, Unit PRP, Satuan Pengawasan Intern (SPI), dan Admin dalam mengisi, memverifikasi bukti dukung, serta mengesahkan capaian KPI di lingkungan ITPLN.
+              Tahapan kerja resmi bagi Unit Kerja, Unit PRP, Satuan Pengawasan Internal (SPI), dan Admin dalam mengisi, memverifikasi bukti dukung, serta mengesahkan capaian KPI di lingkungan ITPLN.
             </p>
           </div>
         </div>

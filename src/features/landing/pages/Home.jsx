@@ -522,7 +522,7 @@ export default function Home() {
                   maxWidth: '540px',
                 }}
               >
-                Admin terpusat, Unit PRP, Biro, Fakultas, Lembaga Pelaksana, dan Satuan Pengawasan Intern (SPI) bekerja dalam satu portal KPI dengan isolasi sesi mandiri di setiap tab peramban.
+                Admin terpusat, Unit PRP, Biro, Fakultas, Lembaga Pelaksana, dan Satuan Pengawasan Internal (SPI) bekerja dalam satu portal KPI dengan isolasi sesi mandiri di setiap tab peramban.
               </p>
             </ScrollReveal>
           </div>

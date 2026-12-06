@@ -114,7 +114,7 @@ export function recordEmailAuditDispatch({
   };
 
   const prev = readEmailOutboxLogs();
-  const next = [entry, ...prev].slice(0, 300);
+  const next = [entry, ...prev].slice(0, 250);
   writeJSON(EMAIL_OUTBOX_STORAGE_KEY, next);
 
   // Kirim juga ke endpoint backend apabila tersedia dan perbarui status gateway secara jujur

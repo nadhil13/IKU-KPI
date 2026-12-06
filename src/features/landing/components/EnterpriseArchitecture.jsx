@@ -40,7 +40,7 @@ const ROLES_DATA = [
   },
   {
     id: '02',
-    title: 'Akun Satuan Pengawasan Intern',
+    title: 'Akun Satuan Pengawasan Internal',
     tag: 'UNIT SPI',
     desc: 'SPI menginput target KPI mandiri unitnya (D.6) serta hanya melihat dan mengunduh rekapitulasi eviden unit lain setelah disahkan Admin.',
     iku: {

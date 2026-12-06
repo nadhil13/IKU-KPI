@@ -70,15 +70,16 @@
 .profile-monogram {
   display: grid;
   place-items: center;
-  width: 64px;
+  min-width: 64px;
   height: 64px;
+  padding: 0 0.45rem;
   border-radius: 6px;
   background: #094E68;
   color: #FFFFFF;
   font-family: var(--ent-mono);
-  font-size: 1rem;
+  font-size: 0.92rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
 }
 
 .profile-overline {

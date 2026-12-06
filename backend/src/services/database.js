@@ -5,6 +5,8 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword, computeSha256 } from '../config/security.js';
+import { KPI_SECTIONS_CONFIG } from '../../../src/features/kpi/kpiTemplateConfig.js';
+import { normalizeKpiSections } from '../../../src/features/kpi/kpiSchema.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_DB_PATH = path.resolve(__dirname, '../../storage/app/private/performa_itpln.sqlite');
@@ -37,7 +39,7 @@ export const SEED_ACCOUNTS = Object.freeze([
     email: 'prp.unit@itpln.ac.id',
     password: 'password',
     name: 'Pusat Perencanaan dan Pengembangan (PRP)',
-    shortName: 'Unit PRP',
+    shortName: 'PRP',
     role: 'kpi_only',
     roleTitle: 'Unit Kerja PRP',
     badge: 'UNIT: PRP',
@@ -92,7 +94,7 @@ export const SEED_ACCOUNTS = Object.freeze([
     allowedPortals: ['kpi'],
     picCodes: ['BAKT'],
     unit: 'Biro Akuntansi (BAKT)',
-    avatar: 'BAK',
+    avatar: 'BAKT',
     status: 'Aktif',
   },
   {
@@ -156,7 +158,7 @@ export const SEED_ACCOUNTS = Object.freeze([
     allowedPortals: ['kpi'],
     picCodes: ['BPKA'],
     unit: 'Biro Pengembangan Karir & Alumni (BPKA)',
-    avatar: 'BPK',
+    avatar: 'BPKA',
     status: 'Aktif',
   },
   {
@@ -188,7 +190,7 @@ export const SEED_ACCOUNTS = Object.freeze([
     allowedPortals: ['kpi'],
     picCodes: ['BKAI'],
     unit: 'Biro Kerja Sama Akademik Internasional (BKAI)',
-    avatar: 'BKI',
+    avatar: 'BKAI',
     status: 'Aktif',
   },
   {
@@ -204,7 +206,7 @@ export const SEED_ACCOUNTS = Object.freeze([
     allowedPortals: ['kpi'],
     picCodes: ['BPIK'],
     unit: 'Biro Pemasaran, Informasi & Komunikasi (BPIK)',
-    avatar: 'BPK',
+    avatar: 'BPIK',
     status: 'Aktif',
   },
   {
@@ -213,7 +215,7 @@ export const SEED_ACCOUNTS = Object.freeze([
     email: 'fak@itpln.ac.id',
     password: 'password',
     name: 'Fakultas & Program Studi (FAK)',
-    shortName: 'Fakultas',
+    shortName: 'FAK',
     role: 'kpi_only',
     roleTitle: 'Unit Kerja Fakultas (FAK)',
     badge: 'UNIT: FAK',
@@ -236,7 +238,7 @@ export const SEED_ACCOUNTS = Object.freeze([
     allowedPortals: ['kpi'],
     picCodes: ['LPPM'],
     unit: 'Lembaga Penelitian & Pengabdian kepada Masyarakat (LPPM)',
-    avatar: 'LPM',
+    avatar: 'LPPM',
     status: 'Aktif',
   },
   {
@@ -244,14 +246,14 @@ export const SEED_ACCOUNTS = Object.freeze([
     code: '15',
     email: 'sdm@itpln.ac.id',
     password: 'password',
-    name: 'Biro Sumber Daya Manusia (SDM)',
+    name: 'Bagian Sumber Daya Manusia (SDM)',
     shortName: 'SDM',
     role: 'kpi_only',
     roleTitle: 'Unit Kerja SDM',
     badge: 'UNIT: SDM',
     allowedPortals: ['kpi'],
     picCodes: ['SDM'],
-    unit: 'Biro Sumber Daya Manusia (SDM)',
+    unit: 'Bagian Sumber Daya Manusia (SDM)',
     avatar: 'SDM',
     status: 'Aktif',
   },
@@ -268,7 +270,7 @@ export const SEED_ACCOUNTS = Object.freeze([
     allowedPortals: ['kpi'],
     picCodes: ['BKAN'],
     unit: 'Biro Kerja Sama Akademik Nasional (BKAN)',
-    avatar: 'BKN',
+    avatar: 'BKAN',
     status: 'Aktif',
   },
   {
@@ -284,7 +286,7 @@ export const SEED_ACCOUNTS = Object.freeze([
     allowedPortals: ['kpi'],
     picCodes: ['BPTI'],
     unit: 'Biro Pengembangan Teknologi Informasi (BPTI)',
-    avatar: 'BTI',
+    avatar: 'BPTI',
     status: 'Aktif',
   },
   {
@@ -292,15 +294,95 @@ export const SEED_ACCOUNTS = Object.freeze([
     code: '18',
     email: 'wbs@itpln.ac.id',
     password: 'password',
-    name: 'Unit Kepatuhan & Tindak Lanjut Audit (WBS)',
+    name: 'Unit Kepatuhan & Whistleblowing System (WBS)',
     shortName: 'WBS',
     role: 'kpi_only',
     roleTitle: 'Unit Kerja WBS',
     badge: 'UNIT: WBS',
     allowedPortals: ['kpi'],
     picCodes: ['WBS'],
-    unit: 'Unit Kepatuhan & Tindak Lanjut Audit (WBS)',
+    unit: 'Unit Kepatuhan & Whistleblowing System (WBS)',
     avatar: 'WBS',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-kpi-bkm',
+    code: '19',
+    email: 'bkm@itpln.ac.id',
+    password: 'password',
+    name: 'Biro Kemahasiswaan (BKM)',
+    shortName: 'BKM',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja BKM',
+    badge: 'UNIT: BKM',
+    allowedPortals: ['kpi'],
+    picCodes: ['BKM'],
+    unit: 'Biro Kemahasiswaan (BKM)',
+    avatar: 'BKM',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-kpi-bsar',
+    code: '20',
+    email: 'bsar@itpln.ac.id',
+    password: 'password',
+    name: 'Biro Sarana & Prasarana (BSAR)',
+    shortName: 'BSAR',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja BSAR',
+    badge: 'UNIT: BSAR',
+    allowedPortals: ['kpi'],
+    picCodes: ['BSAR'],
+    unit: 'Biro Sarana & Prasarana (BSAR)',
+    avatar: 'BSAR',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-kpi-bpad',
+    code: '21',
+    email: 'bpad@itpln.ac.id',
+    password: 'password',
+    name: 'Biro Pengelolaan Aset & Dukungan (BPAD)',
+    shortName: 'BPAD',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja BPAD',
+    badge: 'UNIT: BPAD',
+    allowedPortals: ['kpi'],
+    picCodes: ['BPAD'],
+    unit: 'Biro Pengelolaan Aset & Dukungan (BPAD)',
+    avatar: 'BPAD',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-kpi-bsdm',
+    code: '22',
+    email: 'bsdm@itpln.ac.id',
+    password: 'password',
+    name: 'Biro Sumber Daya Manusia (BSDM)',
+    shortName: 'BSDM',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja BSDM',
+    badge: 'UNIT: BSDM',
+    allowedPortals: ['kpi'],
+    picCodes: ['BSDM'],
+    unit: 'Biro Sumber Daya Manusia (BSDM)',
+    avatar: 'BSDM',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-kpi-akuntansi',
+    code: '23',
+    email: 'akuntansi@itpln.ac.id',
+    password: 'password',
+    name: 'Tim Akuntansi & Pelaporan (Akuntansi)',
+    shortName: 'Akuntansi',
+    role: 'kpi_only',
+    roleTitle: 'Unit Kerja Akuntansi',
+    badge: 'UNIT: AKUNTANSI',
+    allowedPortals: ['kpi'],
+    picCodes: ['Akuntansi'],
+    unit: 'Tim Akuntansi & Pelaporan (Akuntansi)',
+    avatar: 'AKNT',
     status: 'Aktif',
   },
 ]);
@@ -338,6 +420,39 @@ const DEFAULT_SYSTEM_CONFIG_SEED = {
     'Portal KPI ITPLN sedang menjalani pemeliharaan terjadwal oleh Admin. Silakan coba kembali beberapa saat lagi.',
   minimumPasswordLength: 8,
   submissionDeadline: '',
+};
+
+const DEFAULT_ORGANIZATION_SEED = {
+  units: [
+    'Pusat Pelayanan Akademik (PPA)',
+    'Pusat Jaminan Mutu (PJM)',
+    'Lembaga Penelitian & Pengabdian kepada Masyarakat (LPPM)',
+  ],
+  faculties: [
+    'Fakultas & Program Studi (FAK)',
+  ],
+  bureaus: [
+    'Biro Akuntansi (BAKT)',
+    'Biro Anggaran (BAG)',
+    'Biro Keuangan (BKU)',
+    'Biro Pengembangan Karir & Alumni (BPKA)',
+    'Biro Kemahasiswaan & Konseling (BKK)',
+    'Biro Kerja Sama Akademik Internasional (BKAI)',
+    'Biro Pemasaran, Informasi & Komunikasi (BPIK)',
+    'Biro Kemahasiswaan (BKM)',
+    'Biro Sarana & Prasarana (BSAR)',
+    'Biro Pengelolaan Aset & Dukungan (BPAD)',
+    'Bagian Sumber Daya Manusia (SDM)',
+    'Biro Sumber Daya Manusia (BSDM)',
+    'Biro Kerja Sama Akademik Nasional (BKAN)',
+    'Biro Pengembangan Teknologi Informasi (BPTI)',
+  ],
+  teams: [
+    'Pusat Perencanaan dan Pengembangan (PRP)',
+    'Satuan Pengawasan Internal (SPI)',
+    'Tim Akuntansi & Pelaporan (Akuntansi)',
+    'Unit Kepatuhan & Whistleblowing System (WBS)',
+  ],
 };
 
 export function getDatabase(customPath = null) {
@@ -540,47 +655,226 @@ export function closeDatabase() {
 const sharedDefaultPasswordHash = hashPassword('password', 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
 
 function applyKpiRoleSeparationMigrations(db) {
-  db.prepare("DELETE FROM users WHERE email = 'iku@itpln.ac.id' OR role = 'iku_only'").run();
-  db.prepare("DELETE FROM sessions WHERE email = 'iku@itpln.ac.id'").run();
-  db.prepare(`
-    UPDATE users
-    SET name = 'Admin',
-        short_name = 'Admin',
-        role = 'superadmin_prp',
-        role_title = 'Admin',
-        badge = 'ADMIN',
-        allowed_portals_json = '["kpi"]',
-        pic_codes_json = '[]',
-        unit = 'Administrator Sistem KPI',
-        avatar = 'ADM'
-    WHERE email = 'admin@itpln.ac.id'
-  `).run();
-  db.prepare(`
-    UPDATE users
-    SET name = 'Pusat Perencanaan dan Pengembangan (PRP)',
-        short_name = 'Unit PRP',
-        role = 'kpi_only',
-        role_title = 'Unit Kerja PRP',
-        badge = 'UNIT: PRP',
-        allowed_portals_json = '["kpi"]',
-        pic_codes_json = '["PRP"]',
-        unit = 'Pusat Perencanaan dan Pengembangan (PRP)',
-        avatar = 'PRP'
-    WHERE email = 'prp.unit@itpln.ac.id'
-  `).run();
-  db.prepare(`
-    UPDATE users
-    SET role = 'spi',
-        role_title = 'Satuan Pengawasan Internal (SPI)',
-        badge = 'UNIT SPI',
-        allowed_portals_json = '["kpi"]',
-        pic_codes_json = '["SPI"]',
-        name = 'Satuan Pengawasan Internal (SPI)',
-        short_name = 'SPI',
-        unit = 'Satuan Pengawasan Internal (SPI)',
-        avatar = 'SPI'
-    WHERE email = 'spi@itpln.ac.id'
-  `).run();
+  db.prepare("DELETE FROM users WHERE email IN ('iku@itpln.ac.id', 'kpi@itpln.ac.id') OR role = 'iku_only'").run();
+  db.prepare("DELETE FROM sessions WHERE email IN ('iku@itpln.ac.id', 'kpi@itpln.ac.id')").run();
+
+  const now = new Date().toISOString();
+  const migrationMarker = db.prepare("SELECT 1 FROM kv_store WHERE store_key = 'prp_pic22_migration_v2'").get();
+  if (!migrationMarker) {
+    const insertMissing = db.prepare(`
+      INSERT OR IGNORE INTO users (
+        email, id, code, password_hash, name, short_name, role, role_title,
+        badge, allowed_portals_json, pic_codes_json, unit, avatar, status, must_change_password, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    `);
+    const updateCanonical = db.prepare(`
+      UPDATE users
+      SET code = ?,
+          name = ?,
+          short_name = ?,
+          role = ?,
+          role_title = ?,
+          badge = ?,
+          allowed_portals_json = ?,
+          pic_codes_json = ?,
+          unit = ?,
+          avatar = ?
+      WHERE email = ?
+    `);
+
+    for (const acc of SEED_ACCOUNTS) {
+      const emailLower = acc.email.toLowerCase();
+      insertMissing.run(
+        emailLower,
+        acc.id,
+        acc.code,
+        sharedDefaultPasswordHash,
+        acc.name,
+        acc.shortName,
+        acc.role,
+        acc.roleTitle,
+        acc.badge,
+        JSON.stringify(acc.allowedPortals),
+        JSON.stringify(acc.picCodes),
+        acc.unit,
+        acc.avatar,
+        acc.status,
+        now,
+      );
+      updateCanonical.run(
+        acc.code,
+        acc.name,
+        acc.shortName,
+        acc.role,
+        acc.roleTitle,
+        acc.badge,
+        JSON.stringify(acc.allowedPortals),
+        JSON.stringify(acc.picCodes),
+        acc.unit,
+        acc.avatar,
+        emailLower,
+      );
+    }
+
+    // Perbaiki pemetaan lama prp_organization (BKM/BSAR/BPAD/BSDM/Akuntansi & nama unit SPI/PRP) bila sudah tersimpan di kv_store
+    try {
+      const orgRow = db.prepare("SELECT payload_json, version FROM kv_store WHERE store_key = 'prp_organization'").get();
+      if (orgRow?.payload_json) {
+        const org = JSON.parse(orgRow.payload_json);
+        const legacyPicEmailFix = {
+          BKM: { old: 'bpik@itpln.ac.id', next: 'bkm@itpln.ac.id' },
+          BSAR: { old: 'bpik@itpln.ac.id', next: 'bsar@itpln.ac.id' },
+          BPAD: { old: 'bpik@itpln.ac.id', next: 'bpad@itpln.ac.id' },
+          BSDM: { old: 'sdm@itpln.ac.id', next: 'bsdm@itpln.ac.id' },
+          Akuntansi: { old: 'wbs@itpln.ac.id', next: 'akuntansi@itpln.ac.id' },
+        };
+        const legacyNameFix = {
+          'Direktorat Perencanaan & Pengembangan (PRP)': 'Pusat Perencanaan dan Pengembangan (PRP)',
+          'Satuan Pengawasan Intern (SPI)': 'Satuan Pengawasan Internal (SPI)',
+          'Whistleblowing System (WBS)': 'Unit Kepatuhan & Whistleblowing System (WBS)',
+        };
+        let orgChanged = false;
+        for (const groupKey of ['units', 'faculties', 'bureaus', 'teams']) {
+          if (!Array.isArray(org?.[groupKey])) continue;
+          org[groupKey] = org[groupKey].map((item) => {
+            if (typeof item === 'string') {
+              if (legacyNameFix[item]) {
+                orgChanged = true;
+                return legacyNameFix[item];
+              }
+              return item;
+            }
+            if (!item || typeof item !== 'object') return item;
+            let nextItem = item;
+            if (legacyNameFix[item.name]) {
+              nextItem = { ...nextItem, name: legacyNameFix[item.name] };
+              orgChanged = true;
+            }
+            const fix = legacyPicEmailFix[item.code];
+            if (fix && (!item.picEmail || String(item.picEmail).toLowerCase() === fix.old)) {
+              nextItem = { ...nextItem, picEmail: fix.next };
+              orgChanged = true;
+            }
+            return nextItem;
+          });
+        }
+        if (orgChanged) {
+          const serializedOrg = JSON.stringify(org);
+          db.prepare(`
+            UPDATE kv_store
+            SET payload_json = ?, version = version + 1, checksum = ?, updated_by = 'system', updated_at = ?
+            WHERE store_key = 'prp_organization'
+          `).run(serializedOrg, computeSha256(serializedOrg), now);
+        }
+      }
+    } catch {
+      // Abaikan apabila prp_organization belum tersimpan
+    }
+
+    // Pastikan seluruh 22 unit terdaftar pada form KPI aktif jika prp_kpi_distribution_v1 sudah ada
+    try {
+      const wfRow = db.prepare("SELECT payload_json FROM kv_store WHERE store_key = 'prp_kpi_distribution_v1'").get();
+      if (wfRow?.payload_json) {
+        const wf = JSON.parse(wfRow.payload_json);
+        if (Array.isArray(wf?.forms) && wf.forms.length > 0) {
+          const allActiveUnits = SEED_ACCOUNTS
+            .filter((a) => ['kpi_only', 'dual', 'spi'].includes(a.role))
+            .map((a) => ({ email: a.email.toLowerCase(), name: a.unit || a.name, picCodes: a.picCodes }));
+          let wfChanged = false;
+          wf.forms = wf.forms.map((form) => {
+            const existingUnits = Array.isArray(form.units) ? form.units : [];
+            const byEmail = new Map(
+              existingUnits
+                .filter((u) => u?.email && !['iku@itpln.ac.id', 'kpi@itpln.ac.id'].includes(String(u.email).toLowerCase()))
+                .map((u) => [String(u.email).toLowerCase(), u]),
+            );
+            allActiveUnits.forEach((au) => {
+              const cur = byEmail.get(au.email);
+              if (!cur || JSON.stringify(cur.picCodes || []) !== JSON.stringify(au.picCodes) || cur.name !== au.name) {
+                byEmail.set(au.email, { ...(cur || {}), ...au });
+                wfChanged = true;
+              }
+            });
+            if (byEmail.size !== existingUnits.length) wfChanged = true;
+            return { ...form, units: [...byEmail.values()] };
+          });
+          if (wfChanged) {
+            const serializedWf = JSON.stringify(wf);
+            db.prepare(`
+              UPDATE kv_store
+              SET payload_json = ?, version = version + 1, checksum = ?, updated_by = 'system', updated_at = ?
+              WHERE store_key = 'prp_kpi_distribution_v1'
+            `).run(serializedWf, computeSha256(serializedWf), now);
+          }
+        }
+      }
+    } catch {
+      // Abaikan apabila workflow belum ada
+    }
+
+    db.prepare(`
+      INSERT OR IGNORE INTO kv_store (store_key, payload_json, version, checksum, updated_by, updated_at)
+      VALUES ('prp_pic22_migration_v2', 'true', 1, 'migrated', 'system', ?)
+    `).run(now);
+  }
+
+  // Pulihkan last_login_at historis dari audit_logs bagi akun yang sudah pernah login sebelum migrasi kolom
+  try {
+    db.exec(`
+      UPDATE users
+      SET last_login_at = (
+        SELECT MAX(al.at)
+        FROM audit_logs al
+        WHERE al.action = 'LOGIN_BERHASIL' AND LOWER(al.actor) = LOWER(users.email)
+      )
+      WHERE last_login_at IS NULL
+        AND EXISTS (
+          SELECT 1 FROM audit_logs al
+          WHERE al.action = 'LOGIN_BERHASIL' AND LOWER(al.actor) = LOWER(users.email)
+        )
+    `);
+  } catch {
+    // Abaikan apabila tabel audit_logs belum terisi
+  }
+}
+
+function buildCanonicalKpiWorkflowSeed(db) {
+  const now = new Date().toISOString();
+  const unitRows = db.prepare("SELECT email, name, unit, pic_codes_json FROM users WHERE role IN ('kpi_only', 'dual', 'spi') AND status = 'Aktif' ORDER BY code ASC").all();
+  const units = (unitRows.length > 0 ? unitRows : SEED_ACCOUNTS.filter((a) => ['kpi_only', 'dual', 'spi'].includes(a.role))).map((u) => {
+    const picCodes = Array.isArray(u.picCodes)
+      ? u.picCodes
+      : (() => {
+          try {
+            const p = JSON.parse(u.pic_codes_json || '[]');
+            return Array.isArray(p) ? p : [];
+          } catch {
+            return [];
+          }
+        })();
+    return {
+      email: String(u.email || '').toLowerCase(),
+      name: u.unit || u.name || u.email,
+      picCodes,
+    };
+  });
+  return {
+    forms: [
+      {
+        id: 'form_kpi_2026',
+        version: 1,
+        period: '2026',
+        sections: normalizeKpiSections(KPI_SECTIONS_CONFIG),
+        units,
+        sentAt: now,
+      },
+    ],
+    submissions: {},
+    evidence: {},
+    drafts: {},
+    adminOverrides: {},
+    revisions: {},
+  };
 }
 
 function seedDefaultKvDefaults(db) {
@@ -588,6 +882,8 @@ function seedDefaultKvDefaults(db) {
   const defaults = [
     ['prp_periods', DEFAULT_PERIODS_SEED],
     ['prp_system_config', DEFAULT_SYSTEM_CONFIG_SEED],
+    ['prp_organization', DEFAULT_ORGANIZATION_SEED],
+    ['prp_kpi_distribution_v1', buildCanonicalKpiWorkflowSeed(db)],
   ];
   const stmt = db.prepare(`
     INSERT OR IGNORE INTO kv_store (store_key, payload_json, version, checksum, updated_by, updated_at)
@@ -1135,11 +1431,80 @@ export function appendAuditLog(action, detail, actor = 'system', ip = '127.0.0.1
   }
 }
 
-export function listAuditLogs(limit = 250) {
+export function listAuditLogs(limit = 500) {
   const db = getDatabase();
   return db
     .prepare('SELECT id, seq, action, detail, actor, ip, at, prev_hash AS prevHash, entry_hash AS entryHash FROM audit_logs ORDER BY seq DESC LIMIT ?')
-    .all(Math.min(500, Math.max(1, Number(limit) || 250)));
+    .all(Math.min(1000, Math.max(1, Number(limit) || 500)));
+}
+
+export function listDistinctAuditActions() {
+  const db = getDatabase();
+  const rows = db.prepare('SELECT DISTINCT action FROM audit_logs WHERE action IS NOT NULL ORDER BY action ASC').all();
+  return rows.map((r) => String(r.action || '')).filter(Boolean);
+}
+
+export function queryAuditLogs({ action = '', actor = '', q = '', from = '', to = '', limit = 500 } = {}) {
+  const db = getDatabase();
+  const where = [];
+  const params = [];
+  if (action && String(action).trim()) {
+    where.push('action = ?');
+    params.push(String(action).trim());
+  }
+  if (actor && String(actor).trim()) {
+    where.push('LOWER(actor) = ?');
+    params.push(String(actor).trim().toLowerCase());
+  }
+  if (from && String(from).trim()) {
+    where.push('substr(at, 1, 10) >= ?');
+    params.push(String(from).trim().slice(0, 10));
+  }
+  if (to && String(to).trim()) {
+    where.push('substr(at, 1, 10) <= ?');
+    params.push(String(to).trim().slice(0, 10));
+  }
+  if (q && String(q).trim()) {
+    const like = `%${String(q).trim().toLowerCase()}%`;
+    where.push('(LOWER(action) LIKE ? OR LOWER(detail) LIKE ? OR LOWER(actor) LIKE ? OR LOWER(at) LIKE ?)');
+    params.push(like, like, like, like);
+  }
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 500));
+  const totalRow = db.prepare(`SELECT COUNT(*) AS cnt FROM audit_logs ${whereSql}`).get(...params);
+  const entries = db
+    .prepare(`SELECT id, seq, action, detail, actor, ip, at, prev_hash AS prevHash, entry_hash AS entryHash FROM audit_logs ${whereSql} ORDER BY seq DESC LIMIT ?`)
+    .all(...params, safeLimit);
+  return {
+    totalCount: Number(totalRow?.cnt || 0),
+    entries,
+  };
+}
+
+export function listUserLoginSummaries() {
+  const db = getDatabase();
+  const users = listAllUsers();
+  const loginRows = db
+    .prepare("SELECT LOWER(actor) AS email, MAX(at) AS last_at, COUNT(*) AS login_count FROM audit_logs WHERE action = 'LOGIN_BERHASIL' GROUP BY LOWER(actor)")
+    .all();
+  const loginMap = new Map(loginRows.map((r) => [String(r.email || '').toLowerCase(), { lastAt: r.last_at, count: Number(r.login_count || 0) }]));
+  return users
+    .map((u) => {
+      const key = String(u.email || '').toLowerCase();
+      const fromAudit = loginMap.get(key);
+      const bestAt = [u.lastLoginAt, fromAudit?.lastAt].filter(Boolean).sort().pop() || null;
+      return {
+        email: u.email,
+        name: u.name,
+        unit: u.unit || u.name,
+        role: u.role,
+        picCodes: u.picCodes || [],
+        status: u.status,
+        lastLoginAt: bestAt,
+        loginCount: fromAudit?.count || (bestAt ? 1 : 0),
+      };
+    })
+    .sort((a, b) => String(b.lastLoginAt || '').localeCompare(String(a.lastLoginAt || '')) || String(a.unit || '').localeCompare(String(b.unit || '')));
 }
 
 export function verifyAuditChain() {
@@ -1331,12 +1696,17 @@ export function getRealtimeDigest(user = null) {
 
   const broadcasts = listBroadcastsForUser(user);
   const latestBc = broadcasts[0] || null;
+  let latestAuditSeq = 0;
+  if (canReadSpiAudit) {
+    const seqRow = db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM audit_logs').get();
+    latestAuditSeq = Number(seqRow?.max_seq || 0);
+  }
   const signatureParts = Object.entries(kvVersions)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => `${k}:${v.version}:${String(v.checksum || '').slice(0, 10)}`);
 
   const digestHash = computeSha256(
-    `${signatureParts.join('|')}|bc:${latestBc?.id || ''}:${broadcasts.length}`,
+    `${signatureParts.join('|')}|bc:${latestBc?.id || ''}:${broadcasts.length}|aud:${latestAuditSeq}`,
   );
 
   return {

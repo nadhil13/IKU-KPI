@@ -281,11 +281,12 @@ button.users-stat:hover {
   display: inline-flex;
   flex: 0 0 auto;
   font-family: var(--ent-mono);
-  font-size: 0.64rem;
+  font-size: 0.6rem;
   font-weight: 700;
   height: 34px;
   justify-content: center;
-  width: 34px;
+  min-width: 40px;
+  padding: 0 5px;
 }
 
 .user-identity strong,

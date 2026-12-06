@@ -231,7 +231,7 @@ export const KPI_SECTIONS_CONFIG = [
         picDisplay: 'BPKA',
         bobot: 5,
         bobotDisplay: '5',
-        targetDisplay: '100*)',
+        targetDisplay: '100',
         targetNum: 100,
         satuan: 'Lulusan',
         calcType: 'single_target',
@@ -337,7 +337,7 @@ export const KPI_SECTIONS_CONFIG = [
         indikatorRowSpan: 2,
         hideIndikatorCell: false,
         formula:
-          'Jumlah mahasiswa baru yang berasal dari Ikker, SMA Unggulan dan seleksi Industri / Pemerintah Daerah',
+          'Jumlah mahasiswa baru yang berasal dari Ikatan Kerja (IKKer), SMA Unggulan dan seleksi Industri / Pemerintah Daerah',
         primaryPic: 'BPIK',
         coPics: ['BKM', 'BSAR', 'BPAD'],
         pics: ['BPIK', 'BKM', 'BSAR', 'BPAD'],
@@ -454,8 +454,8 @@ export const KPI_SECTIONS_CONFIG = [
         hideIndikatorCell: false,
         formula:
           '(Jumlah artikel ilmiah di Jurnal atau Prosiding terakreditasi di nasional dan internasional yang tersitasi pada artikel ilmiah lain) / (Jumlah seluruh artikel ilmiah di Jurnal atau Prosiding terakreditasi di nasional dan internasional ) x 100%',
-        pics: ['LPPM'],
-        picDisplay: 'LPPM',
+        pics: ['LPPM', 'FAK'],
+        picDisplay: 'LPPM, FAK',
         bobot: 6,
         bobotDisplay: '6',
         targetDisplay: '28',
@@ -556,7 +556,7 @@ export const KPI_SECTIONS_CONFIG = [
         indikatorRowSpan: 1,
         hideIndikatorCell: false,
         formula:
-          'Jumlah Prodi yang sudah meningkatkan rekomendasi improvement dari hasil self assesment untuk tercapai akreditasi unggul',
+          'Jumlah Prodi yang sudah meningkatkan rekomendasi improvement dari hasil self assessment untuk tercapai akreditasi unggul',
         pics: ['FAK', 'PJM'],
         picDisplay: 'FAK, PJM',
         bobot: 4,
@@ -569,7 +569,7 @@ export const KPI_SECTIONS_CONFIG = [
           {
             key: 'c_2g_val',
             label:
-              'Jumlah Prodi yang sudah meningkatkan rekomendasi improvement dari hasil self assesment untuk tercapai akreditasi unggul',
+              'Jumlah Prodi yang sudah meningkatkan rekomendasi improvement dari hasil self assessment untuk tercapai akreditasi unggul',
           },
         ],
       },
@@ -622,8 +622,8 @@ export const KPI_SECTIONS_CONFIG = [
         satuan: 'Jumlah',
         calcType: 'sum_two_target',
         subrows: [
-          { key: 'c_4_bkan', label: 'BKAN =' },
-          { key: 'c_4_bpkl', label: 'BPKL =' },
+          { key: 'c_4_bkan', label: 'Jumlah Kerjasama BKAN' },
+          { key: 'c_4_bpkl', label: 'Jumlah Kerjasama BPKL / Prodi' },
         ],
       },
     ],
@@ -704,8 +704,8 @@ export const KPI_SECTIONS_CONFIG = [
         picDisplay: 'PRP',
         bobot: -2.5,
         bobotDisplay: '-2,5',
-        targetDisplay: 'Juli 2026, / Januari 2027',
-        subrowTargets: ['Juli 2026,', 'Januari 2027'],
+        targetDisplay: 'Juli 2026 / Januari 2027',
+        subrowTargets: ['Juli 2026', 'Januari 2027'],
         deadlinesISO: ['2026-07-31', '2027-01-31'],
         satuan: '-',
         calcType: 'compliance_date_dual',
@@ -777,12 +777,12 @@ export const KPI_SECTIONS_CONFIG = [
           {
             key: 'd_5_un',
             label: 'Jumlah Rekomendasi Audit atau Temuan yg belum Ditindaklanjuti',
-            placeholder: '0',
+            placeholder: 'Isi angka',
           },
           {
             key: 'd_5_tot',
             label: 'Jumlah Rekomendasi',
-            placeholder: '0',
+            placeholder: 'Isi angka',
             isDenominator: true,
           },
         ],

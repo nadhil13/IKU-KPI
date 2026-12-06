@@ -67,7 +67,9 @@ import {
   downloadProtectedEvidenceFile,
   hasEvidenceBinary,
   isServerStoredEvidence,
+  normalizeEvidenceMimeType,
 } from '../../../lib/evidenceClient';
+import { flushPendingStorePushNow } from '../../../lib/realtimeSync';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -194,10 +196,12 @@ export default function KPIDataEntrySheet(props) {
       return workflowState.forms.find((f) => f.id === adminFormId) || workflowState.forms[workflowState.forms.length - 1] || null;
     }
     if (isUnit) {
-      return getUnitKpiForm(currentUser?.email, workflowState, requestedPeriod);
+      return getUnitKpiForm(currentUser?.email, workflowState, requestedPeriod, {
+        fallbackToLatest: !requestedPeriod,
+      });
     }
     if (requestedPeriod) {
-      return getFormForPeriod(requestedPeriod, workflowState, { fallbackToLatest: true });
+      return getFormForPeriod(requestedPeriod, workflowState, { fallbackToLatest: false });
     }
     return workflowState.forms[workflowState.forms.length - 1] || null;
   }, [adminFormId, isUnit, currentUser?.email, workflowState, requestedPeriod]);
@@ -242,8 +246,31 @@ export default function KPIDataEntrySheet(props) {
 
   if (isUnit && !activeForm) {
     return (
-      <div className="gov-placeholder">
-        Belum ada formulir KPI aktif untuk akun unit ini. Hubungi Admin PRP untuk mendistribusikan formulir periode berjalan.
+      <div
+        role="status"
+        className="gov-placeholder"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '0.75rem',
+          padding: '2rem 1.25rem',
+          background: '#FFFBEB',
+          border: '1px solid #F59E0B',
+          borderRadius: '8px',
+          color: '#78350F',
+        }}
+      >
+        <strong style={{ fontSize: '0.92rem' }}>
+          {requestedPeriod
+            ? `Mode Arsip Terkunci: ${periodStatusMeta.label}`
+            : 'Formulir KPI Aktif Belum Tersedia'}
+        </strong>
+        <span style={{ fontSize: '0.82rem', maxWidth: '580px', textAlign: 'center', lineHeight: 1.55 }}>
+          {requestedPeriod
+            ? `Periode arsip ${periodStatusMeta.label} belum memiliki rekaman distribusi formulir KPI sehingga lembar input terkunci (hanya lihat). Pilih periode aktif pada pemilih periode di atas untuk mengisi capaian berjalan.`
+            : 'Belum ada formulir KPI aktif untuk akun unit ini. Hubungi Admin PRP untuk mendistribusikan formulir periode berjalan.'}
+        </span>
       </div>
     );
   }
@@ -385,7 +412,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
     const file = event.target.files?.[0];
     if (!file) return;
     setActionError('');
-    const mime = String(file.type || '').toLowerCase();
+    const mime = normalizeEvidenceMimeType(file.name, file.type);
     if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
       setActionError('Format wajib PDF, PNG, JPG, atau WEBP.');
       event.target.value = '';
@@ -396,14 +423,17 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
       event.target.value = '';
       return;
     }
+    setReplacementFile({
+      fileName: file.name,
+      mimeType: mime,
+      fileSize: file.size,
+      rawFile: file,
+      dataUrl: '',
+    });
     const reader = new FileReader();
     reader.onload = () => {
-      setReplacementFile({
-        fileName: file.name,
-        mimeType: mime,
-        fileSize: file.size,
-        dataUrl: String(reader.result || ''),
-      });
+      const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
+      setReplacementFile((prev) => (prev && prev.rawFile === file ? { ...prev, dataUrl: normalizedUrl } : prev));
     };
     reader.onerror = () => setActionError('Gagal membaca berkas pengganti.');
     reader.readAsDataURL(file);
@@ -845,7 +875,7 @@ function RowEvidenceAndNotesCell({
     const file = event.target.files?.[0];
     if (!file) return;
     setRowError('');
-    const mime = String(file.type || '').toLowerCase();
+    const mime = normalizeEvidenceMimeType(file.name, file.type);
     if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
       setRowError('Format wajib PDF, PNG, JPG, atau WEBP.');
       event.target.value = '';
@@ -856,17 +886,20 @@ function RowEvidenceAndNotesCell({
       event.target.value = '';
       return;
     }
+    setSelectedFile({
+      fileName: file.name,
+      mimeType: mime,
+      fileSize: file.size,
+      rawFile: file,
+      dataUrl: '',
+    });
+    if (!label.trim()) {
+      setLabel(file.name.replace(/\.[^.]+$/, ''));
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      setSelectedFile({
-        fileName: file.name,
-        mimeType: mime,
-        fileSize: file.size,
-        dataUrl: String(reader.result || ''),
-      });
-      if (!label.trim()) {
-        setLabel(file.name.replace(/\.[^.]+$/, ''));
-      }
+      const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
+      setSelectedFile((prev) => (prev && prev.rawFile === file ? { ...prev, dataUrl: normalizedUrl } : prev));
     };
     reader.onerror = () => setRowError('Gagal membaca berkas dari perangkat.');
     reader.readAsDataURL(file);
@@ -1254,23 +1287,26 @@ function RowEvidenceAndNotesCell({
                         onChange={(event) => {
                           const f = event.target.files?.[0];
                           if (!f) return;
-                          const mime = String(f.type || '').toLowerCase();
+                          const mime = normalizeEvidenceMimeType(f.name, f.type);
                           if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime) || f.size > MAX_EVIDENCE_FILE_BYTES) {
                             setRowError('Format wajib PDF/PNG/JPG/WEBP maksimal 5 MB.');
                             event.target.value = '';
                             return;
                           }
+                          setActiveEvPanel((prev) => ({
+                            ...prev,
+                            file: {
+                              fileName: f.name,
+                              mimeType: mime,
+                              fileSize: f.size,
+                              rawFile: f,
+                              dataUrl: '',
+                            },
+                          }));
                           const reader = new FileReader();
                           reader.onload = () => {
-                            setActiveEvPanel((prev) => ({
-                              ...prev,
-                              file: {
-                                fileName: f.name,
-                                mimeType: mime,
-                                fileSize: f.size,
-                                dataUrl: String(reader.result || ''),
-                              },
-                            }));
+                            const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
+                            setActiveEvPanel((prev) => (prev?.file?.rawFile === f ? { ...prev, file: { ...prev.file, dataUrl: normalizedUrl } } : prev));
                           };
                           reader.readAsDataURL(f);
                         }}
@@ -1382,7 +1418,7 @@ function RowEvidenceAndNotesCell({
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
                 <strong style={{ fontSize: '0.69rem', color: '#072534' }}>
-                  {composerMode === 'file' ? 'Unggah Dokumen (PDF/PNG/JPG maks. 2,5 MB)' : 'Tautkan Penyimpanan HTTPS / Google Drive'}
+                  {composerMode === 'file' ? 'Unggah Dokumen (PDF/PNG/JPG/WEBP maks. 5 MB)' : 'Tautkan Penyimpanan HTTPS / Google Drive'}
                 </strong>
                 <button
                   type="button"
@@ -1415,7 +1451,7 @@ function RowEvidenceAndNotesCell({
                     name={`new_ev_file_${item.id}`}
                     ref={fileInputRef}
                     type="file"
-                    accept=".pdf,image/png,image/jpeg,image/webp"
+                    accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
                     aria-label={`Pilih berkas bukti ${sectionCode}.${item.no}`}
                     onChange={handleFilePick}
                     style={{ fontSize: '0.7rem', width: '100%', color: '#334155' }}
@@ -1929,20 +1965,72 @@ function KPIEntryContent({
   }, [values, notes, localEvidenceList, persist, valuesKey, notesKey, localEvidenceKey, isUnitMode, evidenceOverride]);
 
   const isLockedForDraft = readOnly || ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(workflow.status);
+  const userDraftDirtyRef = useRef(false);
+  const latestDraftSnapshotRef = useRef({ values, notes, unitFormId: unitForm?.id || null, unitUser, isUnitMode, persist, isLockedForDraft });
+  latestDraftSnapshotRef.current = { values, notes, unitFormId: unitForm?.id || null, unitUser, isUnitMode, persist, isLockedForDraft };
+
+  // Sinkronkan perubahan draf/override dari Admin atau server ke layar unit tanpa menimpa ketikan aktif pengguna
+  const remoteDraftSyncSig = useMemo(
+    () => `${unitDraft?.updatedAt || ''}|${JSON.stringify(unitDraft?.values || {})}|${JSON.stringify(unitDraft?.notes || {})}`,
+    [unitDraft],
+  );
+  const lastAppliedRemoteDraftSigRef = useRef(remoteDraftSyncSig);
+
   useEffect(() => {
-    if (!persist || !isUnitMode || isLockedForDraft) return undefined;
+    if (!isUnitMode || !unitDraft || remoteDraftSyncSig === lastAppliedRemoteDraftSigRef.current) return;
+    lastAppliedRemoteDraftSigRef.current = remoteDraftSyncSig;
+    if (userDraftDirtyRef.current) return;
+    if (unitDraft.values && Object.keys(unitDraft.values).length > 0) {
+      setValues((prev) => ({ ...emptyDefaults, ...prev, ...unitDraft.values }));
+    }
+    if (unitDraft.notes && Object.keys(unitDraft.notes).length > 0) {
+      setNotes((prev) => ({ ...prev, ...unitDraft.notes }));
+    }
+  }, [isUnitMode, unitDraft, remoteDraftSyncSig, emptyDefaults]);
+
+  useEffect(() => {
+    if (!persist || !isUnitMode || isLockedForDraft || !userDraftDirtyRef.current || !unitForm?.id) return undefined;
     const hasAnyInput = Object.entries(values).some(([k, v]) => editableSubKeys.has(k) && String(v ?? '').trim() !== '')
       || Object.entries(notes).some(([id, v]) => editableItemIds.has(id) && String(v ?? '').trim() !== '');
     if (!hasAnyInput) return undefined;
     const timer = setTimeout(() => {
       try {
         saveUnitKpiDraft(unitForm.id, unitUser, { values, notes });
+        userDraftDirtyRef.current = false;
       } catch {
         // Draft tidak disimpan apabila periode ditutup
       }
-    }, 450);
+    }, 300);
     return () => clearTimeout(timer);
-  }, [values, notes, persist, isUnitMode, isLockedForDraft, unitForm, unitUser, editableSubKeys, editableItemIds]);
+  }, [values, notes, persist, isUnitMode, isLockedForDraft, unitForm?.id, unitUser, editableSubKeys, editableItemIds]);
+
+  // Pastikan draf yang sudah diketik langsung tersimpan ke store & server saat pengguna berpindah halaman
+  useEffect(() => () => {
+    const snap = latestDraftSnapshotRef.current;
+    if (!userDraftDirtyRef.current || !snap.persist || !snap.isUnitMode || snap.isLockedForDraft || !snap.unitFormId || !snap.unitUser) {
+      return;
+    }
+    try {
+      saveUnitKpiDraft(snap.unitFormId, snap.unitUser, { values: snap.values, notes: snap.notes });
+      userDraftDirtyRef.current = false;
+      flushPendingStorePushNow({ keepalive: true }).catch(() => undefined);
+    } catch {
+      // Abaikan jika form/periode dikunci
+    }
+  }, []);
+
+  // Dengarkan galat sinkronisasi 4xx dari server agar tidak hilang diam-diam
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onSyncErr = (event) => {
+      const msg = event?.detail?.message;
+      if (msg) {
+        setSubmitValidationError(msg);
+      }
+    };
+    window.addEventListener('prp-sync-error', onSyncErr);
+    return () => window.removeEventListener('prp-sync-error', onSyncErr);
+  }, []);
 
   useEffect(() => {
     if (!persist) return;
@@ -1998,12 +2086,17 @@ function KPIEntryContent({
         item.subrows.forEach((sub) => {
           if (editable) {
             const ownVal = values[sub.key];
+            const adminOverrideVal = integratedBoard?.contributorsByItem?.[item.id]?.isAdminOverride
+              ? integratedBoard?.values?.[sub.key]
+              : undefined;
             if (dirtyValueKeys.has(sub.key)) {
               merged[sub.key] = ownVal ?? '';
+            } else if (adminOverrideVal !== undefined && String(adminOverrideVal).trim() !== '' && String(ownVal ?? '').trim() === '') {
+              merged[sub.key] = adminOverrideVal;
             } else if (String(ownVal ?? '').trim() !== '') {
               merged[sub.key] = ownVal;
-            } else if (integratedBoard?.contributorsByItem?.[item.id]?.isAdminOverride) {
-              merged[sub.key] = integratedBoard?.values?.[sub.key] ?? '';
+            } else if (adminOverrideVal !== undefined) {
+              merged[sub.key] = adminOverrideVal ?? '';
             } else {
               merged[sub.key] = '';
             }
@@ -2566,6 +2659,7 @@ function KPIEntryContent({
     if (!isAdminUnitReview && (workflow.status === WORKFLOW_STATUS.SUBMITTED || workflow.status === WORKFLOW_STATUS.APPROVED)) return;
 
     isSimulationFillRef.current = false;
+    userDraftDirtyRef.current = true;
     setSubmitValidationError('');
     setDirtyValueKeys((prev) => {
       if (prev.has(key)) return prev;
@@ -2590,6 +2684,7 @@ function KPIEntryContent({
     if ((isUnitMode || isAdminUnitReview) && !editableItemIds.has(itemId)) return;
     if (!isAdminUnitReview && (workflow.status === WORKFLOW_STATUS.SUBMITTED || workflow.status === WORKFLOW_STATUS.APPROVED)) return;
     isSimulationFillRef.current = false;
+    userDraftDirtyRef.current = true;
     setDirtyNoteIds((prev) => {
       if (prev.has(itemId)) return prev;
       const next = new Set(prev);
@@ -2611,7 +2706,7 @@ function KPIEntryContent({
   const handleAddRowEvidence = async (payload) => {
     setSubmitValidationError('');
     let finalPayload = payload;
-    if (payload?.kind === 'file' && payload.dataUrl && !payload.fileId) {
+    if (payload?.kind === 'file' && (payload.dataUrl || payload.rawFile) && !payload.fileId) {
       const targetEmail = isAdminUnitReview && adminUnitContext?.email
         ? adminUnitContext.email
         : (unitUser?.email || '');
@@ -2624,15 +2719,23 @@ function KPIEntryContent({
         ownerEmail: targetEmail,
         indicatorId: payload.indicatorId || 'UMUM',
       });
-      finalPayload = { ...payload, ...uploaded };
+      const { rawFile: _omitRawFile, ...restPayload } = payload;
+      finalPayload = { ...restPayload, ...uploaded };
     }
 
     if (isAdminUnitReview && adminUnitContext?.formId && adminUnitContext?.email) {
       addUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, finalPayload);
+      flushPendingStorePushNow().catch(() => undefined);
       return;
     }
     if (isUnitMode && unitForm) {
-      addUnitEvidence(unitForm.id, unitUser, finalPayload);
+      // Ambil formId terbaru dari store jika bootstrap mengganti form.id selama unggah berlangsung
+      const latestWorkflow = readKpiWorkflow();
+      const latestFormForUnit = latestWorkflow.forms?.find((f) => f.id === unitForm.id)
+        || getFormForPeriod(unitForm.period || activeForm?.period || '2026', latestWorkflow)
+        || unitForm;
+      addUnitEvidence(latestFormForUnit.id, unitUser, finalPayload);
+      flushPendingStorePushNow().catch(() => undefined);
       return;
     }
     if (!finalPayload.label?.trim()) {
@@ -2725,7 +2828,7 @@ function KPIEntryContent({
   const handleUpdateRowEvidence = async (evidenceId, metadata) => {
     if (!isAdminUnitReview || !adminUnitContext?.formId || !adminUnitContext?.email) return;
     let finalMeta = metadata;
-    if (metadata?.kind === 'file' && metadata.dataUrl && !metadata.fileId) {
+    if (metadata?.kind === 'file' && (metadata.dataUrl || metadata.rawFile) && !metadata.fileId) {
       const existingEv = readUnitEvidence(adminUnitContext.formId, adminUnitContext.email).find((e) => e.id === evidenceId);
       const uploaded = await uploadEvidenceFileToServer(metadata, {
         period: activeForm?.period || '2026',
@@ -2733,9 +2836,11 @@ function KPIEntryContent({
         ownerEmail: adminUnitContext.email,
         indicatorId: metadata.indicatorId || existingEv?.indicatorId || 'UMUM',
       });
-      finalMeta = { ...metadata, ...uploaded };
+      const { rawFile: _omitRawFile, ...restMeta } = metadata;
+      finalMeta = { ...restMeta, ...uploaded };
     }
     const updated = updateUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, evidenceId, finalMeta);
+    flushPendingStorePushNow().catch(() => undefined);
     if (previewEvidence?.id === evidenceId) {
       setPreviewEvidence(updated);
     }
@@ -3041,7 +3146,7 @@ function KPIEntryContent({
     }, 25);
   };
 
-  const executeSubmitNow = () => {
+  const executeSubmitNow = async () => {
     if (unitForm && isUnitMode) {
       try {
         const sanitized = {};
@@ -3050,9 +3155,15 @@ function KPIEntryContent({
         editableItemIds.forEach((id) => {
           if (String(notes[id] ?? '').trim() !== '') sanitizedNotes[id] = notes[id];
         });
-        const submittedRecord = submitUnitKpi(unitForm.id, unitUser, sanitized, { notes: sanitizedNotes });
+        const latestWorkflow = readKpiWorkflow();
+        const latestFormForUnit = latestWorkflow.forms?.find((f) => f.id === unitForm.id)
+          || getFormForPeriod(unitForm.period || activeForm?.period || '2026', latestWorkflow)
+          || unitForm;
+        const submittedRecord = submitUnitKpi(latestFormForUnit.id, unitUser, sanitized, { notes: sanitizedNotes });
+        userDraftDirtyRef.current = false;
         setSubmitValidationError('');
         setWorkflow({ ...submittedRecord, history: submittedRecord.history || [] });
+        await flushPendingStorePushNow();
         showToast('Capaian, bukti dukung, dan keterangan berhasil terintegrasi ke sistem pusat PRP.');
       } catch (error) {
         revealSubmitValidationError(error.message || 'Gagal mengirim pengajuan KPI ke sistem pusat.');
@@ -3793,6 +3904,7 @@ function KPIEntryContent({
           border-radius: 8px;
           box-shadow: 0 1px 3px rgba(7, 37, 52, 0.03);
           overflow: hidden;
+          scroll-margin-top: 1.25rem;
         }
         .clean-section-header {
           display: flex;
@@ -3836,6 +3948,9 @@ function KPIEntryContent({
           vertical-align: middle;
           color: #072534;
           line-height: 1.45;
+          overflow: hidden;
+          overflow-wrap: anywhere;
+          word-break: break-word;
         }
         .clean-editorial-table td:last-child {
           border-right: none;
@@ -3903,9 +4018,10 @@ function KPIEntryContent({
           border-color: #64748B;
         }
         .clean-sheet-input::placeholder {
-          color: #475569;
-          font-weight: 500;
-          font-size: 0.75rem;
+          color: #94A3B8;
+          font-weight: 400;
+          font-style: italic;
+          font-size: 0.72rem;
         }
         .clean-row-text-input,
         .clean-row-textarea {
@@ -4080,8 +4196,8 @@ function KPIEntryContent({
                     color: periodStatusMeta.isLocked ? '#B91C1C' : '#166534',
                   }}
                 >
-                  {periodStatusMeta.isLocked ? <LockKeyhole size={12} /> : <CheckCircle2 size={12} />}
-                  Periode {periodStatusMeta.year}: {periodStatusMeta.isLocked ? 'Tidak Aktif (Terkunci)' : 'Aktif (Terbuka)'}
+                  {periodStatusMeta.isLocked ? <LockKeyhole size={12} aria-hidden="true" /> : <CheckCircle2 size={12} aria-hidden="true" />}
+                  <span>{`Periode ${periodStatusMeta.year}: ${periodStatusMeta.isLocked ? 'Tidak Aktif (Terkunci)' : 'Aktif (Terbuka)'}`}</span>
                 </span>
               )}
               {isUnitMode && (
@@ -4092,12 +4208,13 @@ function KPIEntryContent({
                     color: '#094E68',
                   }}
                 >
-                  · Unit Kerja: {userPicCodes.join(', ') || 'Belum Ditautkan'}
+                  {`· Unit Kerja: ${userPicCodes.join(', ') || 'Belum Ditautkan'}`}
                 </span>
               )}
               {isLocked && !isSpiMode && !isAdminPrp && !isAdminUnitReview && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.72rem', fontWeight: 700, color: '#475569' }}>
-                  <LockKeyhole size={12} /> Data terkunci
+                  <LockKeyhole size={12} aria-hidden="true" />
+                  <span>Data terkunci</span>
                 </span>
               )}
             </div>
@@ -4117,7 +4234,7 @@ function KPIEntryContent({
                       : `Menampilkan khusus ${calculated.picTotalIndicators} indikator kinerja milik unit/PIC Anda (${calculated.picFilledInputs}/${calculated.picTotalInputs} isian terisi). Data antar-unit terisolasi secara penuh.`}
               {!isLocked && isUnitMode && calculated.missingEvidenceIndicators.length > 0 && (
                 <span style={{ display: 'block', color: '#78350F', fontWeight: 600, marginTop: '0.15rem' }}>
-                  Bukti capaian wajib dilengkapi pada {calculated.missingEvidenceIndicators.length} baris PIC ({calculated.missingEvidenceIndicators.slice(0, 5).join(', ')}{calculated.missingEvidenceIndicators.length > 5 ? '...' : ''}).
+                  {`Bukti capaian wajib dilengkapi pada ${calculated.missingEvidenceIndicators.length} baris PIC (${calculated.missingEvidenceIndicators.slice(0, 5).join(', ')}${calculated.missingEvidenceIndicators.length > 5 ? '...' : ''}).`}
                 </span>
               )}
             </div>
@@ -4275,9 +4392,8 @@ function KPIEntryContent({
       <div
         className="kpi-sticky-action-bar"
         style={{
-          position: 'sticky',
-          top: '-0.5rem',
-          zIndex: 25,
+          position: 'relative',
+          zIndex: 2,
           background: '#FFFFFF',
           border: '1px solid #D8E4EA',
           borderRadius: '8px',
@@ -4287,7 +4403,7 @@ function KPIEntryContent({
           justifyContent: 'space-between',
           flexWrap: 'wrap',
           gap: '0.85rem',
-          boxShadow: '0 2px 10px rgba(7, 37, 52, 0.05)',
+          boxShadow: '0 1px 4px rgba(7, 37, 52, 0.04)',
           maxWidth: '100%',
         }}
       >
@@ -4640,7 +4756,9 @@ function KPIEntryContent({
                     textTransform: 'uppercase',
                   }}
                 >
-                  BAGIAN {sec.code} • BOBOT PERSPEKTIF: {sec.weightDisplay} POIN
+                  {sec.isPenaltySection
+                    ? `BAGIAN ${sec.code} • FAKTOR PENGURANG KEPATUHAN (MAKS. PENALTI ${sec.weightDisplay} POIN · 0 = PATUH PENUH)`
+                    : `BAGIAN ${sec.code} • BOBOT PERSPEKTIF: ${sec.weightDisplay} POIN`}
                 </div>
                 <h3
                   style={{
@@ -4676,15 +4794,25 @@ function KPIEntryContent({
                 Butir
               </span>
               <span style={{ color: '#D8E4EA' }} aria-hidden="true">|</span>
-              <span
-                style={{
-                  color: '#072534',
-                  fontWeight: 800,
-                  fontFamily: 'Outfit, sans-serif',
-                }}
-              >
-                Skor Bagian {sec.code}: {formatIndonesianNumber(isUnitMode ? sec.items.reduce((s, it) => s + (it.weightedScore || 0), 0) : sec.secScore, 2)} / {sec.weightDisplay}
-              </span>
+              {(() => {
+                const displaySecScore = isUnitMode ? sec.items.reduce((s, it) => s + (it.weightedScore || 0), 0) : sec.secScore;
+                const displayHasFilled = isUnitMode ? sec.items.some((i) => i.ratioPercent !== null) : sec.secCompleted > 0;
+                return (
+                  <span
+                    style={{
+                      color: sec.isPenaltySection
+                        ? (displaySecScore < 0 ? '#B91C1C' : displayHasFilled ? '#166534' : '#072534')
+                        : '#072534',
+                      fontWeight: 800,
+                      fontFamily: 'Outfit, sans-serif',
+                    }}
+                  >
+                    {sec.isPenaltySection
+                      ? `Penalti Bagian ${sec.code}: ${formatIndonesianNumber(displaySecScore, 2)}${displayHasFilled && displaySecScore === 0 ? ' (Patuh Penuh)' : ` (maks. ${sec.weightDisplay})`}`
+                      : `Skor Bagian ${sec.code}: ${formatIndonesianNumber(displaySecScore, 2)} / ${sec.weightDisplay}`}
+                  </span>
+                );
+              })()}
               {isAdminPrp && (adminUnitContext?.formId || activeForm?.id || unitForm?.id) && (
                 <button
                   type="button"
@@ -4802,8 +4930,8 @@ function KPIEntryContent({
                 <col style={{ width: '68px' }} />
                 <col style={{ width: '94px' }} />
                 <col style={{ width: '80px' }} />
-                <col style={{ width: '195px' }} />
-                <col style={{ width: '124px' }} />
+                <col style={{ width: '215px' }} />
+                <col style={{ width: '136px' }} />
                 <col style={{ width: '275px' }} />
               </colgroup>
 
@@ -4818,7 +4946,7 @@ function KPIEntryContent({
                     ISIAN
                   </th>
                   <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[F]</span>BOBOT</th>
-                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[G]</span>TARGET 100%</th>
+                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[G]</span>TARGET</th>
                   <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[H]</span>SATUAN</th>
                   <th><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[I]</span>FORMULA EXCEL</th>
                   <th style={{ textAlign: 'right', background: '#EDF3F6', color: '#072534' }}>
@@ -4854,9 +4982,10 @@ function KPIEntryContent({
                   const contributor = contributorMapOverride?.[item.id] || integratedBoard?.contributorsByItem?.[item.id] || null;
                   const itemExcelMeta = excelRowMap.itemRowInfo.get(item.id);
                   const itemStartRow = itemExcelMeta?.startRow || null;
+                  const rawPresetFormula = formatPresetExcelFormula(item.calcType, itemExcelMeta);
                   const itemExcelFormula = item.calcType === 'custom' && item.formulaExpr
                     ? `=${toExcelFormulaExpr(item.formulaExpr, itemExcelMeta, cellDirectory.legacyToExcel)}`
-                    : `=${formatPresetExcelFormula(item.calcType, itemExcelMeta)}`;
+                    : (rawPresetFormula ? `=${rawPresetFormula}` : 'Evaluasi Ketepatan Tanggal Target');
 
                   return item.parsedSubs.map((sub, sIdx) => {
                     const subExcelRow = itemExcelMeta?.subRows?.[sIdx] || (itemStartRow ? itemStartRow + sIdx : null);
@@ -5048,7 +5177,11 @@ function KPIEntryContent({
                             aria-invalid={Boolean(sub.isInvalid)}
                             className="clean-sheet-input"
                             value={sub.raw}
-                            placeholder={isUnitMode && !canEditRow ? '-' : (sub.placeholder || '0')}
+                            placeholder={
+                              isUnitMode && !canEditRow
+                                ? '-'
+                                : (sub.placeholder && sub.placeholder !== '0' ? sub.placeholder : 'Isi angka')
+                            }
                             onFocus={() => setFocusedKey(sub.key)}
                             onBlur={() => setFocusedKey(null)}
                             onChange={(e) => handleCellChange(sub.key, e.target.value)}
@@ -5069,7 +5202,7 @@ function KPIEntryContent({
                               }}
                             >
                               <AlertTriangle size={11} style={{ flexShrink: 0 }} />
-                              <span>Format tidak valid</span>
+                              <span>{sub.validationError || 'Format tidak valid'}</span>
                             </div>
                           )}
                           {coPicValue && (
@@ -5097,6 +5230,11 @@ function KPIEntryContent({
                             }}
                           >
                             <div>{item.bobotDisplay}</div>
+                            {sec.isPenaltySection && (
+                              <div style={{ fontSize: '0.57rem', fontWeight: 700, color: '#92400E', marginTop: '1px' }}>
+                                Maks. penalti
+                              </div>
+                            )}
                             {itemStartRow && (
                               <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
                                 [F{itemStartRow}]
@@ -5134,7 +5272,7 @@ function KPIEntryContent({
                                 background: '#FFFFFF',
                               }}
                             >
-                              <div>{item.targetDisplay}</div>
+                              <div>{item.calcType === 'compliance_audit_ratio' ? '0% (Nol temuan)' : item.targetDisplay}</div>
                               {itemStartRow && (
                                 <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
                                   [G{itemStartRow}]
@@ -5164,12 +5302,26 @@ function KPIEntryContent({
                                 color: '#334155',
                                 fontSize: '0.76rem',
                                 background: '#FFFFFF',
+                                overflow: 'hidden',
+                                maxWidth: '215px',
                               }}
                             >
-                              <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '0.71rem', fontWeight: 700, color: '#094E68', marginBottom: '0.2rem' }}>
+                              <div
+                                style={{
+                                  fontFamily: 'JetBrains Mono, monospace',
+                                  fontSize: '0.69rem',
+                                  fontWeight: 700,
+                                  color: '#094E68',
+                                  marginBottom: '0.24rem',
+                                  lineHeight: 1.38,
+                                  overflowWrap: 'anywhere',
+                                  wordBreak: 'break-all',
+                                  maxWidth: '100%',
+                                }}
+                              >
                                 {itemExcelFormula}
                               </div>
-                              <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                              <div style={{ fontSize: '0.72rem', color: '#475569', overflowWrap: 'anywhere' }}>
                                 {item.formula}
                               </div>
                               {item.calcType === 'custom' && (
@@ -5231,13 +5383,27 @@ function KPIEntryContent({
                               </div>
 
                               <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
-                                Skor:{' '}
-                                <strong style={{ color: '#072534' }}>
-                                  {item.weightedScore !== null
-                                    ? formatIndonesianNumber(item.weightedScore, 2)
-                                    : '-'}
-                                </strong>{' '}
-                                / {item.bobotDisplay}
+                                {sec.isPenaltySection ? (
+                                  item.weightedScore === null ? (
+                                    <span>Maks. penalti: {item.bobotDisplay}</span>
+                                  ) : item.weightedScore === 0 ? (
+                                    <span style={{ color: '#166534', fontWeight: 800 }}>Penalti: 0 (Patuh Penuh)</span>
+                                  ) : (
+                                    <span style={{ color: '#B91C1C', fontWeight: 800 }}>
+                                      Penalti: {formatIndonesianNumber(item.weightedScore, 2)} (maks. {item.bobotDisplay})
+                                    </span>
+                                  )
+                                ) : (
+                                  <>
+                                    Skor:{' '}
+                                    <strong style={{ color: '#072534' }}>
+                                      {item.weightedScore !== null
+                                        ? formatIndonesianNumber(item.weightedScore, 2)
+                                        : '-'}
+                                    </strong>{' '}
+                                    / {item.bobotDisplay}
+                                  </>
+                                )}
                               </div>
                             </td>
 
@@ -5339,21 +5505,34 @@ function KPIEntryContent({
           {(isUnitMode ? visibleSections : calculated.sections).map((sec) => (
             <React.Fragment key={sec.code}>
               <span>
-                {sec.code}{sec.isPenaltySection ? ' (Penalti)' : ''}: {formatIndonesianNumber(sec.secScore, 2)} / {sec.weightDisplay ?? formatIndonesianNumber(Number(sec.totalWeight) || 0, 2)}
+                {sec.isPenaltySection
+                  ? `${sec.code} (Penalti): ${formatIndonesianNumber(sec.secScore, 2)} (maks. ${sec.weightDisplay ?? formatIndonesianNumber(Number(sec.totalWeight) || 0, 2)})`
+                  : `${sec.code}: ${formatIndonesianNumber(sec.secScore, 2)} / ${sec.weightDisplay ?? formatIndonesianNumber(Number(sec.totalWeight) || 0, 2)}`}
               </span>
               <span style={{ color: '#D8E4EA' }} aria-hidden="true">|</span>
             </React.Fragment>
           ))}
           {isUnitMode ? (
-            <span
-              style={{
-                color: '#094E68',
-                fontWeight: 800,
-                fontSize: '0.9rem',
-              }}
-            >
-              Total Skor Unit PIC Anda: {formatIndonesianNumber(calculated.picNetScore, 2)} Poin
-            </span>
+            (() => {
+              const onlyPenaltyUnit = visibleSections.length > 0 && visibleSections.every((s) => s.isPenaltySection);
+              return (
+                <span
+                  style={{
+                    color: onlyPenaltyUnit && calculated.picNetScore === 0 && calculated.picFilledInputs > 0
+                      ? '#166534'
+                      : onlyPenaltyUnit && calculated.picNetScore < 0
+                        ? '#B91C1C'
+                        : '#094E68',
+                    fontWeight: 800,
+                    fontSize: '0.9rem',
+                  }}
+                >
+                  {onlyPenaltyUnit
+                    ? `Status Kepatuhan Unit: Penalti ${formatIndonesianNumber(calculated.picNetScore, 2)} Poin${calculated.picNetScore === 0 && calculated.picFilledInputs > 0 ? ' (Patuh Penuh)' : ''}`
+                    : `Total Skor Unit PIC Anda: ${formatIndonesianNumber(calculated.picNetScore, 2)} Poin`}
+                </span>
+              );
+            })()
           ) : (
             <span
               style={{

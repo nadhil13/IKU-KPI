@@ -17,8 +17,26 @@ import {
 } from '../notificationStore';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { prefersReducedMotion, runArchitecturalMotion } from '../../../lib/smoothScroll';
+import { fetchAuditFromBackend } from '../../../lib/realtimeSync';
 
 gsap.registerPlugin(ScrollTrigger);
+
+const CANONICAL_AUDIT_ACTIONS = [
+  'SECURITY_VIOLATION',
+  'LOGIN_BERHASIL',
+  'LOGIN_GAGAL',
+  'LOGIN_TERKUNCI',
+  'LOGOUT_SESI',
+  'EVIDENCE_FILE_UPLOADED',
+  'KPI_UNIT_SYNC',
+  'KPI_WORKFLOW_PRP',
+  'LAPORAN_PDF_DIUNDUH',
+  'LAPORAN_EXCEL_DIUNDUH',
+  'BROADCAST_DIKIRIM',
+  'SYNC_CONFIG_PRP',
+  'PERIODE_EVALUASI',
+  'EXPORT_AUDIT',
+];
 
 const DEFAULT_PERIODS = [
   { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
@@ -194,7 +212,10 @@ export default function PRPGovernance() {
   const [search, setSearch] = useState('');
   const [auditFilter, setAuditFilter] = useState({ action: '', actor: '', from: '', to: '' });
   const [kpiSelected, setKpiSelected] = useState(null);
-  const [showAllLoginSummary, setShowAllLoginSummary] = useState(false);
+  const [showAllLoginSummary, setShowAllLoginSummary] = useState(true);
+  const [usersTick, setUsersTick] = useState(0);
+  const [serverAuditActions, setServerAuditActions] = useState([]);
+  const [serverLoginSummary, setServerLoginSummary] = useState([]);
 
   useEffect(() => {
     const refresh = () => {
@@ -202,6 +223,7 @@ export default function PRPGovernance() {
       setPeriods(readJSON('prp_periods', DEFAULT_PERIODS).filter((p) => !/\b2027\b/.test(String(p.id || ''))));
       setGlobalNotifs(readNotifications());
       setEmailOutbox(readEmailOutbox());
+      setUsersTick((n) => n + 1);
     };
     const offNotif = subscribeNotifications(refresh);
     window.addEventListener('prp-admin-updated', refresh);
@@ -213,30 +235,82 @@ export default function PRPGovernance() {
     };
   }, []);
 
+  useEffect(() => {
+    if (activeTab !== 'audit') return undefined;
+    let active = true;
+    fetchAuditFromBackend({
+      action: auditFilter.action,
+      actor: auditFilter.actor,
+      q: search.trim(),
+      from: auditFilter.from,
+      to: auditFilter.to,
+      limit: 500,
+    }).then((res) => {
+      if (!active || !res?.ok) return;
+      if (Array.isArray(res.entries) && !auditFilter.action && !auditFilter.actor && !search.trim() && !auditFilter.from && !auditFilter.to) {
+        setAudit(res.entries);
+      } else if (Array.isArray(res.entries)) {
+        setAudit((prev) => {
+          const byId = new Map();
+          [...res.entries, ...prev].forEach((entry) => {
+            if (entry?.id && !byId.has(entry.id)) byId.set(entry.id, entry);
+          });
+          return [...byId.values()].sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 500);
+        });
+      }
+      if (Array.isArray(res.availableActions)) {
+        setServerAuditActions(res.availableActions);
+      }
+      if (Array.isArray(res.loginSummary)) {
+        setServerLoginSummary(res.loginSummary);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, auditFilter.action, auditFilter.actor, auditFilter.from, auditFilter.to, search, usersTick]);
+
   const loginSummaryRows = useMemo(() => {
+    void usersTick;
     const mapByEmail = new Map();
     audit.forEach((entry) => {
       if (entry?.action !== 'LOGIN_BERHASIL' || !entry.actor || !entry.at) return;
       const key = String(entry.actor).trim().toLowerCase();
-      if (!mapByEmail.has(key)) {
+      const prev = mapByEmail.get(key);
+      if (!prev || String(entry.at).localeCompare(String(prev.at || '')) > 0) {
         mapByEmail.set(key, entry);
       }
     });
+    const serverByEmail = new Map(
+      (Array.isArray(serverLoginSummary) ? serverLoginSummary : []).map((row) => [
+        String(row.email || '').trim().toLowerCase(),
+        row,
+      ]),
+    );
     return readMergedUsers()
       .map((u) => {
         const key = String(u.email || '').toLowerCase();
         const latestAudit = mapByEmail.get(key);
-        const lastLoginAt = latestAudit?.at || u.lastLoginAt || null;
+        const srv = serverByEmail.get(key);
+        const candidates = [srv?.lastLoginAt, latestAudit?.at, u.lastLoginAt].filter((ts) => ts && Number.isFinite(Date.parse(ts)));
+        candidates.sort((a, b) => String(b).localeCompare(String(a)));
+        const lastLoginAt = candidates[0] || null;
         return {
           email: u.email,
           name: u.name,
           unit: u.unit || u.name,
           roleLabel: u.role === 'superadmin_prp' ? 'Admin' : u.role === 'spi' ? 'SPI' : `Unit (${(u.picCodes || []).join(', ') || 'KPI'})`,
           lastLoginAt,
+          loginCount: Number(srv?.loginCount || 0),
         };
       })
-      .sort((a, b) => String(b.lastLoginAt || '').localeCompare(String(a.lastLoginAt || '')));
-  }, [audit]);
+      .sort((a, b) => String(b.lastLoginAt || '').localeCompare(String(a.lastLoginAt || '')) || a.email.localeCompare(b.email));
+  }, [audit, serverLoginSummary, usersTick]);
+
+  const loggedInAccountCount = useMemo(
+    () => loginSummaryRows.filter((row) => Boolean(row.lastLoginAt)).length,
+    [loginSummaryRows],
+  );
 
   const filteredGlobalNotifs = useMemo(() => {
     const q = notifSearch.trim().toLowerCase();
@@ -255,7 +329,14 @@ export default function PRPGovernance() {
     });
   }, [globalNotifs, notifKindFilter, notifSearch]);
 
-  const auditActions = useMemo(() => [...new Set(audit.map((item) => item.action).filter(Boolean))].sort(), [audit]);
+  const auditActions = useMemo(
+    () => [...new Set([
+      ...CANONICAL_AUDIT_ACTIONS,
+      ...serverAuditActions,
+      ...audit.map((item) => item.action),
+    ].filter(Boolean))].sort(),
+    [audit, serverAuditActions],
+  );
   const auditActors = useMemo(() => [...new Set(audit.map((item) => item.actor).filter(Boolean))].sort(), [audit]);
   const filteredAudit = audit.filter((item) => {
     const day = typeof item.at === 'string' ? item.at.slice(0, 10) : '';
@@ -982,7 +1063,7 @@ export default function PRPGovernance() {
                 <div>
                   <h2>Panel Notifikasi Global (Riwayat Pengajuan &amp; Catatan Revisi Terpusat)</h2>
                   <span>
-                    {globalNotifs.length} aktivitas terekam · {globalNotifs.filter((n) => n.kind === 'WORKFLOW' || n.kind === 'SUBMISSION_STATUS').length} alur pengajuan · {globalNotifs.filter((n) => n.kind === 'REVISION').length} catatan revisi/batal sahkan · {emailOutbox.length} log email tercatat
+                    {`${globalNotifs.length} aktivitas terekam · ${globalNotifs.filter((n) => n.kind === 'WORKFLOW' || n.kind === 'SUBMISSION_STATUS').length} alur pengajuan · ${globalNotifs.filter((n) => n.kind === 'REVISION').length} catatan revisi/batal sahkan · ${emailOutbox.length} log email tercatat`}
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -1145,7 +1226,9 @@ export default function PRPGovernance() {
                 <div className="gov-table-head">
                   <div>
                     <h2>Rekap Waktu Login Terakhir Pengguna (Admin, SPI, &amp; Unit Kerja)</h2>
-                    <span>Timestamp login terakhir setiap akun terdaftar pada Portal KPI ITPLN ({loginSummaryRows.length} akun)</span>
+                    <span>
+                      Menampilkan seluruh {loginSummaryRows.length} akun terdaftar ({loggedInAccountCount} akun sudah tercatat login pada Portal KPI ITPLN)
+                    </span>
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                     {loginSummaryRows.length > 8 && (
@@ -1277,17 +1360,23 @@ export default function PRPGovernance() {
                 </button>
               </div>
               {filteredAudit.length ? (
-                filteredAudit.map((item) => (
-                  <div className="gov-audit-row" key={item.id}>
+                filteredAudit.map((item) => {
+                  const isSecurityAlert = item.action === 'SECURITY_VIOLATION' || item.action === 'LOGIN_TERKUNCI';
+                  return (
+                  <div
+                    className="gov-audit-row"
+                    key={item.id}
+                    style={isSecurityAlert ? { background: '#FEF2F2', borderLeft: '3px solid #B91C1C' } : undefined}
+                  >
                     <div>
-                      <strong style={{ color: '#072534', fontSize: '0.76rem', fontFamily: 'var(--ent-mono)', letterSpacing: '0.02em' }}>
+                      <strong style={{ color: isSecurityAlert ? '#B91C1C' : '#072534', fontSize: '0.76rem', fontFamily: 'var(--ent-mono)', letterSpacing: '0.02em' }}>
                         {item.action}
                       </strong>
                       <small style={{ display: 'block', color: '#475569', marginTop: '2px', fontSize: '0.72rem' }}>
                         {item.actor || 'Pelaku tidak tercatat'}
                       </small>
                     </div>
-                    <span style={{ color: '#334155', lineHeight: 1.5 }}>{item.detail}</span>
+                    <span style={{ color: isSecurityAlert ? '#7F1D1D' : '#334155', lineHeight: 1.5 }}>{item.detail}</span>
                     <time
                       className="gov-audit-time"
                       dateTime={item.at}
@@ -1302,7 +1391,8 @@ export default function PRPGovernance() {
                       {Number.isFinite(Date.parse(item.at)) ? new Date(item.at).toLocaleString('id-ID') : item.at}
                     </time>
                   </div>
-                ))
+                  );
+                })
               ) : (
                 <div className="gov-placeholder">Tidak ada aktivitas audit yang sesuai dengan kriteria pencarian.</div>
               )}

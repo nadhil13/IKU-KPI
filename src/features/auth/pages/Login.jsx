@@ -80,6 +80,8 @@ export default function Login() {
   const [focusedField, setFocusedField] = useState(null);
 
   const containerRef = useRef(null);
+  const emailInputRef = useRef(null);
+  const passwordInputRef = useRef(null);
   const isInitialUnitSwitchRef = useRef(true);
 
   const matchedByEmail = unitAccounts.find(
@@ -92,7 +94,6 @@ export default function Login() {
     const found = unitAccounts.find((acc) => acc.email.toLowerCase() === targetEmail.toLowerCase());
     if (!found) return;
     setEmail(found.email);
-    setPassword('');
     setErrorMessage('');
     setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
     clearRevokedNotice?.();
@@ -202,13 +203,30 @@ export default function Login() {
     clearRevokedNotice?.();
     setErrorMessage('');
     setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
+
+    const resolvedEmail = String(emailInputRef.current?.value ?? email ?? '').trim();
+    const resolvedPassword = String(passwordInputRef.current?.value ?? password ?? '');
+    if (resolvedEmail !== email) setEmail(resolvedEmail);
+    if (resolvedPassword !== password) setPassword(resolvedPassword);
+
+    if (!resolvedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedEmail)) {
+      setErrorMessage('Format email unit kerja tidak valid. Gunakan alamat email resmi @itpln.ac.id.');
+      emailInputRef.current?.focus();
+      return;
+    }
+    if (!resolvedPassword) {
+      setErrorMessage('Kata sandi wajib diisi sebelum masuk ke Portal KPI.');
+      passwordInputRef.current?.focus();
+      return;
+    }
+
     setLoading(true);
 
     try {
       const result =
         typeof authenticate === 'function'
-          ? await authenticate(email, password)
-          : login(email, password);
+          ? await authenticate(resolvedEmail, resolvedPassword)
+          : login(resolvedEmail, resolvedPassword);
 
       if (!result?.success) {
         setLoading(false);
@@ -244,7 +262,12 @@ export default function Login() {
           ? 'Masuk Akun Unit SPI'
           : `Masuk Portal KPI (${activeAccount.shortName || activeAccount.unit || activeAccount.name})`;
 
-  const formatUnitOptionLabel = (acc) => `${acc.shortName || acc.name} (${acc.email})`;
+  const formatUnitOptionLabel = (acc) => {
+    const codeTag = acc.role === 'superadmin_prp'
+      ? 'Admin'
+      : (acc.shortName || acc.picCodes?.[0] || acc.name);
+    return `${codeTag} (${acc.email})`;
+  };
 
   return (
     <div
@@ -809,6 +832,7 @@ export default function Login() {
               <select
                 id="unit-kerja-select"
                 name="unitKerja"
+                autoComplete="off"
                 className="ent-select"
                 value={matchedByEmail ? matchedByEmail.email : '__custom__'}
                 onChange={(e) => handleSelectUnitWorkAccount(e.target.value)}
@@ -882,8 +906,14 @@ export default function Login() {
               </div>
             )}
 
-            <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
-              <div className="stagger-right login-stagger">
+            <form
+              method="post"
+              autoComplete="on"
+              noValidate
+              onSubmit={handleLoginSubmit}
+              style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}
+            >
+              <div className="stagger-right">
                 <label
                   htmlFor="email-input"
                   style={{
@@ -900,9 +930,14 @@ export default function Login() {
                 </label>
                 <div className="corp-field-wrap">
                   <input
+                    ref={emailInputRef}
                     id="email-input"
                     name="email"
                     type="email"
+                    inputMode="email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     autoComplete="username"
                     required
                     className="corp-input"
@@ -923,7 +958,7 @@ export default function Login() {
                 </div>
               </div>
 
-              <div className="stagger-right login-stagger">
+              <div className="stagger-right">
                 <label
                   htmlFor="pass-input"
                   style={{
@@ -940,6 +975,7 @@ export default function Login() {
                 </label>
                 <div className="corp-field-wrap">
                   <input
+                    ref={passwordInputRef}
                     id="pass-input"
                     name="password"
                     type={showPassword ? 'text' : 'password'}
@@ -990,10 +1026,11 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading}
+                title="Masuk ke Portal KPI"
                 className="stagger-right login-stagger submit-corp-btn"
                 style={{ cursor: loading ? 'wait' : 'pointer' }}
               >
-                <LogIn size={17} />
+                <LogIn size={17} aria-hidden="true" />
                 <span className="morph-text-item">{submitLabel}</span>
               </button>
 

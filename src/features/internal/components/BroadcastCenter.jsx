@@ -129,7 +129,7 @@ function formatBroadcastTargetLabel(b, kpiCount = getActiveKpiUnitAccountCount()
   if (b.targetType === 'ALL') return 'Seluruh Akun Portal KPI';
   if (b.targetType === 'ROLE') {
     return b.targetValue === 'spi'
-      ? 'Satuan Pengawasan Intern (SPI)'
+      ? 'Satuan Pengawasan Internal (SPI)'
       : `Seluruh Unit PIC KPI (${kpiCount} Akun/Unit)`;
   }
   if (b.targetType === 'PIC') return `Khusus PIC: ${b.targetValue}`;
@@ -720,7 +720,7 @@ export function BroadcastComposerModal({ open, onClose }) {
                     <option value="kpi_only">
                       Seluruh Unit PIC KPI ({getActiveKpiUnitAccountCount()} Akun/Unit Kerja)
                     </option>
-                    <option value="spi">Satuan Pengawasan Intern (SPI)</option>
+                    <option value="spi">Satuan Pengawasan Internal (SPI)</option>
                   </select>
                 </label>
               )}

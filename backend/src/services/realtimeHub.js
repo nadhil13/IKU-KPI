@@ -218,6 +218,15 @@ export function publishTargetedBroadcastEvent(eventName, broadcast) {
   });
 }
 
+export function publishAuditLogEvent(auditEntries = []) {
+  if (!Array.isArray(auditEntries) || auditEntries.length === 0) return 0;
+  return publishRealtimeEvent(
+    'audit:updated',
+    { audit: auditEntries, at: new Date().toISOString() },
+    (client) => Boolean(client.user && ['superadmin_prp', 'spi'].includes(client.user.role)),
+  );
+}
+
 export function getRealtimeStats() {
   return {
     connectedClients: clients.size,

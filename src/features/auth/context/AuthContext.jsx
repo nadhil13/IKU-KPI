@@ -204,9 +204,13 @@ export function AuthProvider({ children }) {
     writeTabContext(effectiveContext);
   }, [effectiveContext]);
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
     const priorToken = getAccessToken();
-    flushPendingStorePushNow({ keepalive: true }).catch(() => undefined);
+    try {
+      await flushPendingStorePushNow({ keepalive: true });
+    } catch {
+      // Tetap lanjutkan logout meski push gagal
+    }
     clearTabPresence();
     const otherActiveTabs = countAnyActiveLocalTabs();
     if (otherActiveTabs === 0) {

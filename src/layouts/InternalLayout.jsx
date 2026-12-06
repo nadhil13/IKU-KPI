@@ -1823,8 +1823,9 @@ export default function InternalLayout() {
             >
               <div
                 style={{
-                  width: '26px',
+                  minWidth: '32px',
                   height: '26px',
+                  padding: '0 0.34rem',
                   borderRadius: '5px',
                   background: '#094E68',
                   display: 'flex',
@@ -1832,12 +1833,13 @@ export default function InternalLayout() {
                   justifyContent: 'center',
                   color: '#ffffff',
                   fontWeight: 700,
-                  fontSize: '0.62rem',
+                  fontSize: '0.58rem',
+                  letterSpacing: '0.02em',
                   fontFamily: 'var(--ent-mono)',
                   flexShrink: 0,
                 }}
               >
-                {isSuperadminPrp ? 'AD' : currentUser.avatar}
+                {isSuperadminPrp ? 'ADM' : currentUser.avatar}
               </div>
               <span
                 style={{
