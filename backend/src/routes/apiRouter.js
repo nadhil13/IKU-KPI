@@ -53,10 +53,19 @@ import {
   getPublicPortalMetadata,
   getEvidenceFileById,
   listEvidenceFiles,
+  getBroadcastById,
+  doesBroadcastMatchUser,
+  INTERNAL_KV_KEYS,
 } from '../services/database.js';
 import {
+  isRemotePersistenceEnabled,
+  syncFromRemoteIfNeeded,
+  flushDatabaseToRemote,
+} from '../services/remotePersistence.js';
+import {
   saveEvidenceBinaryToDisk,
-  readEvidenceBinaryFromDisk,
+  syncEvidenceFileToRemote,
+  readEvidenceBinaryWithRemoteFallback,
   resolvePublicOrigin,
   buildSignedEvidenceUrl,
   verifySignedEvidenceQuery,
@@ -121,6 +130,113 @@ function filterAuditLogsForCaller(auditList, caller) {
   if (['superadmin_prp', 'spi'].includes(caller.role)) return auditList;
   const email = String(caller.email || '').toLowerCase();
   return auditList.filter((entry) => String(entry?.actor || '').toLowerCase() === email);
+}
+
+function doesNotificationMatchCaller(notif, caller) {
+  if (!notif || !caller?.email) return false;
+  if (caller.role === 'superadmin_prp') return true;
+  const emailLower = String(caller.email || '').trim().toLowerCase();
+  if (String(notif.actorEmail || '').trim().toLowerCase() === emailLower) return true;
+  const targetType = String(notif.targetType || 'ALL').toUpperCase();
+  const targetValue = String(notif.targetValue || '').trim();
+  if (targetType === 'ALL') return true;
+  if (targetType === 'ROLE') {
+    if (targetValue === 'kpi_only') return caller.role === 'kpi_only' || caller.role === 'dual';
+    return caller.role === targetValue;
+  }
+  if (targetType === 'USER') {
+    const targets = targetValue.split(/[,;\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    return targets.includes(emailLower);
+  }
+  if (targetType === 'PIC') {
+    const targetPics = targetValue.split(/[,;/+&]|\bdan\b/i).map((s) => s.trim().toUpperCase()).filter(Boolean);
+    const userPics = (caller.picCodes || []).map((c) => String(c || '').trim().toUpperCase());
+    return targetPics.some((p) => userPics.includes(p));
+  }
+  return false;
+}
+
+function sanitizeStoresAndMetaForCaller(rawStores = {}, rawMeta = {}, caller = null) {
+  const safeStores = {};
+  const safeMeta = {};
+  for (const [k, v] of Object.entries(rawStores || {})) {
+    if (INTERNAL_KV_KEYS.has(k) || k === 'prp_iku_submissions_v1') continue;
+    safeStores[k] = v;
+  }
+  for (const [k, v] of Object.entries(rawMeta || {})) {
+    if (INTERNAL_KV_KEYS.has(k) || k === 'prp_iku_submissions_v1') continue;
+    safeMeta[k] = v;
+  }
+  if (safeStores.prp_kpi_distribution_v1) {
+    safeStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(safeStores.prp_kpi_distribution_v1, caller);
+  }
+  if (caller?.role !== 'superadmin_prp') {
+    if (Array.isArray(safeStores.prp_notifications_v1)) {
+      safeStores.prp_notifications_v1 = safeStores.prp_notifications_v1.filter((n) => doesNotificationMatchCaller(n, caller));
+    }
+    if (Array.isArray(safeStores.prp_email_outbox_v1)) {
+      const emailLower = String(caller?.email || '').trim().toLowerCase();
+      safeStores.prp_email_outbox_v1 = safeStores.prp_email_outbox_v1.filter((m) => {
+        const actor = String(m?.actorEmail || '').trim().toLowerCase();
+        const toList = Array.isArray(m?.toEmails) ? m.toEmails.map((e) => String(e || '').trim().toLowerCase()) : [];
+        return actor === emailLower || toList.includes(emailLower);
+      });
+    }
+  }
+  if (caller && ['superadmin_prp', 'spi'].includes(caller.role)) {
+    safeStores.prp_spi_audit_v1 = readSpiAuditRecords();
+  } else {
+    delete safeStores.prp_spi_audit_v1;
+    delete safeMeta.prp_spi_audit_v1;
+  }
+  return { stores: safeStores, meta: safeMeta };
+}
+
+function checkPeriodClosedForUnitWrite(periodLabel = '') {
+  const target = String(periodLabel || '').trim();
+  const periodsRaw = readKvStore('prp_periods', []).value;
+  const sysCfg = readKvStore('prp_system_config', {}).value || {};
+  const periods = Array.isArray(periodsRaw) ? periodsRaw : [];
+  const targetLower = target.toLowerCase();
+  const targetYears = target.match(/\b(20\d{2})\b/g) || [];
+  const matched = periods.find((p) => {
+    const pId = String(p?.id || '').trim().toLowerCase();
+    const pLabel = String(p?.label || '').trim().toLowerCase();
+    if (!pId && !pLabel) return false;
+    if (targetLower && (pId === targetLower || pLabel === targetLower)) return true;
+    if (targetYears.length > 0 && targetYears.length === 1 && pId === targetYears[0]) return true;
+    return false;
+  });
+
+  if (matched) {
+    if (matched.status === 'Archived' || matched.inputOpen === false) {
+      return { closed: true, reason: `Periode ${matched.label || matched.id} berstatus Arsip / Terkunci sehingga tidak dapat diubah.` };
+    }
+    const deadline = matched.submissionDeadline || sysCfg.submissionDeadline || '';
+    if (deadline) {
+      const dlMs = Date.parse(deadline);
+      if (Number.isFinite(dlMs) && Date.now() > dlMs) {
+        return { closed: true, reason: `Tenggat pengisian periode ${matched.label || matched.id} telah berakhir.` };
+      }
+    }
+    return { closed: false };
+  }
+
+  if (sysCfg.submissionDeadline) {
+    const dlMs = Date.parse(sysCfg.submissionDeadline);
+    if (Number.isFinite(dlMs) && Date.now() > dlMs) {
+      return { closed: true, reason: 'Tenggat pengisian global telah berakhir.' };
+    }
+  }
+  return { closed: false };
+}
+
+function isRequestHttps(req) {
+  return Boolean(
+    req?.socket?.encrypted
+    || String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase().includes('https')
+    || process.env.VERCEL,
+  );
 }
 
 function getRecordTimestamp(entry) {
@@ -704,13 +820,20 @@ function readJsonBody(req) {
   });
 }
 
-function resolveAuthenticatedUser(req, urlObj) {
-  const token = extractTokenFromRequest(req, urlObj);
+function resolveAuthenticatedUser(req, urlObj, { allowQueryToken = false } = {}) {
+  const token = extractTokenFromRequest(req, urlObj, { allowQueryToken });
   if (!token) return null;
   const claims = verifyAccessToken(token);
   if (!claims || !isSessionActive(claims.jti)) return null;
   const dbUser = findUserByEmail(claims.sub);
   if (!dbUser || dbUser.status === 'Nonaktif') return null;
+  if (dbUser.passwordUpdatedAt > 0 && Number(claims.iat || 0) < dbUser.passwordUpdatedAt) {
+    // Jika kata sandi telah diubah/direset, hanya izinkan jti yang secara eksplisit tercatat masih aktif
+    // (sesi pembuat perubahan sandi sendiri); tolak seluruh token lama/tidak tercatat.
+    const activeSessions = listActiveSessionsForEmail(dbUser.email);
+    const jtiStillRecordedActive = activeSessions.some((s) => s.jti === claims.jti);
+    if (!jtiStillRecordedActive) return null;
+  }
   const { passwordHash: _ignored, ...safeUser } = dbUser;
   return { ...safeUser, jti: claims.jti };
 }
@@ -739,9 +862,50 @@ export async function handleApiRequest(req, res) {
   const ip = getClientIp(req);
   const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || 'GET');
 
-  // Endpoint SSE Stream ditangani dengan batas koneksi per IP sendiri
+  if (isRemotePersistenceEnabled() && !req._remotePreSynced) {
+    await syncFromRemoteIfNeeded(getDatabase());
+    req._remotePreSynced = true;
+  }
+
+  // Pada lingkungan serverless dengan remote persistence aktif, tahan penyelesaian res.end() untuk
+  // operasi mutasi hingga snapshot SQLite selesai ditulis ke penyimpanan jarak jauh agar kontainer
+  // Lambda tidak dibekukan sebelum commit selesai.
+  let deferredResponse = null;
+  const origWriteHead = res.writeHead.bind(res);
+  const origEnd = res.end.bind(res);
+  if (isMutation && isRemotePersistenceEnabled()) {
+    let bufferedStatus = 200;
+    let bufferedHeaders = undefined;
+    res.writeHead = (statusCode, statusMessageOrHeaders, maybeHeaders) => {
+      bufferedStatus = statusCode;
+      bufferedHeaders = typeof statusMessageOrHeaders === 'object' ? statusMessageOrHeaders : maybeHeaders;
+      return res;
+    };
+    res.end = (chunk, encoding) => {
+      deferredResponse = { status: bufferedStatus, headers: bufferedHeaders, chunk, encoding };
+      return res;
+    };
+  }
+
+  const finalizeDeferredResponse = async () => {
+    if (!deferredResponse) return;
+    if (deferredResponse.status >= 200 && deferredResponse.status < 300) {
+      await flushDatabaseToRemote(getDatabase());
+    }
+    res.writeHead = origWriteHead;
+    res.end = origEnd;
+    if (deferredResponse.headers) {
+      origWriteHead(deferredResponse.status, deferredResponse.headers);
+    } else {
+      origWriteHead(deferredResponse.status);
+    }
+    origEnd(deferredResponse.chunk, deferredResponse.encoding);
+    deferredResponse = null;
+  };
+
+  // Endpoint SSE Stream ditangani dengan batas koneksi per IP sendiri (izinkan ?token= khusus EventSource)
   if (pathname === '/api/v1/realtime/stream' && req.method === 'GET') {
-    const caller = resolveAuthenticatedUser(req, urlObj);
+    const caller = resolveAuthenticatedUser(req, urlObj, { allowQueryToken: true });
     if (!caller) {
       sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk membuka aliran realtime.' });
       return true;
@@ -777,15 +941,16 @@ export async function handleApiRequest(req, res) {
           service: 'performa-itpln-backend',
           version: '1.0.0',
           appVersion: getAppVersionInfo(),
-          database: dbTelemetry,
-          storage: {
-            uploadsDir: getUploadsRootDir(),
-            totalEvidenceFiles: dbTelemetry.tables?.evidenceFiles ?? 0,
+          database: {
+            engine: dbTelemetry.engine,
+            mode: dbTelemetry.mode,
+            persistent: dbTelemetry.persistent,
+            integrityOk: dbTelemetry.integrityOk,
+            tables: {
+              users: dbTelemetry.tables?.users ?? 0,
+            },
           },
-          auditChain: chain,
-          realtime: getRealtimeStats(),
-          rateLimiter: getRateLimiterTelemetry(),
-          uptimeSec: Math.floor(process.uptime()),
+          auditChain: { valid: Boolean(chain.valid) },
           serverTime: new Date().toISOString(),
         },
         { 'Cache-Control': 'no-store, max-age=0' },
@@ -962,10 +1127,11 @@ export async function handleApiRequest(req, res) {
       }
 
       const isTabIsolated = String(req.headers?.['x-tab-isolated'] || '') === '1';
+      const secureFlag = isRequestHttps(req) ? '; Secure' : '';
       const cookieHeaders = isTabIsolated
         ? {}
         : {
-            'Set-Cookie': `performa_access_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ACCESS_TOKEN_TTL_SECONDS}`,
+            'Set-Cookie': `performa_access_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=${ACCESS_TOKEN_TTL_SECONDS}`,
           };
       sendJson(
         res,
@@ -993,13 +1159,14 @@ export async function handleApiRequest(req, res) {
         appendAuditLog('LOGOUT_SESI', `Sesi ditutup oleh ${caller.email}`, caller.email, ip);
       }
       const isTabIsolated = String(req.headers?.['x-tab-isolated'] || '') === '1';
+      const secureFlag = isRequestHttps(req) ? '; Secure' : '';
       sendJson(
         res,
         200,
         { ok: true },
         isTabIsolated
           ? {}
-          : { 'Set-Cookie': 'performa_access_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' },
+          : { 'Set-Cookie': `performa_access_token=; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=0` },
       );
       return true;
     }
@@ -1114,20 +1281,11 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk memuat data sistem.' });
         return true;
       }
-      const { stores, meta } = readAllKvStores();
+      const { stores: rawStores, meta: rawMeta } = readAllKvStores();
       const users = listAllUsers();
-      const safeStores = { ...stores };
+      const { stores: safeStores, meta: safeMeta } = sanitizeStoresAndMetaForCaller(rawStores, rawMeta, caller);
       if (Array.isArray(safeStores.prp_users)) {
         safeStores.prp_users = users;
-      }
-      if (safeStores.prp_kpi_distribution_v1) {
-        safeStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(safeStores.prp_kpi_distribution_v1, caller);
-      }
-      delete safeStores.prp_iku_submissions_v1;
-      if (['superadmin_prp', 'spi'].includes(caller.role)) {
-        safeStores.prp_spi_audit_v1 = readSpiAuditRecords();
-      } else {
-        delete safeStores.prp_spi_audit_v1;
       }
       const broadcasts = listBroadcastsForUser(caller);
       const rawAudit = listAuditLogs(500);
@@ -1138,7 +1296,7 @@ export async function handleApiRequest(req, res) {
         ok: true,
         authenticatedAs: { email: caller.email, role: caller.role, picCodes: caller.picCodes },
         stores: safeStores,
-        meta,
+        meta: safeMeta,
         users,
         broadcasts,
         audit,
@@ -1219,22 +1377,23 @@ export async function handleApiRequest(req, res) {
         : (Array.isArray(body.recipients) ? body.recipients : []);
       const recipients = rawRecipients.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean).slice(0, 30);
       if (caller.role !== 'superadmin_prp' && recipients.length > 0) {
-        const registeredEmails = new Set(
+        const adminEmails = new Set(
           listAllUsers()
-            .filter((u) => u.status !== 'Nonaktif')
+            .filter((u) => u.status !== 'Nonaktif' && u.role === 'superadmin_prp')
             .map((u) => String(u.email || '').trim().toLowerCase()),
         );
-        const hasUnregisteredRecipient = recipients.some((addr) => !registeredEmails.has(addr));
-        if (hasUnregisteredRecipient) {
+        adminEmails.add('admin@itpln.ac.id');
+        const hasDisallowedRecipient = recipients.some((addr) => !adminEmails.has(addr));
+        if (hasDisallowedRecipient) {
           appendAuditLog(
             'SECURITY_VIOLATION',
-            `Percobaan pengiriman email ke alamat luar direktori resmi oleh ${caller.email}`,
+            `Percobaan pengiriman email lintas unit atau ke alamat tidak berwenang oleh ${caller.email}`,
             caller.email,
             ip,
           );
           sendJson(res, 403, {
             ok: false,
-            error: 'Akses ditolak: Akun unit hanya dapat mengirim notifikasi ke alamat email akun resmi terdaftar ITPLN.',
+            error: 'Akses ditolak: Akun unit hanya dapat mengirim notifikasi email kepada Administrator PRP.',
           });
           return true;
         }
@@ -1272,13 +1431,21 @@ export async function handleApiRequest(req, res) {
           }
         } else if (webhookUrl) {
           try {
-            const gwRes = await fetch(webhookUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: mailId, from: fromAddress, to: recipients, subject, body: textBody, recordedAt }),
-              signal: AbortSignal.timeout(8000),
-            });
-            deliveryStatus = gwRes.ok ? 'SENT_GATEWAY' : 'FAILED_GATEWAY';
+            const parsedHook = new URL(webhookUrl);
+            const hookHost = parsedHook.hostname.toLowerCase();
+            const isHookInternal = hookHost === 'localhost' || hookHost === '127.0.0.1' || hookHost.endsWith('.local') || hookHost.endsWith('.internal')
+              || /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|0\.)/.test(hookHost) || hookHost.includes(':');
+            if (parsedHook.protocol !== 'https:' || isHookInternal) {
+              deliveryStatus = 'FAILED_GATEWAY';
+            } else {
+              const gwRes = await fetch(webhookUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: mailId, from: fromAddress, to: recipients, subject, body: textBody, recordedAt }),
+                signal: AbortSignal.timeout(8000),
+              });
+              deliveryStatus = gwRes.ok ? 'SENT_GATEWAY' : 'FAILED_GATEWAY';
+            }
           } catch {
             deliveryStatus = 'FAILED_GATEWAY';
           }
@@ -1405,6 +1572,18 @@ export async function handleApiRequest(req, res) {
           sendJson(res, 403, { ok: false, error: 'Akses ditolak: Unit hanya dapat mengunggah berkas bukti atas nama unitnya sendiri.' });
           return true;
         }
+        const periodToValidate = requestedPeriod || targetForm?.period || effectivePeriod;
+        const periodCheck = checkPeriodClosedForUnitWrite(periodToValidate);
+        if (periodCheck.closed) {
+          appendAuditLog(
+            'SECURITY_VIOLATION',
+            `Percobaan unggah berkas pada periode terkunci/lampau (${periodToValidate}) oleh ${callerLower}`,
+            callerLower,
+            ip,
+          );
+          sendJson(res, 403, { ok: false, error: periodCheck.reason });
+          return true;
+        }
         if (targetForm) {
           const unitSub = wf.submissions?.[`${targetForm.id}:${callerLower}`];
           if (unitSub && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(unitSub.status)) {
@@ -1447,6 +1626,7 @@ export async function handleApiRequest(req, res) {
         uploadedBy: callerLower,
         ip,
       });
+      await syncEvidenceFileToRemote(saved);
 
       sendJson(res, 201, {
         ok: true,
@@ -1587,7 +1767,7 @@ export async function handleApiRequest(req, res) {
 
       let fileData;
       try {
-        fileData = readEvidenceBinaryFromDisk(fileId);
+        fileData = await readEvidenceBinaryWithRemoteFallback(fileId);
       } catch (integrityErr) {
         if (integrityErr?.integrityMismatch) {
           appendAuditLog(
@@ -2230,6 +2410,34 @@ export async function handleApiRequest(req, res) {
               }
             } else if (caller.role === 'kpi_only' || caller.role === 'dual' || caller.role === 'spi') {
               const existing = readKvStore(storeKey, null).value;
+              // Validasi kunci periode & tenggat di sisi server untuk mencegah bypass frontend
+              const existingFormsList = Array.isArray(existing?.forms) ? existing.forms : [];
+              const callerEmailLower = caller.email.toLowerCase();
+              for (const frm of existingFormsList) {
+                const uKey = `${frm.id}:${callerEmailLower}`;
+                const incChanged =
+                  (incomingVal?.submissions && Object.prototype.hasOwnProperty.call(incomingVal.submissions, uKey)
+                    && JSON.stringify(incomingVal.submissions[uKey]) !== JSON.stringify(existing?.submissions?.[uKey]))
+                  || (incomingVal?.drafts && Object.prototype.hasOwnProperty.call(incomingVal.drafts, uKey)
+                    && JSON.stringify(incomingVal.drafts[uKey]) !== JSON.stringify(existing?.drafts?.[uKey]))
+                  || (incomingVal?.evidence && Object.prototype.hasOwnProperty.call(incomingVal.evidence, uKey)
+                    && JSON.stringify(incomingVal.evidence[uKey]) !== JSON.stringify(existing?.evidence?.[uKey]));
+                if (incChanged) {
+                  const pCheck = checkPeriodClosedForUnitWrite(frm.period);
+                  if (pCheck.closed) {
+                    db.exec('ROLLBACK TO SAVEPOINT sp_sync_push');
+                    db.exec('RELEASE SAVEPOINT sp_sync_push');
+                    appendAuditLog(
+                      'SECURITY_VIOLATION',
+                      `Percobaan tulis/kirim KPI pada periode terkunci/lampau (${frm.period}) oleh ${callerEmailLower}`,
+                      callerEmailLower,
+                      ip,
+                    );
+                    sendJson(res, 403, { ok: false, error: pCheck.reason });
+                    return true;
+                  }
+                }
+              }
               const mergedRaw = validateAndMergeKpiWorkflowForUnit(existing, incomingVal, caller, ip);
               const merged = enforceAndMigrateEvidenceFilesInWorkflow(mergedRaw, caller, ip);
               const result = writeKvStore(storeKey, merged, caller.email);
@@ -2329,34 +2537,30 @@ export async function handleApiRequest(req, res) {
         });
       }
 
-      const { stores, meta } = readAllKvStores();
+      const { stores: rawStoresAfterPush, meta: rawMetaAfterPush } = readAllKvStores();
       if (updatedKeys.length > 0) {
         publishRealtimeEvent('state:updated', {
           updatedKeys,
           actor: { email: caller.email, name: caller.name, role: caller.role, picCodes: caller.picCodes },
           originClientId: clientId,
-          stores: Object.fromEntries(updatedKeys.map((k) => [k, stores[k]])),
+          stores: Object.fromEntries(updatedKeys.map((k) => [k, rawStoresAfterPush[k]])),
           users: updatedKeys.includes('prp_users') ? listAllUsers() : undefined,
           audit: listAuditLogs(80),
           at: new Date().toISOString(),
         });
       }
 
-      const responseStores = { ...stores };
-      if (responseStores.prp_kpi_distribution_v1) {
-        responseStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(responseStores.prp_kpi_distribution_v1, caller);
-      }
-      if (['superadmin_prp', 'spi'].includes(caller.role)) {
-        responseStores.prp_spi_audit_v1 = readSpiAuditRecords();
-      } else {
-        delete responseStores.prp_spi_audit_v1;
-      }
+      const { stores: responseStores, meta: responseMeta } = sanitizeStoresAndMetaForCaller(
+        rawStoresAfterPush,
+        rawMetaAfterPush,
+        caller,
+      );
 
       sendJson(res, 200, {
         ok: true,
         updatedKeys,
         stores: responseStores,
-        meta,
+        meta: responseMeta,
         audit: filterAuditLogsForCaller(listAuditLogs(80), caller),
         serverTime: new Date().toISOString(),
       });
@@ -2436,6 +2640,21 @@ export async function handleApiRequest(req, res) {
         return true;
       }
       const broadcastId = safeDecodeURIComponent(ackMatch[1]);
+      const targetBroadcast = getBroadcastById(broadcastId);
+      if (!targetBroadcast || !targetBroadcast.active) {
+        sendJson(res, 404, { ok: false, error: 'Siaran tidak ditemukan.' });
+        return true;
+      }
+      if (!doesBroadcastMatchUser(targetBroadcast, caller)) {
+        appendAuditLog(
+          'SECURITY_VIOLATION',
+          `Percobaan konfirmasi siaran di luar target (${broadcastId}) oleh ${caller.email}`,
+          caller.email,
+          ip,
+        );
+        sendJson(res, 403, { ok: false, error: 'Akses ditolak: Siaran ini bukan ditujukan kepada akun Anda.' });
+        return true;
+      }
       const updated = acknowledgeBroadcast(broadcastId, caller);
       if (!updated) {
         sendJson(res, 404, { ok: false, error: 'Siaran tidak ditemukan.' });
@@ -2483,6 +2702,30 @@ export async function handleApiRequest(req, res) {
       }
       const priorUser = findUserByEmail(targetEmail);
       const rawPw = typeof userPayload.password === 'string' ? userPayload.password : '';
+      const sysCfgForUsers = readKvStore('prp_system_config', {}).value || {};
+      const minPwLen = Math.max(8, Math.min(64, Number(sysCfgForUsers.minimumPasswordLength) || 8));
+      const nextRole = ['superadmin_prp', 'kpi_only', 'dual', 'spi'].includes(userPayload.role) ? userPayload.role : (priorUser?.role || 'kpi_only');
+      const nextStatus = userPayload.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
+
+      if (targetEmail === caller.email.toLowerCase() && (nextRole !== 'superadmin_prp' || nextStatus !== 'Aktif')) {
+        sendJson(res, 400, { ok: false, error: 'Peran atau status akun Superadmin sesi aktif sendiri tidak dapat diturunkan.' });
+        return true;
+      }
+      if (priorUser?.role === 'superadmin_prp' && priorUser.status === 'Aktif' && (nextRole !== 'superadmin_prp' || nextStatus !== 'Aktif')) {
+        const otherActiveAdmins = listAllUsers().filter(
+          (u) => u.email.toLowerCase() !== targetEmail && u.role === 'superadmin_prp' && u.status === 'Aktif',
+        );
+        if (otherActiveAdmins.length === 0) {
+          sendJson(res, 400, { ok: false, error: 'Minimal satu akun Superadmin aktif harus tetap tersedia.' });
+          return true;
+        }
+      }
+      if (rawPw && rawPw !== '********') {
+        if (rawPw.length < minPwLen || rawPw.length > 256) {
+          sendJson(res, 400, { ok: false, error: `Kata sandi harus terdiri dari ${minPwLen} hingga 256 karakter.` });
+          return true;
+        }
+      }
       const pwResetByAdmin = Boolean(
         priorUser
         && rawPw
@@ -2560,6 +2803,16 @@ export async function handleApiRequest(req, res) {
       if (targetEmail === caller.email.toLowerCase()) {
         sendJson(res, 400, { ok: false, error: 'Akun sendiri tidak dapat dihapus.' });
         return true;
+      }
+      const targetUser = findUserByEmail(targetEmail);
+      if (targetUser?.role === 'superadmin_prp' && targetUser.status === 'Aktif') {
+        const otherActiveAdmins = listAllUsers().filter(
+          (u) => u.email.toLowerCase() !== targetEmail && u.role === 'superadmin_prp' && u.status === 'Aktif',
+        );
+        if (otherActiveAdmins.length === 0) {
+          sendJson(res, 400, { ok: false, error: 'Superadmin aktif terakhir tidak dapat dihapus.' });
+          return true;
+        }
       }
       const removed = deleteUserByEmail(targetEmail, caller.email);
       if (removed) {
@@ -2660,6 +2913,7 @@ export async function handleApiRequest(req, res) {
     });
     return true;
   } finally {
+    await finalizeDeferredResponse();
     slot.release?.();
   }
 }

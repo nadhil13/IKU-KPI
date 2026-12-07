@@ -162,33 +162,33 @@ export async function uploadEvidenceFileToServer(fileOrPayload, context = {}) {
     };
   }
 
+  const doUpload = () => fetch(apiUrl('/api/v1/evidence/upload'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      'X-Tab-Isolated': '1',
+    },
+    body: JSON.stringify({
+      dataUrl,
+      fileName,
+      period: String(context.period || '2026'),
+      unitCode: String(context.unitCode || ''),
+      ownerEmail: String(context.ownerEmail || ''),
+      indicatorId: String(context.indicatorId || 'UMUM'),
+    }),
+  });
+
   let res;
   try {
-    res = await fetch(apiUrl('/api/v1/evidence/upload'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        'X-Tab-Isolated': '1',
-      },
-      body: JSON.stringify({
-        dataUrl,
-        fileName,
-        period: String(context.period || '2026'),
-        unitCode: String(context.unitCode || ''),
-        ownerEmail: String(context.ownerEmail || ''),
-        indicatorId: String(context.indicatorId || 'UMUM'),
-      }),
-    });
+    res = await doUpload();
   } catch {
-    // Fallback luring bila server tidak dapat dijangkau
-    return {
-      fileName,
-      mimeType,
-      fileSize,
-      dataUrl,
-      storageMode: 'local-inline',
-    };
+    try {
+      await new Promise((r) => setTimeout(r, 400));
+      res = await doUpload();
+    } catch {
+      throw new Error('Gagal terhubung ke server saat mengunggah berkas bukti. Periksa koneksi jaringan lalu coba simpan ulang.');
+    }
   }
 
   let json = null;

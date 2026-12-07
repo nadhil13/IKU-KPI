@@ -191,8 +191,33 @@ export default function KPITableDesigner() {
   const [pickMode, setPickMode] = useState(false);
   const hasUserEditedRef = useRef(false);
   const [menuFor, setMenuFor] = useState(null);
+  const [menuAnchor, setMenuAnchor] = useState(null);
   const [picPickerFor, setPicPickerFor] = useState(null);
+  const [picAnchor, setPicAnchor] = useState(null);
   const [picSearch, setPicSearch] = useState('');
+
+  const computePortalAnchor = useCallback((el, width, estHeight, align = 'left') => {
+    if (!el || typeof window === 'undefined') return { top: 80, left: 20, maxHeight: 360 };
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const pad = 12;
+    const clampedWidth = Math.min(width, vw - pad * 2);
+    let left = align === 'right' ? rect.right - clampedWidth : rect.left;
+    left = Math.max(pad, Math.min(left, vw - clampedWidth - pad));
+    const spaceBelow = vh - rect.bottom - pad;
+    const spaceAbove = rect.top - pad;
+    let top;
+    let maxHeight;
+    if (spaceBelow >= Math.min(estHeight, 220) || spaceBelow >= spaceAbove) {
+      top = Math.min(rect.bottom + 4, vh - 120);
+      maxHeight = Math.max(160, vh - top - pad);
+    } else {
+      maxHeight = Math.max(160, Math.min(estHeight, spaceAbove - 4));
+      top = Math.max(pad, rect.top - maxHeight - 4);
+    }
+    return { top: Math.round(top), left: Math.round(left), maxHeight: Math.round(maxHeight) };
+  }, []);
   const [notice, setNotice] = useState('');
   const [history, setHistory] = useState(readKpiHistory);
   const [showPreview, setShowPreview] = useState(false);
@@ -295,11 +320,27 @@ export default function KPITableDesigner() {
   }, []);
 
   useEffect(() => {
-    const syncMaster = () => {
-      setPicCatalog(readMasterPicCatalog());
-      setValidationRules(readKpiValidationRules());
-      setPeriodsList(listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))));
-      setHistory(readKpiHistory());
+    const DESIGNER_STORAGE_KEYS = new Set([
+      'prp_organization',
+      'prp_users',
+      'prp_kpi_validation_rules',
+      'prp_periods',
+      'prp_kpi_history',
+      'prp_kpi_config',
+      'prp_kpi_distribution_v1',
+    ]);
+    const syncMaster = (event) => {
+      if (event?.type === 'storage' && event.key && !DESIGNER_STORAGE_KEYS.has(event.key)) {
+        return;
+      }
+      const nextPic = readMasterPicCatalog();
+      setPicCatalog((prev) => (JSON.stringify(prev) === JSON.stringify(nextPic) ? prev : nextPic));
+      const nextRules = readKpiValidationRules();
+      setValidationRules((prev) => (JSON.stringify(prev) === JSON.stringify(nextRules) ? prev : nextRules));
+      const nextPeriods = listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
+      setPeriodsList((prev) => (JSON.stringify(prev) === JSON.stringify(nextPeriods) ? prev : nextPeriods));
+      const nextHistory = readKpiHistory();
+      setHistory((prev) => (JSON.stringify(prev) === JSON.stringify(nextHistory) ? prev : nextHistory));
     };
     window.addEventListener('prp-admin-updated', syncMaster);
     window.addEventListener('prp-kpi-workflow-updated', syncMaster);
@@ -316,11 +357,14 @@ export default function KPITableDesigner() {
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(KPI_DRAFT_KEY, JSON.stringify({ savedAt: new Date().toISOString(), sections: normalized }));
-    } catch {
-      window.queueMicrotask(() => notify('Draft tidak dapat disimpan. Periksa penyimpanan browser.'));
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(KPI_DRAFT_KEY, JSON.stringify({ savedAt: new Date().toISOString(), sections: normalized }));
+      } catch {
+        notify('Draft tidak dapat disimpan. Periksa penyimpanan browser.');
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
   }, [normalized, notify]);
 
   // Sinkronisasi struktur & baris realtime ke form seluruh unit kerja (debounced & khusus perubahan user)
@@ -362,12 +406,20 @@ export default function KPITableDesigner() {
       if (event.type === 'keydown') {
         if (event.key === 'Escape' || event.keyCode === 27) {
           setMenuFor(null);
+          setMenuAnchor(null);
           setPicPickerFor(null);
+          setPicAnchor(null);
         }
         return;
       }
-      if (menuFor && !event.target.closest('.sheet-menu')) setMenuFor(null);
-      if (picPickerFor && !event.target.closest('.pic-cell')) setPicPickerFor(null);
+      if (menuFor && !event.target.closest('.sheet-menu, .kpi-designer-portal-menu')) {
+        setMenuFor(null);
+        setMenuAnchor(null);
+      }
+      if (picPickerFor && !event.target.closest('.pic-cell, .kpi-designer-portal-popover')) {
+        setPicPickerFor(null);
+        setPicAnchor(null);
+      }
     };
     document.addEventListener('mousedown', close);
     window.addEventListener('keydown', close);
@@ -825,7 +877,7 @@ export default function KPITableDesigner() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
   const handleSaveValidationRules = () => {
@@ -1594,10 +1646,18 @@ export default function KPITableDesigner() {
                                       aria-label={`Pilih PIC Utama dan Co-PIC untuk indikator ${section.code}.${item.no}`}
                                       aria-haspopup="dialog"
                                       aria-expanded={picPickerFor === item.id}
-                                      onClick={() => {
+                                      onClick={(event) => {
                                         setPicCatalog(readMasterPicCatalog());
                                         setPicSearch('');
-                                        setPicPickerFor((cur) => (cur === item.id ? null : item.id));
+                                        if (picPickerFor === item.id) {
+                                          setPicPickerFor(null);
+                                          setPicAnchor(null);
+                                        } else {
+                                          setMenuFor(null);
+                                          setMenuAnchor(null);
+                                          setPicAnchor(computePortalAnchor(event.currentTarget, 300, 360, 'left'));
+                                          setPicPickerFor(item.id);
+                                        }
                                       }}
                                     >
                                       <Users size={12} style={{ flexShrink: 0, color: '#094E68' }} />
@@ -1614,15 +1674,21 @@ export default function KPITableDesigner() {
                                         <span className="pic-empty">Atur PIC Utama</span>
                                       )}
                                     </button>
-                                    {picPickerFor === item.id && (
+                                    {picPickerFor === item.id && typeof document !== 'undefined' && createPortal(
                                       <div
-                                        className="pic-popover"
+                                        className="pic-popover kpi-designer-portal-popover"
                                         role="dialog"
                                         aria-label={`Pemilih PIC ${section.code}.${item.no}`}
+                                        style={{
+                                          top: `${picAnchor?.top ?? 96}px`,
+                                          left: `${picAnchor?.left ?? 24}px`,
+                                          maxHeight: `${picAnchor?.maxHeight ?? 380}px`,
+                                        }}
                                         onKeyDown={(event) => {
                                           if (event.key === 'Escape') {
                                             event.stopPropagation();
                                             setPicPickerFor(null);
+                                            setPicAnchor(null);
                                           }
                                         }}
                                       >
@@ -1634,8 +1700,8 @@ export default function KPITableDesigner() {
                                             type="button"
                                             className="ghost"
                                             aria-label="Tutup pemilih PIC"
-                                            onClick={() => setPicPickerFor(null)}
-                                            style={{ minHeight: '44px', minWidth: '44px', padding: '0.2rem' }}
+                                            onClick={() => { setPicPickerFor(null); setPicAnchor(null); }}
+                                            style={{ minHeight: '36px', minWidth: '36px', padding: '0.2rem', border: '1px solid #CBD5E1', borderRadius: '6px', background: '#FFFFFF', color: '#072534', cursor: 'pointer', display: 'inline-grid', placeItems: 'center' }}
                                           >
                                             <X size={13} />
                                           </button>
@@ -1687,7 +1753,8 @@ export default function KPITableDesigner() {
                                             );
                                           })}
                                         </div>
-                                      </div>
+                                      </div>,
+                                      document.body,
                                     )}
                                   </td>
                                 </>
@@ -1836,12 +1903,31 @@ export default function KPITableDesigner() {
                                         aria-haspopup="menu"
                                         aria-expanded={menuFor === item.id}
                                         aria-label={`Aksi baris ${section.code}.${item.no}`}
-                                        onClick={() => setMenuFor((value) => (value === item.id ? null : item.id))}
+                                        onClick={(event) => {
+                                          if (menuFor === item.id) {
+                                            setMenuFor(null);
+                                            setMenuAnchor(null);
+                                          } else {
+                                            setPicPickerFor(null);
+                                            setPicAnchor(null);
+                                            setMenuAnchor(computePortalAnchor(event.currentTarget, 260, 420, 'right'));
+                                            setMenuFor(item.id);
+                                          }
+                                        }}
                                       >
                                         <Ellipsis size={15} />
                                       </button>
-                                      {menuFor === item.id && (
-                                        <div className="menu" role="menu">
+                                      {menuFor === item.id && typeof document !== 'undefined' && createPortal(
+                                        <div
+                                          className="menu kpi-designer-portal-menu"
+                                          role="menu"
+                                          aria-label={`Menu aksi baris ${section.code}.${item.no}`}
+                                          style={{
+                                            top: `${menuAnchor?.top ?? 96}px`,
+                                            left: `${menuAnchor?.left ?? 24}px`,
+                                            maxHeight: `${menuAnchor?.maxHeight ?? 420}px`,
+                                          }}
+                                        >
                                           {[
                                             { icon: Plus, label: 'Sisipkan indikator di atas', run: () => insertRow(si, ii, false, 'above') },
                                             { icon: Plus, label: 'Sisipkan indikator di bawah', run: () => insertRow(si, ii, false, 'below') },
@@ -1881,12 +1967,13 @@ export default function KPITableDesigner() {
                                               role="menuitem"
                                               disabled={disabled}
                                               className={danger ? 'danger' : ''}
-                                              onClick={() => { run(); setMenuFor(null); }}
+                                              onClick={() => { run(); setMenuFor(null); setMenuAnchor(null); }}
                                             >
                                               <Icon size={13} /> {label}
                                             </button>
                                           ))}
-                                        </div>
+                                        </div>,
+                                        document.body,
                                       )}
                                     </div>
                                   </td>

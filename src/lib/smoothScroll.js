@@ -107,8 +107,11 @@ export function mountSmoothScroll(wrapper, content) {
   const scheduleRefresh = () => {
     window.clearTimeout(refreshTimer);
     refreshTimer = window.setTimeout(() => {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       ScrollTrigger.refresh();
-    }, 150);
+    }, 450);
   };
 
   // Perangkat sentuh murni (Android / iPhone / iPad): gunakan native momentum + sinkron ScrollTrigger ringan.
@@ -166,8 +169,17 @@ export function mountSmoothScroll(wrapper, content) {
   gsap.ticker.lagSmoothing(500, 33);
   activeLenis = lenis;
 
+  let lastContentHeight = content.scrollHeight || 0;
+  let lastWrapperHeight = wrapper.clientHeight || 0;
   const resizeObserver = typeof ResizeObserver !== 'undefined'
     ? new ResizeObserver(() => {
+        const nextContentH = content.scrollHeight || 0;
+        const nextWrapperH = wrapper.clientHeight || 0;
+        if (Math.abs(nextContentH - lastContentHeight) < 24 && Math.abs(nextWrapperH - lastWrapperHeight) < 24) {
+          return;
+        }
+        lastContentHeight = nextContentH;
+        lastWrapperHeight = nextWrapperH;
         lenis.resize();
         scheduleRefresh();
       })
@@ -200,8 +212,11 @@ export function mountWindowSmoothScroll() {
   const scheduleRefresh = () => {
     window.clearTimeout(refreshTimer);
     refreshTimer = window.setTimeout(() => {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       ScrollTrigger.refresh();
-    }, 150);
+    }, 450);
   };
 
   if (isPureTouchDevice()) {

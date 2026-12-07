@@ -55,8 +55,15 @@ export function useHorizontalScrollControl(externalRef, { dragDisabled = false }
     window.addEventListener('resize', measure);
 
     let ro = null;
+    let roRafId = 0;
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(measure);
+      ro = new ResizeObserver(() => {
+        if (roRafId) return;
+        roRafId = requestAnimationFrame(() => {
+          roRafId = 0;
+          measure();
+        });
+      });
       ro.observe(el);
       if (el.firstElementChild) {
         ro.observe(el.firstElementChild);
@@ -65,6 +72,7 @@ export function useHorizontalScrollControl(externalRef, { dragDisabled = false }
 
     return () => {
       cancelAnimationFrame(rafId);
+      if (roRafId) cancelAnimationFrame(roRafId);
       window.clearTimeout(settleTimer);
       el.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', measure);

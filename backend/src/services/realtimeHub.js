@@ -3,7 +3,7 @@
  * unit kerja KPI, Satuan Pengawasan Internal (SPI), dan Admin.
  */
 import crypto from 'node:crypto';
-import { doesBroadcastMatchUser } from './database.js';
+import { doesBroadcastMatchUser, INTERNAL_KV_KEYS } from './database.js';
 import { getAppVersionInfo } from './appVersion.js';
 import { filterKpiWorkflowForCaller } from '../modules/kpi/kpiAccessPolicy.js';
 
@@ -128,6 +128,30 @@ function sendSseEvent(client, eventName, data) {
   }
 }
 
+function doesNotificationTargetClient(notif, user) {
+  if (!notif || !user?.email) return false;
+  if (user.role === 'superadmin_prp') return true;
+  const emailLower = String(user.email || '').trim().toLowerCase();
+  if (String(notif.actorEmail || '').trim().toLowerCase() === emailLower) return true;
+  const targetType = String(notif.targetType || 'ALL').toUpperCase();
+  const targetValue = String(notif.targetValue || '').trim();
+  if (targetType === 'ALL') return true;
+  if (targetType === 'ROLE') {
+    if (targetValue === 'kpi_only') return user.role === 'kpi_only' || user.role === 'dual';
+    return user.role === targetValue;
+  }
+  if (targetType === 'USER') {
+    const targets = targetValue.split(/[,;\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    return targets.includes(emailLower);
+  }
+  if (targetType === 'PIC') {
+    const targetPics = targetValue.split(/[,;/+&]|\bdan\b/i).map((s) => s.trim().toUpperCase()).filter(Boolean);
+    const userPics = (user.picCodes || []).map((c) => String(c || '').trim().toUpperCase());
+    return targetPics.some((p) => userPics.includes(p));
+  }
+  return false;
+}
+
 export function publishRealtimeEvent(eventName, payload, filterFn = null) {
   let delivered = 0;
   for (const client of clients.values()) {
@@ -138,22 +162,38 @@ export function publishRealtimeEvent(eventName, payload, filterFn = null) {
       continue;
     }
     let clientPayload = payload;
-    if (payload && typeof payload === 'object' && client.user?.role !== 'superadmin_prp') {
+    if (payload && typeof payload === 'object') {
       const nextPayload = { ...payload };
       if (payload.stores && typeof payload.stores === 'object') {
         const nextStores = { ...payload.stores };
-        if (nextStores.prp_kpi_distribution_v1) {
-          nextStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(nextStores.prp_kpi_distribution_v1, client.user);
+        for (const internalKey of INTERNAL_KV_KEYS) {
+          delete nextStores[internalKey];
         }
-        if (client.user?.role !== 'spi') {
-          delete nextStores.prp_spi_audit_v1;
-          if (Array.isArray(nextPayload.updatedKeys)) {
-            nextPayload.updatedKeys = nextPayload.updatedKeys.filter((k) => k !== 'prp_spi_audit_v1');
+        if (client.user?.role !== 'superadmin_prp') {
+          if (nextStores.prp_kpi_distribution_v1) {
+            nextStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(nextStores.prp_kpi_distribution_v1, client.user);
+          }
+          if (Array.isArray(nextStores.prp_notifications_v1)) {
+            nextStores.prp_notifications_v1 = nextStores.prp_notifications_v1.filter((n) => doesNotificationTargetClient(n, client.user));
+          }
+          if (Array.isArray(nextStores.prp_email_outbox_v1)) {
+            const clientEmail = String(client.user?.email || '').toLowerCase();
+            nextStores.prp_email_outbox_v1 = nextStores.prp_email_outbox_v1.filter((m) => {
+              const actor = String(m?.actorEmail || '').toLowerCase();
+              const toList = Array.isArray(m?.toEmails) ? m.toEmails.map((e) => String(e || '').toLowerCase()) : [];
+              return actor === clientEmail || toList.includes(clientEmail);
+            });
+          }
+          if (client.user?.role !== 'spi') {
+            delete nextStores.prp_spi_audit_v1;
+            if (Array.isArray(nextPayload.updatedKeys)) {
+              nextPayload.updatedKeys = nextPayload.updatedKeys.filter((k) => k !== 'prp_spi_audit_v1');
+            }
           }
         }
         nextPayload.stores = nextStores;
       }
-      if (Array.isArray(payload.audit) && client.user?.role !== 'spi') {
+      if (client.user?.role !== 'superadmin_prp' && Array.isArray(payload.audit) && client.user?.role !== 'spi') {
         const clientEmail = String(client.user?.email || '').toLowerCase();
         nextPayload.audit = payload.audit.filter(
           (entry) => String(entry?.actor || '').toLowerCase() === clientEmail,

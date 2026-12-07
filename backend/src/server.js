@@ -141,7 +141,14 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
 
       const ext = path.extname(candidate).toLowerCase();
       const baseName = path.basename(candidate).toLowerCase();
-      const headers = { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' };
+      const headers = {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+        'Cross-Origin-Opener-Policy': 'same-origin',
+      };
       if (
         baseName === 'version.json'
         || baseName === 'sw.js'

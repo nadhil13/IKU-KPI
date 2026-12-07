@@ -35,10 +35,13 @@ export const DEFAULT_ITPLN_ORGANIZATION = Object.freeze({
   ],
 });
 
-export const notifyAdminUpdated = () => {
+export const notifyAdminUpdated = ({ localOnly = false } = {}) => {
   try {
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new Event('prp-admin-updated'));
+      const evt = typeof CustomEvent === 'function'
+        ? new CustomEvent('prp-admin-updated', { detail: { localOnly: Boolean(localOnly) } })
+        : new Event('prp-admin-updated');
+      window.dispatchEvent(evt);
     }
   } catch {
     // Abaikan apabila berjalan di luar konteks browser
@@ -110,10 +113,14 @@ export const writeAudit = (action, detail, actor = 'Admin') => {
 };
 export const readAudit = () => read(AUDIT_KEY, []);
 
-export const resetUserPassword = (user, actor = 'Admin') => {
-  const targetEmail = String(user?.email || '').trim().toLowerCase();
+export const generateTemporaryPassword = () => {
   const bytes = crypto.getRandomValues(new Uint8Array(Math.max(16, minimumPasswordLength())));
-  const temporaryPassword = Array.from(bytes, (byte) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[byte & 63]).join('');
+  return Array.from(bytes, (byte) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[byte & 63]).join('');
+};
+
+export const resetUserPassword = (user, actor = 'Admin', { localOnly = false, temporaryPasswordOverride = '' } = {}) => {
+  const targetEmail = String(user?.email || '').trim().toLowerCase();
+  const temporaryPassword = temporaryPasswordOverride || generateTemporaryPassword();
   const users = read('prp_users', []);
   let matched = false;
   const next = users.map((item) => {
@@ -121,9 +128,9 @@ export const resetUserPassword = (user, actor = 'Admin') => {
       matched = true;
       return {
         ...item,
-        password: temporaryPassword,
+        ...(localOnly ? { hasServerPassword: true } : { password: temporaryPassword }),
         mustChangePassword: true,
-        passwordUpdatedByAdmin: true,
+        ...(localOnly ? {} : { passwordUpdatedByAdmin: true }),
       };
     }
     return item;
@@ -132,13 +139,15 @@ export const resetUserPassword = (user, actor = 'Admin') => {
     next.push({
       ...user,
       email: targetEmail,
-      password: temporaryPassword,
+      ...(localOnly ? { hasServerPassword: true } : { password: temporaryPassword }),
       mustChangePassword: true,
-      passwordUpdatedByAdmin: true,
+      ...(localOnly ? {} : { passwordUpdatedByAdmin: true }),
     });
   }
   write('prp_users', next);
-  notifyAdminUpdated();
-  writeAudit('RESET_PASSWORD', `Password akun ${user?.email || targetEmail} direset`, actor);
+  notifyAdminUpdated({ localOnly });
+  if (!localOnly) {
+    writeAudit('RESET_PASSWORD', `Password akun ${user?.email || targetEmail} direset`, actor);
+  }
   return temporaryPassword;
 };

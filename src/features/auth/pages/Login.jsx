@@ -41,7 +41,9 @@ export default function Login() {
           maintenanceMode: Boolean(meta.maintenanceMode),
           maintenanceMessage: meta.maintenanceMessage || '',
           activePeriodLabel: meta.activePeriod?.label || '',
-          dbMode: meta.database?.persistent ? 'SQLite WAL Persisten' : 'SQLite WAL',
+          dbMode: meta.database?.persistent
+            ? (String(meta.database?.mode || '').startsWith('remote-') ? 'SQLite + Cloud Sync Persisten' : 'SQLite WAL Persisten')
+            : 'Mode Serverless Sementara',
         });
         setUsersRevision((n) => n + 1);
       } else {

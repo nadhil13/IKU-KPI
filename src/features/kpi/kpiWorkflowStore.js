@@ -194,6 +194,10 @@ export function ensureValidPdfDataUrl(dataUrl, detailLabel = '') {
 
 function normalizeEvidenceRecord(ev) {
   if (!ev || typeof ev !== 'object') return ev;
+  // Jika berkas sudah tersimpan di server (fileId/fileUrl), buang dataUrl base64 agar storage dan render tetap ringan.
+  if ((ev.fileId || (typeof ev.fileUrl === 'string' && ev.fileUrl.startsWith('/api/v1/evidence/file/'))) && ev.dataUrl) {
+    return { ...ev, storageMode: 'server-file', dataUrl: '' };
+  }
   if (typeof ev.dataUrl === 'string' && /^data:application\/pdf;base64,/i.test(ev.dataUrl)) {
     const detail = [ev.label, ev.fileName ? `(${ev.fileName})` : ''].filter(Boolean).join(' ');
     const fixedUrl = ensureValidPdfDataUrl(ev.dataUrl, detail);

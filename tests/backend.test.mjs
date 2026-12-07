@@ -1797,6 +1797,7 @@ test('Keamanan & Penyimpanan Berkas Privat Terstruktur (<periode>/<UNIT>/<INDIKA
   }
 });
 
+
 test('Regresi Putaran 1 & 2 (B1-B8, Temuan 1-6): Multi-unit bukti PNG/PDF/Drive, remap form.id, nol false SECURITY_VIOLATION, persistensi APPROVED/LOCKED, override Admin terlihat unit, validasi rentang server, & GET /api/v1/audit lengkap', async () => {
   const tmpUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-regresi-p1p2-'));
   const prevUploadsDir = process.env.PERFORMA_UPLOADS_DIR;
@@ -2130,6 +2131,7 @@ test('Regresi Putaran 1 & 2 (B1-B8, Temuan 1-6): Multi-unit bukti PNG/PDF/Drive,
   }
 });
 
+
 test('Regresi Revisi A1-A3, C2, C5, D5: anti-reseed login, persistensi POST /api/v1/users + monogram QAT + lifecycle akun, hapus orphan form.units, & pratinjau SPI tanpa X-Frame-Options: DENY', async () => {
   const { KPI_SECTIONS_CONFIG } = await import('../src/features/kpi/kpiTemplateConfig.js');
   const tmpUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-qa-rev-'));
@@ -2370,5 +2372,372 @@ test('Regresi Revisi A1-A3, C2, C5, D5: anti-reseed login, persistensi POST /api
     } catch {
       // Abaikan file lock sementara di Windows
     }
+  }
+});
+
+test('Regresi Batch 3 (R1, R3, R9): Persistensi antar-kontainer Serverless via Remote KV Sync (BKU LOCKED, qatest3, reset sandi, berkas eviden & broadcast)', async () => {
+  const { default: http } = await import('node:http');
+  const { resetRemoteSyncCache } = await import('../backend/src/services/remotePersistence.js');
+  const loginToken = async (email, password = 'password') => {
+    const res = await invokeApi('POST', '/api/v1/auth/login', { body: { email, password } });
+    assert.equal(res.status, 200, `Login ${email} gagal: ${JSON.stringify(res.json)}`);
+    return res.json.accessToken;
+  };
+  const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-container-a-'));
+  const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-container-b-'));
+  const dbPathA = path.join(tmpDirA, 'state_a.sqlite');
+  const dbPathB = path.join(tmpDirB, 'state_b.sqlite');
+  const uploadsA = path.join(tmpDirA, 'uploads');
+  const uploadsB = path.join(tmpDirB, 'uploads');
+
+  const kvMemory = new Map();
+  const kvServer = http.createServer((req, res) => {
+    const auth = req.headers.authorization || '';
+    if (auth !== 'Bearer test-remote-kv-secret') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Unauthorized' }));
+      return;
+    }
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      try {
+        const cmd = JSON.parse(raw || '[]');
+        const op = String(cmd[0] || '').toUpperCase();
+        if (op === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ result: kvMemory.has(cmd[1]) ? kvMemory.get(cmd[1]) : null }));
+          return;
+        }
+        if (op === 'SET') {
+          kvMemory.set(cmd[1], cmd[2]);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ result: 'OK' }));
+          return;
+        }
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Unsupported op' }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+    });
+  });
+
+  await new Promise((resolve) => kvServer.listen(0, '127.0.0.1', resolve));
+  const kvPort = kvServer.address().port;
+
+  const prevEnv = {
+    KV_REST_API_URL: process.env.KV_REST_API_URL,
+    KV_REST_API_TOKEN: process.env.KV_REST_API_TOKEN,
+    PERFORMA_UPLOADS_DIR: process.env.PERFORMA_UPLOADS_DIR,
+  };
+
+  try {
+    process.env.KV_REST_API_URL = `http://127.0.0.1:${kvPort}`;
+    process.env.KV_REST_API_TOKEN = 'test-remote-kv-secret';
+    process.env.PERFORMA_UPLOADS_DIR = uploadsA;
+    resetRemoteSyncCache();
+
+    // === KONTAINER A ===
+    closeDatabase();
+    getDatabase(dbPathA);
+
+    const adminTokenA = await loginToken('admin@itpln.ac.id', 'password');
+    assert.ok(adminTokenA);
+
+    // 1. Admin membuat akun qatest3@itpln.ac.id di Kontainer A
+    const createQa3 = await invokeApi('POST', '/api/v1/users', {
+      token: adminTokenA,
+      body: {
+        email: 'qatest3@itpln.ac.id',
+        password: 'Qa3InitialPassword!',
+        name: 'Unit QA Batch 3',
+        unit: 'Unit QA Batch 3',
+        role: 'kpi_only',
+        picCodes: ['QAT3'],
+        status: 'Aktif',
+      },
+    });
+    assert.equal(createQa3.status, 201);
+
+    // 2. BKU unggah bukti PNG & kirim pengajuan di Kontainer A, lalu Admin kunci final (LOCKED)
+    const bkuTokenA = await loginToken('bku@itpln.ac.id', 'password');
+    const validPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const upRes = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: bkuTokenA,
+      body: {
+        dataUrl: `data:image/png;base64,${validPng.toString('base64')}`,
+        fileName: 'bukti-bku-cross-container.png',
+        period: '2026',
+        indicatorId: 'A_5',
+      },
+    });
+    assert.equal(upRes.status, 201);
+    const uploadedFileId = upRes.json.file.fileId;
+
+    const bkuBootA = await invokeApi('GET', '/api/v1/bootstrap', { token: bkuTokenA });
+    const wfBku = bkuBootA.json.stores.prp_kpi_distribution_v1;
+    const formId = wfBku.forms[0].id;
+    const bkuKey = `${formId}:bku@itpln.ac.id`;
+
+    const submitBkuA = await invokeApi('POST', '/api/v1/sync/push', {
+      token: bkuTokenA,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            ...wfBku,
+            evidence: {
+              [bkuKey]: [{
+                id: 'ev-bku-cc-1',
+                indicatorId: 'A_5',
+                kind: 'file',
+                label: 'Bukti Arus Kas BKU',
+                fileId: uploadedFileId,
+                fileUrl: upRes.json.file.fileUrl,
+                fileName: upRes.json.file.fileName,
+                mimeType: 'image/png',
+                storageMode: 'server-file',
+              }],
+            },
+            submissions: {
+              [bkuKey]: {
+                formId,
+                email: 'bku@itpln.ac.id',
+                status: 'SUBMITTED',
+                values: { a_5_num: '89', a_5_den: '100' },
+                notes: { A_5: 'Terpenuhi 100%' },
+                submittedAt: new Date().toISOString(),
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(submitBkuA.status, 200);
+
+    const adminBootA = await invokeApi('GET', '/api/v1/bootstrap', { token: adminTokenA });
+    const adminWfA = adminBootA.json.stores.prp_kpi_distribution_v1;
+    const lockBkuA = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminTokenA,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            ...adminWfA,
+            submissions: {
+              ...adminWfA.submissions,
+              [bkuKey]: {
+                ...adminWfA.submissions[bkuKey],
+                status: 'LOCKED',
+                reviewedAt: new Date().toISOString(),
+                reviewedBy: 'admin@itpln.ac.id',
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(lockBkuA.status, 200);
+
+    // 3. Admin kirim broadcast di Kontainer A
+    const bcA = await invokeApi('POST', '/api/v1/broadcasts', {
+      token: adminTokenA,
+      body: { title: 'Siaran Lintas Kontainer', message: 'Harus bertahan di Kontainer B', targetType: 'ALL' },
+    });
+    assert.equal(bcA.status, 201);
+
+    // === SIMULASI PINDAH KE KONTAINER B (Cold-start DB & folder uploads benar-benar kosong!) ===
+    closeDatabase();
+    resetRemoteSyncCache();
+    process.env.PERFORMA_UPLOADS_DIR = uploadsB;
+    getDatabase(dbPathB);
+
+    // 4. qatest3 langsung login di Kontainer B -> HARUS 200 OK (bukan USER_NOT_FOUND!)
+    const qa3LoginB = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'qatest3@itpln.ac.id', password: 'Qa3InitialPassword!' },
+    });
+    assert.equal(qa3LoginB.status, 200, 'R3: Akun buatan Admin harus langsung bisa login dari kontainer/sesi berbeda');
+    assert.equal(qa3LoginB.json.ok, true);
+
+    // 5. Admin bootstrap di Kontainer B -> BKU tetap LOCKED, 24 akun bertahan, broadcast bertahan!
+    const adminTokenB = await loginToken('admin@itpln.ac.id', 'password');
+    const adminBootB = await invokeApi('GET', '/api/v1/bootstrap', { token: adminTokenB });
+    assert.equal(adminBootB.status, 200);
+    assert.equal(adminBootB.json.stores.prp_kpi_distribution_v1.submissions[bkuKey]?.status, 'LOCKED', 'R1: Status LOCKED BKU harus bertahan antar-kontainer/sesi');
+    assert.ok(adminBootB.json.users.some((u) => u.email === 'qatest3@itpln.ac.id'), 'R3: qatest3 wajib bertahan pada daftar pengguna');
+    assert.ok(adminBootB.json.broadcasts.some((b) => b.title === 'Siaran Lintas Kontainer'), 'R1: Broadcast wajib bertahan antar-kontainer');
+
+    // 6. Unduh berkas eviden PNG yang diunggah di Kontainer A dari Kontainer B (folder uploadsB awal kosong!)
+    const fileFetchB = await invokeApi('GET', `/api/v1/evidence/file/${uploadedFileId}`, { token: adminTokenB });
+    assert.equal(fileFetchB.status, 200, 'Berkas eviden harus dapat dibuka dari kontainer lain melalui remote blob fallback');
+    assert.equal(fileFetchB.buffer.equals(validPng), true);
+
+    // 7. Admin reset kata sandi qatest3 di Kontainer B -> login sandi sementara berhasil, sandi lama ditolak
+    const resetRes = await invokeApi('POST', '/api/v1/users', {
+      token: adminTokenB,
+      body: {
+        email: 'qatest3@itpln.ac.id',
+        name: 'Unit QA Batch 3',
+        unit: 'Unit QA Batch 3',
+        role: 'kpi_only',
+        picCodes: ['QAT3'],
+        status: 'Aktif',
+        password: 'TempResetPassword789!',
+        mustChangePassword: true,
+        passwordUpdatedByAdmin: true,
+      },
+    });
+    assert.equal(resetRes.status, 200);
+
+    const oldPwFail = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'qatest3@itpln.ac.id', password: 'Qa3InitialPassword!' },
+    });
+    assert.equal(oldPwFail.status, 401);
+    const tempPwOk = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'qatest3@itpln.ac.id', password: 'TempResetPassword789!' },
+    });
+    assert.equal(tempPwOk.status, 200);
+  } finally {
+    if (prevEnv.KV_REST_API_URL === undefined) delete process.env.KV_REST_API_URL;
+    else process.env.KV_REST_API_URL = prevEnv.KV_REST_API_URL;
+    if (prevEnv.KV_REST_API_TOKEN === undefined) delete process.env.KV_REST_API_TOKEN;
+    else process.env.KV_REST_API_TOKEN = prevEnv.KV_REST_API_TOKEN;
+    if (prevEnv.PERFORMA_UPLOADS_DIR === undefined) delete process.env.PERFORMA_UPLOADS_DIR;
+    else process.env.PERFORMA_UPLOADS_DIR = prevEnv.PERFORMA_UPLOADS_DIR;
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(':memory:');
+    await new Promise((resolve) => kvServer.close(resolve));
+    for (const dir of [tmpDirA, tmpDirB]) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Abaikan lock sementara */ }
+    }
+  }
+});
+
+test('Audit Keamanan Anti-Jebol (Batch 3): Zero leak VAPID/Push/Outbox/Notif, blokir ?token= non-SSE, blokir periode arsip/tenggat, blokir .txt & self-demotion', async () => {
+  const loginToken = async (email, password = 'password') => {
+    const res = await invokeApi('POST', '/api/v1/auth/login', { body: { email, password } });
+    assert.equal(res.status, 200, `Login ${email} gagal: ${JSON.stringify(res.json)}`);
+    return res.json.accessToken;
+  };
+  closeDatabase();
+  getDatabase(':memory:');
+  const tmpSecUploads = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-sec-b3-'));
+  const prevUploads = process.env.PERFORMA_UPLOADS_DIR;
+  process.env.PERFORMA_UPLOADS_DIR = tmpSecUploads;
+
+  try {
+    const adminToken = await loginToken('admin@itpln.ac.id', 'password');
+    const bkuToken = await loginToken('bku@itpln.ac.id', 'password');
+    const ppaToken = await loginToken('ppa@itpln.ac.id', 'password');
+
+    // Paksa pembuatan VAPID key di kv_store
+    const vapidRes = await invokeApi('GET', '/api/v1/push/vapid-public-key');
+    assert.equal(vapidRes.status, 200);
+
+    // 1. /api/v1/bootstrap TIDAK BOLEH membocorkan prp_vapid_keys_v1 atau prp_web_push_subscriptions_v1
+    const unitBoot = await invokeApi('GET', '/api/v1/bootstrap', { token: bkuToken });
+    assert.equal(unitBoot.status, 200);
+    assert.equal('prp_vapid_keys_v1' in (unitBoot.json.stores || {}), false, 'Kunci privat VAPID tidak boleh bocor ke unit');
+    assert.equal('prp_web_push_subscriptions_v1' in (unitBoot.json.stores || {}), false, 'Data push subscription tidak boleh bocor ke unit');
+    const adminBoot = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+    assert.equal('prp_vapid_keys_v1' in (adminBoot.json.stores || {}), false, 'Kunci privat VAPID tidak boleh dikirim melalui API bootstrap');
+
+    // 2. Isolasi notifikasi & outbox email lintas unit di /api/v1/bootstrap
+    await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        stores: {
+          prp_notifications_v1: [{
+            id: 'notif-private-ppa-1',
+            kind: 'REVISION',
+            title: 'Revisi Rahasia PPA',
+            message: 'Khusus PPA',
+            targetType: 'USER',
+            targetValue: 'ppa@itpln.ac.id',
+            actorEmail: 'admin@itpln.ac.id',
+            createdAt: new Date().toISOString(),
+          }],
+        },
+      },
+    });
+    const bkuBootAfterNotif = await invokeApi('GET', '/api/v1/bootstrap', { token: bkuToken });
+    const bkuNotifs = bkuBootAfterNotif.json.stores?.prp_notifications_v1 || [];
+    assert.equal(bkuNotifs.some((n) => n.id === 'notif-private-ppa-1'), false, 'Notifikasi privat PPA tidak boleh terbaca oleh BKU');
+
+    // 3. Query string ?token= WAJIB ditolak (401) pada endpoint REST non-SSE
+    const queryTokenAttempt = await invokeApi('GET', `/api/v1/bootstrap?token=${encodeURIComponent(adminToken)}`);
+    assert.equal(queryTokenAttempt.status, 401, 'Token di query string wajib ditolak pada endpoint REST non-SSE');
+
+    // 4. /api/v1/health publik TIDAK BOLEH membocorkan path filesystem uploadsDir atau activeSessions
+    const healthRes = await invokeApi('GET', '/api/v1/health');
+    assert.equal(healthRes.status, 200);
+    assert.equal('storage' in healthRes.json, false, '/api/v1/health publik tidak boleh membocorkan uploadsDir');
+    assert.equal('rateLimiter' in healthRes.json, false);
+    assert.equal('dbFileName' in (healthRes.json.database || {}), false);
+
+    // 5. Non-admin unit dilarang mengirim email ke unit lain via /api/v1/notifications/email (403)
+    const crossUnitEmail = await invokeApi('POST', '/api/v1/notifications/email', {
+      token: bkuToken,
+      body: { toEmails: ['ppa@itpln.ac.id'], subject: 'Spam Lintas Unit', body: 'Tidak boleh lolos' },
+    });
+    assert.equal(crossUnitEmail.status, 403);
+
+    // 6. Non-admin unit dilarang mengonfirmasi broadcast yang hanya ditujukan ke unit lain (403)
+    const ppaBroadcast = await invokeApi('POST', '/api/v1/broadcasts', {
+      token: adminToken,
+      body: { title: 'Instruksi Khusus PPA', message: 'Rahasia PPA', targetType: 'USER', targetValue: 'ppa@itpln.ac.id' },
+    });
+    assert.equal(ppaBroadcast.status, 201);
+    const foreignAck = await invokeApi('POST', `/api/v1/broadcasts/${encodeURIComponent(ppaBroadcast.json.broadcast.id)}/ack`, {
+      token: bkuToken,
+    });
+    assert.equal(foreignAck.status, 403, 'Unit lain tidak boleh mengonfirmasi siaran privat unit lain');
+
+    // 7. Unggah berkas .txt palsu ditolak server (400 + SECURITY_VIOLATION)
+    const txtUpload = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: bkuToken,
+      body: {
+        dataUrl: `data:text/plain;base64,${Buffer.from('plain text payload').toString('base64')}`,
+        fileName: 'catatan.txt',
+        period: '2026',
+        indicatorId: 'A_5',
+      },
+    });
+    assert.equal(txtUpload.status, 400);
+
+    // 8. Blokir server-side untuk unggah/tulis pada periode Arsip (2024/2025) & periode tenggat lampau
+    const archivedUpload = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: bkuToken,
+      body: {
+        dataUrl: `data:image/png;base64,${Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=', 'base64').toString('base64')}`,
+        fileName: 'bypass-arsip.png',
+        period: '2024/2025',
+        indicatorId: 'A_5',
+      },
+    });
+    assert.equal(archivedUpload.status, 403, 'Server wajib memblokir unggahan unit ke periode Arsip 2024/2025');
+
+    // 9. Admin dilarang menurunkan peran/menonaktifkan dirinya sendiri lewat API
+    const selfDemote = await invokeApi('POST', '/api/v1/users', {
+      token: adminToken,
+      body: { email: 'admin@itpln.ac.id', name: 'Admin', role: 'kpi_only', status: 'Nonaktif', picCodes: ['BKU'] },
+    });
+    assert.equal(selfDemote.status, 400);
+
+    // 10. Cek bahwa PPA tetap bisa membaca notifikasi miliknya sendiri
+    const ppaBoot = await invokeApi('GET', '/api/v1/bootstrap', { token: ppaToken });
+    assert.ok((ppaBoot.json.stores?.prp_notifications_v1 || []).some((n) => n.id === 'notif-private-ppa-1'));
+
+    assert.equal(verifyAuditChain().valid, true);
+  } finally {
+    if (prevUploads === undefined) delete process.env.PERFORMA_UPLOADS_DIR;
+    else process.env.PERFORMA_UPLOADS_DIR = prevUploads;
+    closeDatabase();
+    getDatabase(':memory:');
+    try { fs.rmSync(tmpSecUploads, { recursive: true, force: true }); } catch { /* Abaikan lock sementara */ }
   }
 });

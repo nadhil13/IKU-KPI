@@ -6,6 +6,18 @@ import path from 'node:path';
 function resolveTokenSecret() {
   const envSecret = (process.env.APP_SECRET || process.env.JWT_SECRET || '').trim();
   if (envSecret.length >= 16) return envSecret;
+  if (process.env.VERCEL) {
+    // Pada Vercel Serverless, setiap kontainer Lambda memiliki /tmp terpisah; pakai derivasi deterministik
+    // berbasis identitas proyek Vercel agar token JWT dan tautan bukti bertanda tangan konsisten antar-kontainer.
+    const projectSeed = [
+      process.env.VERCEL_PROJECT_ID || '',
+      process.env.VERCEL_GIT_REPO_ID || '',
+      process.env.VERCEL_PROJECT_PRODUCTION_URL || '',
+      process.env.VERCEL_ORG_ID || '',
+      'performa-itpln-hmac-v1',
+    ].join('|');
+    return crypto.createHash('sha512').update(projectSeed).digest('hex');
+  }
   const keyFile = path.join(os.tmpdir(), '.performa_itpln_hmac.key');
   try {
     if (fs.existsSync(keyFile)) {
@@ -18,6 +30,10 @@ function resolveTokenSecret() {
   } catch {
     return crypto.createHash('sha256').update(`${os.hostname()}:${process.cwd()}:performa-itpln`).digest('hex');
   }
+}
+
+export function isExplicitAppSecretConfigured() {
+  return ((process.env.APP_SECRET || process.env.JWT_SECRET || '').trim()).length >= 16;
 }
 
 const TOKEN_SECRET = resolveTokenSecret();
@@ -166,7 +182,17 @@ export function applySecurityHeaders(req, res) {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-XSS-Protection', '0');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  const isHttps = Boolean(
+    req.socket?.encrypted
+    || String(req.headers?.['x-forwarded-proto'] || '').toLowerCase().includes('https')
+    || process.env.VERCEL,
+  );
+  if (isHttps) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
 
   const origin = req.headers?.origin;
   if (origin) {
@@ -222,12 +248,12 @@ export function parseCookies(cookieHeader = '') {
   return out;
 }
 
-export function extractTokenFromRequest(req, urlObj = null) {
+export function extractTokenFromRequest(req, urlObj = null, { allowQueryToken = false } = {}) {
   const authHeader = req.headers?.authorization || '';
   if (authHeader.toLowerCase().startsWith('bearer ')) {
     return authHeader.slice(7).trim();
   }
-  if (urlObj && urlObj.searchParams.get('token')) {
+  if (allowQueryToken && urlObj && urlObj.searchParams.get('token')) {
     return urlObj.searchParams.get('token').trim();
   }
   const cookies = parseCookies(req.headers?.cookie);

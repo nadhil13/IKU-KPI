@@ -86,6 +86,15 @@ function formatBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export default function KPISubmissionInbox({ selected: controlledSelected, onSelect }) {
   const { currentUser } = useAuth();
   const rootRef = useRef(null);
@@ -93,6 +102,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
   const [state, setState] = useState(readKpiWorkflow);
   const [auditTick, setAuditTick] = useState(0);
   const [serverAuditEntries, setServerAuditEntries] = useState([]);
+  const [loadingInboxAudit, setLoadingInboxAudit] = useState(true);
   const [showAllInboxAudit, setShowAllInboxAudit] = useState(false);
   const [localSelected, setLocalSelected] = useState(null);
   const [previewDoc, setPreviewDoc] = useState(null);
@@ -176,17 +186,21 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
 
   useEffect(() => {
     let active = true;
-    fetchAuditFromBackend({ limit: 80 })
+    fetchAuditFromBackend({ limit: 120 })
       .then((res) => {
-        if (active && res?.ok && Array.isArray(res.entries)) {
+        if (!active) return;
+        if (res?.ok && Array.isArray(res.entries)) {
           setServerAuditEntries(res.entries);
         }
+        setLoadingInboxAudit(false);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (active) setLoadingInboxAudit(false);
+      });
     return () => {
       active = false;
     };
-  }, [auditTick]);
+  }, [auditTick, currentUser?.email]);
 
   const activeUserEmails = useMemo(() => {
     void auditTick;
@@ -205,10 +219,12 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         byId.set(entry.id, entry);
       }
     });
-    const matched = [...byId.values()]
-      .filter((entry) => /KPI|EVIDENCE|DISTRIBUSI|PUBLIKASI|VALIDASI|ORGANISASI|PERIODE/i.test(String(entry.action || '')))
-      .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-    return showAllInboxAudit ? matched.slice(0, 60) : matched.slice(0, 15);
+    const allSorted = [...byId.values()].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+    const matched = allSorted.filter((entry) =>
+      /KPI|EVIDENCE|DISTRIBUSI|PUBLIKASI|VALIDASI|ORGANISASI|PERIODE|SYNC_CONFIG|BROADCAST|PENGGUNA|RESET_PASSWORD|LAPORAN|KONFIGURASI|SPI_AUDIT/i.test(String(entry.action || '')),
+    );
+    const source = matched.length > 0 ? matched : allSorted;
+    return showAllInboxAudit ? source.slice(0, 60) : source.slice(0, 15);
   }, [auditTick, serverAuditEntries, showAllInboxAudit]);
 
   const form = state.forms.find((f) => f.id === selected?.formId);
@@ -227,6 +243,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         { selector: '.inbox-unit-card', stagger: 0.04 },
         { selector: '.inbox-audit-panel', stagger: 0.05 },
       ],
+      instantVisible: true,
     });
   }, [selectedPeriod]);
 
@@ -398,7 +415,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
   const indicatorLabelById = useMemo(() => {
@@ -474,8 +491,9 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     const scopeLabel = isConf ? 'Rekapitulasi-Terkonfirmasi-Admin' : 'Rekapitulasi-Konsolidasi-Live';
     const fallbackExcel = () => {
       const rowsHtml = buildInboxExportRowsHtml(latestForm, activeBoard, true);
+      const safePeriodExcel = escapeHtml(latestForm.period || '2026');
       const html = `<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body style="font-family:Calibri,Arial,sans-serif;font-size:10pt;color:#072534;">
-        <h3>REKAPITULASI KPI ITPLN PERIODE ${latestForm.period} (${isConf ? 'FINAL TERKONFIRMASI' : 'KONSOLIDASI LIVE'})</h3>
+        <h3>REKAPITULASI KPI ITPLN PERIODE ${safePeriodExcel} (${isConf ? 'FINAL TERKONFIRMASI' : 'KONSOLIDASI LIVE'})</h3>
         <p><strong>Skor Institusi:</strong> ${formatIndonesianNumber(activeBoard.totalScore, 2)} / 100 Poin</p>
         <table style="border-collapse:collapse;width:100%;">
           <thead><tr style="background:#094E68;color:#FFFFFF;font-weight:bold;">
@@ -502,7 +520,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
     };
     const res = await downloadKpiExcelViaBackend({
       period: latestForm.period,
@@ -536,10 +554,11 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         return;
       }
       const rowsHtml = buildInboxExportRowsHtml(latestForm, activeBoard, false);
-      printWin.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title>Laporan KPI ITPLN Periode ${latestForm.period}</title>
+      const safePeriodHtml = escapeHtml(latestForm.period || '2026', false);
+      printWin.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title>Laporan KPI ITPLN Periode ${safePeriodHtml}</title>
         <style>@page{size:A4 landscape;margin:8mm;}body{font-family:Inter,Arial,sans-serif;font-size:8pt;color:#072534;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #CBD5E1;padding:4px 5px;}th{background:#EDF3F6;}</style>
       </head><body>
-        <h2 style="margin:0 0 4px;">LAPORAN EVALUASI KPI ITPLN PERIODE ${latestForm.period}</h2>
+        <h2 style="margin:0 0 4px;">LAPORAN EVALUASI KPI ITPLN PERIODE ${safePeriodHtml}</h2>
         <p style="margin:0 0 10px;"><strong>Cakupan:</strong> ${isConf ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live'} · <strong>Skor Institusi:</strong> ${formatIndonesianNumber(activeBoard.totalScore, 2)} / 100 Poin</p>
         <table><thead><tr><th>NO</th><th>INDIKATOR</th><th>PIC</th><th>RUMUSAN</th><th>ISIAN</th><th>BOBOT</th><th>TARGET</th><th>SATUAN</th><th>CAPAIAN</th><th>SKOR</th><th>BUKTI &amp; KETERANGAN</th></tr></thead><tbody>${rowsHtml}</tbody></table>
         <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
@@ -1449,7 +1468,11 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
           </div>
         </div>
         {kpiAuditEntries.length === 0 ? (
-          <div className="gov-placeholder">Belum ada rekaman aktivitas workflow KPI pada sesi ini.</div>
+          <div className="gov-placeholder">
+            {loadingInboxAudit
+              ? 'Memuat rekaman jejak audit workflow KPI dari server pusat...'
+              : 'Belum ada rekaman aktivitas workflow KPI yang tercatat pada basis data server.'}
+          </div>
         ) : (
           <HorizontalTableViewport panLabel="Geser kolom log audit KPI">
             <table style={{ width: '100%', minWidth: '640px', textAlign: 'left', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
@@ -1932,13 +1955,25 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                   const f = event.target.files?.[0];
                                   if (!f) return;
                                   const mime = normalizeEvidenceMimeType(f.name, f.type);
-                                  if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime) || f.size > MAX_EVIDENCE_FILE_BYTES) {
-                                    setError('Format berkas wajib PDF/PNG/JPG/WEBP maksimal 5 MB.');
+                                  const extMatch = String(f.name || '').match(/(\.[a-z0-9]{1,8})$/i);
+                                  if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
+                                    const msg = `Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`;
+                                    setError(msg);
+                                    setNewUnitEv((prev) => (prev ? { ...prev, file: null, fileError: msg } : prev));
                                     event.target.value = '';
                                     return;
                                   }
+                                  if (f.size > MAX_EVIDENCE_FILE_BYTES) {
+                                    const msg = 'Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Google Drive.';
+                                    setError(msg);
+                                    setNewUnitEv((prev) => (prev ? { ...prev, file: null, fileError: msg } : prev));
+                                    event.target.value = '';
+                                    return;
+                                  }
+                                  setError('');
                                   setNewUnitEv((prev) => ({
                                     ...prev,
+                                    fileError: '',
                                     label: prev.label.trim() ? prev.label : f.name.replace(/\.[^.]+$/, ''),
                                     file: {
                                       fileName: f.name,
@@ -1948,15 +1983,14 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                       dataUrl: '',
                                     },
                                   }));
-                                  const reader = new FileReader();
-                                  reader.onload = () => {
-                                    const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
-                                    setNewUnitEv((prev) => (prev?.file?.rawFile === f ? { ...prev, file: { ...prev.file, dataUrl: normalizedUrl } } : prev));
-                                  };
-                                  reader.readAsDataURL(f);
                                 }}
                                 style={{ fontSize: '0.73rem', color: '#334155', width: '100%' }}
                               />
+                              {newUnitEv.fileError && (
+                                <div role="alert" aria-live="assertive" style={{ fontSize: '0.69rem', fontWeight: 700, color: '#7F1D1D', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '5px', padding: '0.35rem 0.5rem', marginTop: '0.3rem' }}>
+                                  {newUnitEv.fileError}
+                                </div>
+                              )}
                               {newUnitEv.file && (
                                 <div style={{ fontSize: '0.68rem', color: '#14532D', fontWeight: 600, marginTop: '0.2rem' }}>
                                   Siap disimpan: {newUnitEv.file.fileName} ({formatBytes(newUnitEv.file.fileSize)})
@@ -2271,13 +2305,25 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                         const f = event.target.files?.[0];
                                         if (!f) return;
                                         const mime = normalizeEvidenceMimeType(f.name, f.type);
-                                        if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime) || f.size > MAX_EVIDENCE_FILE_BYTES) {
-                                          setError('Format wajib PDF/PNG/JPG/WEBP maksimal 5 MB.');
+                                        const extMatch = String(f.name || '').match(/(\.[a-z0-9]{1,8})$/i);
+                                        if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
+                                          const msg = `Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`;
+                                          setError(msg);
+                                          setEvActionPanel((prev) => (prev ? { ...prev, file: null, fileError: msg } : prev));
                                           event.target.value = '';
                                           return;
                                         }
+                                        if (f.size > MAX_EVIDENCE_FILE_BYTES) {
+                                          const msg = 'Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Google Drive.';
+                                          setError(msg);
+                                          setEvActionPanel((prev) => (prev ? { ...prev, file: null, fileError: msg } : prev));
+                                          event.target.value = '';
+                                          return;
+                                        }
+                                        setError('');
                                         setEvActionPanel((prev) => ({
                                           ...prev,
+                                          fileError: '',
                                           file: {
                                             fileName: f.name,
                                             mimeType: mime,
@@ -2286,15 +2332,14 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                             dataUrl: '',
                                           },
                                         }));
-                                        const reader = new FileReader();
-                                        reader.onload = () => {
-                                          const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
-                                          setEvActionPanel((prev) => (prev?.file?.rawFile === f ? { ...prev, file: { ...prev.file, dataUrl: normalizedUrl } } : prev));
-                                        };
-                                        reader.readAsDataURL(f);
                                       }}
                                       style={{ fontSize: '0.72rem', color: '#334155', width: '100%' }}
                                     />
+                                    {evActionPanel.fileError && (
+                                      <div role="alert" aria-live="assertive" style={{ fontSize: '0.68rem', fontWeight: 700, color: '#7F1D1D', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '5px', padding: '0.35rem 0.5rem', marginTop: '0.3rem' }}>
+                                        {evActionPanel.fileError}
+                                      </div>
+                                    )}
                                     <div style={{ fontSize: '0.67rem', color: '#475569', marginTop: '0.2rem' }}>
                                       {evActionPanel.file
                                         ? `Berkas pengganti siap: ${evActionPanel.file.fileName} (${formatBytes(evActionPanel.file.fileSize)})`

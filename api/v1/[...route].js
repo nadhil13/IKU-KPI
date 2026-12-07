@@ -1,13 +1,22 @@
 /**
  * Vercel Serverless API Gateway untuk PERFORMA ITPLN (/api/v1/*).
- * Meneruskan seluruh permintaan API ke mesin router backend terpusat (handleApiRequest).
+ * Menjalankan sinkronisasi lintas-kontainer otomatis (bila remote persistence dikonfigurasi)
+ * sebelum & sesudah meneruskan permintaan ke router backend terpusat (handleApiRequest).
  */
 import '../../backend/src/config/env.js';
 import { handleApiRequest } from '../../backend/src/routes/apiRouter.js';
 import { getDatabase } from '../../backend/src/services/database.js';
+import {
+  isRemotePersistenceEnabled,
+  syncFromRemoteIfNeeded,
+} from '../../backend/src/services/remotePersistence.js';
 
 export default async function handler(req, res) {
-  getDatabase();
+  const db = getDatabase();
+  if (isRemotePersistenceEnabled()) {
+    await syncFromRemoteIfNeeded(db);
+    req._remotePreSynced = true;
+  }
   const handled = await handleApiRequest(req, res);
   if (!handled && !res.writableEnded) {
     res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });

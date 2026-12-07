@@ -4,7 +4,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { hashPassword, verifyPassword, computeSha256 } from '../config/security.js';
+import { hashPassword, verifyPassword, computeSha256, isExplicitAppSecretConfigured } from '../config/security.js';
+import { getRemotePersistenceStatus, isRemotePersistenceEnabled } from './remotePersistence.js';
 import { KPI_SECTIONS_CONFIG } from '../../../src/features/kpi/kpiTemplateConfig.js';
 import { normalizeKpiSections } from '../../../src/features/kpi/kpiSchema.js';
 
@@ -627,6 +628,11 @@ export function getDatabase(customPath = null) {
   } catch {
     // Kolom sudah tersedia pada basis data eksisting
   }
+  try {
+    db.exec('ALTER TABLE users ADD COLUMN password_updated_at INTEGER NOT NULL DEFAULT 0');
+  } catch {
+    // Kolom sudah tersedia pada basis data eksisting
+  }
 
   dbInstance = db;
   currentDbPath = targetPath;
@@ -983,6 +989,7 @@ function rowToUser(row) {
     mustChangePassword: Boolean(row.must_change_password),
     hasServerPassword: true,
     lastLoginAt: row.last_login_at || null,
+    passwordUpdatedAt: Number(row.password_updated_at) || 0,
     updatedAt: row.updated_at,
   };
 }
@@ -1114,6 +1121,9 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
       );
       if (existing && (nextStatus === 'Nonaktif' || shouldUpdateExistingPw)) {
         revokeAllSessionsStmt.run(now, email);
+        if (shouldUpdateExistingPw) {
+          db.prepare('UPDATE users SET password_updated_at = ? WHERE email = ?').run(Math.floor(Date.now() / 1000), email);
+        }
       }
     });
 
@@ -1172,11 +1182,12 @@ export function changeUserPasswordByEmail(email, newPassword, keepJti = null) {
   if (!existing) return null;
   const db = getDatabase();
   const now = new Date().toISOString();
+  const nowSec = Math.floor(Date.now() / 1000);
   db.prepare(`
     UPDATE users
-    SET password_hash = ?, must_change_password = 0, updated_at = ?
+    SET password_hash = ?, must_change_password = 0, password_updated_at = ?, updated_at = ?
     WHERE email = ?
-  `).run(hashPassword(newPassword), now, cleanEmail);
+  `).run(hashPassword(newPassword), nowSec, now, cleanEmail);
   if (keepJti) {
     db.prepare('UPDATE sessions SET revoked_at = ? WHERE email = ? AND jti != ? AND revoked_at IS NULL').run(now, cleanEmail, keepJti);
   } else {
@@ -1683,10 +1694,12 @@ export function deleteBroadcast(broadcastId, actorEmail = 'admin@itpln.ac.id') {
 
 const SERVER_BOOT_ID = `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
-const INTERNAL_KV_KEYS = new Set([
+export const INTERNAL_KV_KEYS = new Set([
   'prp_vapid_keys_v1',
   'prp_web_push_subscriptions_v1',
   'prp_seed_initialized_v1',
+  'prp_pic22_migration_v1',
+  'prp_pic22_migration_v2',
 ]);
 
 export function getRealtimeDigest(user = null) {
@@ -1742,9 +1755,15 @@ export function getDatabaseTelemetry() {
   const db = getDatabase();
   const activePath = resolvedDbPath || currentDbPath || DEFAULT_DB_PATH;
   const nowSec = Math.floor(Date.now() / 1000);
-  const mode = activePath === ':memory:'
+  const remoteStatus = getRemotePersistenceStatus();
+  const localMode = activePath === ':memory:'
     ? 'in-memory'
     : (activePath.startsWith(os.tmpdir()) ? 'ephemeral-tmp' : 'persistent-file');
+  const mode = remoteStatus.enabled ? remoteStatus.provider : localMode;
+  const isPersistent = mode === 'persistent-file' || remoteStatus.enabled;
+  const persistenceWarning = !isPersistent
+    ? 'Server berjalan pada penyimpanan sementara (/tmp serverless) tanpa basis data jarak jauh. Konfigurasikan KV_REST_API_URL + KV_REST_API_TOKEN (Vercel KV/Upstash) atau TURSO_DATABASE_URL + TURSO_AUTH_TOKEN agar data dan akun baru bertahan 100% antar-sesi.'
+    : '';
 
   let fileSizeBytes = 0;
   if (activePath && activePath !== ':memory:') {
@@ -1787,9 +1806,12 @@ export function getDatabaseTelemetry() {
   );
 
   return {
-    engine: 'sqlite-wal-acid',
+    engine: remoteStatus.enabled ? `sqlite-wal+${remoteStatus.provider}` : 'sqlite-wal-acid',
     mode,
-    persistent: mode === 'persistent-file',
+    persistent: isPersistent,
+    warning: persistenceWarning,
+    secretConfigured: isExplicitAppSecretConfigured(),
+    remotePersistence: remoteStatus,
     dbFileName: activePath === ':memory:' ? ':memory:' : path.basename(activePath),
     fileSizeBytes,
     journalMode,
@@ -1805,6 +1827,12 @@ export function getDatabaseTelemetry() {
       evidenceFiles: evidenceFilesCount,
     },
   };
+}
+
+export function isPersistentStorageActive() {
+  if (isRemotePersistenceEnabled()) return true;
+  const activePath = resolvedDbPath || currentDbPath || DEFAULT_DB_PATH;
+  return Boolean(activePath && activePath !== ':memory:' && !activePath.startsWith(os.tmpdir()));
 }
 
 function rowToEvidenceFile(row) {

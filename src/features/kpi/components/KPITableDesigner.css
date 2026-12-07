@@ -253,6 +253,7 @@
 .kpi-designer-page .pic-cell {
   position: relative;
   padding: .35rem .4rem !important;
+  overflow: visible !important;
 }
 .kpi-designer-page .pic-cell-trigger {
   width: 100%;
@@ -415,13 +416,112 @@
 .kpi-designer-page .total-label { padding: .6rem .65rem !important; text-align: right; font-weight: 800; text-transform: uppercase; font-size: .71rem; color: #072534; }
 .kpi-designer-page .result.total { font-size: .9rem; color: #094E68; }
 
-.kpi-designer-page .act-cell { text-align: center; padding-top: .2rem !important; }
+.kpi-designer-page .act-cell { text-align: center; padding-top: .2rem !important; overflow: visible !important; }
 .kpi-designer-page .sheet-menu { position: relative; display: inline-block; }
-.kpi-designer-page .sheet-menu .menu {
-  position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; display: grid; min-width: 235px; padding: .35rem;
-  border: 1px solid var(--line-strong); border-radius: 8px; background: #FFFFFF; box-shadow: 0 14px 32px rgba(7, 37, 52, .14);
+.kpi-designer-page .sheet-menu .menu,
+.kpi-designer-portal-menu {
+  position: fixed;
+  z-index: 9500;
+  display: grid;
+  gap: 2px;
+  min-width: 245px;
+  max-width: min(300px, calc(100vw - 24px));
+  padding: .4rem;
+  border: 1px solid #94B8C7;
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: #072534;
+  box-shadow: 0 18px 40px rgba(7, 37, 52, .22);
+  overflow-y: auto;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
 }
-.kpi-designer-page .sheet-menu .menu button { justify-content: flex-start; border: 0; padding: .48rem .6rem; font-weight: 600; }
+.kpi-designer-page .sheet-menu .menu button,
+.kpi-designer-portal-menu button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: .45rem;
+  width: 100%;
+  min-height: 36px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #072534;
+  padding: .45rem .65rem;
+  font-size: .75rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.kpi-designer-portal-menu button:hover:not(:disabled) {
+  background: #EDF3F6;
+  color: #094E68;
+}
+.kpi-designer-portal-menu button.danger {
+  color: #991B1B;
+}
+.kpi-designer-portal-menu button.danger:hover:not(:disabled) {
+  background: #FEF2F2;
+  color: #7F1D1D;
+}
+.kpi-designer-portal-menu button:disabled {
+  opacity: .42;
+  cursor: not-allowed;
+}
+.kpi-designer-portal-popover {
+  position: fixed;
+  z-index: 9500;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  padding: .75rem;
+  border: 1px solid #94B8C7;
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: #072534;
+  box-shadow: 0 18px 42px rgba(7, 37, 52, .22);
+  display: grid;
+  gap: .5rem;
+  overflow-y: auto;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+.kpi-designer-portal-popover .pic-popover-search,
+.kpi-designer-portal-popover .pic-popover-display {
+  width: 100%;
+  min-height: 40px;
+  padding: .35rem .55rem;
+  border: 1px solid #94B8C7;
+  border-radius: 5px;
+  font: inherit;
+  font-size: .73rem;
+  color: #072534;
+  background: #FFFFFF;
+}
+.kpi-designer-portal-popover .pic-popover-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .28rem;
+  max-height: 160px;
+  overflow-y: auto;
+  padding: .15rem 0;
+}
+.kpi-designer-portal-popover .pic-option {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  min-height: 36px;
+  padding: .25rem .55rem;
+  border: 1px solid #B8CAD4;
+  border-radius: 5px;
+  background: #F7FAFB;
+  color: #072534;
+  font: 700 .68rem/1.2 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  cursor: pointer;
+}
+.kpi-designer-portal-popover .pic-option.active {
+  background: #094E68;
+  border-color: #094E68;
+  color: #FFFFFF;
+}
 
 .kpi-designer-page .designer-add {
   width: calc(100% - 1.4rem); margin: .7rem; border-style: dashed; padding: .65rem;

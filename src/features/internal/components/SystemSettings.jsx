@@ -296,11 +296,11 @@ export default function SystemSettings() {
                 </strong>
                 <span style={{ fontSize: '0.74rem', color: '#334155' }}>
                   Status:{' '}
-                  <strong style={{ color: dbStatus.connected && dbStatus.ok ? '#166534' : (dbStatus.loading ? '#094E68' : '#B91C1C') }}>
+                  <strong style={{ color: dbStatus.connected && dbStatus.ok ? (dbStatus.database?.persistent ? '#166534' : '#92400E') : (dbStatus.loading ? '#094E68' : '#B91C1C') }}>
                     {dbStatus.loading
                       ? 'MEMERIKSA KONEKSI...'
                       : dbStatus.connected && dbStatus.ok
-                        ? `TERHUBUNG (${dbStatus.database?.engine?.toUpperCase() || 'SQLITE-WAL'} · ${dbStatus.database?.persistent ? 'PERSISTEN DISK' : 'MODE SEMENTARA'})`
+                        ? `TERHUBUNG (${dbStatus.database?.engine?.toUpperCase() || 'SQLITE-WAL'} · ${dbStatus.database?.persistent ? (dbStatus.database?.remotePersistence?.enabled ? 'PERSISTEN CLOUD SYNC' : 'PERSISTEN DISK') : 'SERVERLESS SEMENTARA (/TMP)'})`
                         : (dbStatus.error || 'SERVER TIDAK TERJANGKAU')}
                   </strong>
                 </span>
@@ -318,6 +318,23 @@ export default function SystemSettings() {
               <span>{checkpointing ? 'Memverifikasi...' : 'Verifikasi & Checkpoint DB'}</span>
             </button>
           </div>
+
+          {dbStatus.connected && dbStatus.database?.warning && (
+            <div
+              role="alert"
+              style={{
+                padding: '0.75rem 0.9rem',
+                borderRadius: '6px',
+                background: '#FFFBEB',
+                border: '1px solid #F59E0B',
+                color: '#78350F',
+                fontSize: '0.75rem',
+                lineHeight: 1.55,
+              }}
+            >
+              <strong>Peringatan Persistensi Produksi:</strong> {dbStatus.database.warning}
+            </div>
+          )}
 
           {dbStatus.connected && dbStatus.database && (
             <div

@@ -452,13 +452,16 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
     if (!file) return;
     setActionError('');
     const mime = normalizeEvidenceMimeType(file.name, file.type);
+    const extMatch = String(file.name || '').match(/(\.[a-z0-9]{1,8})$/i);
     if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
-      setActionError('Format wajib PDF, PNG, JPG, atau WEBP.');
+      setReplacementFile(null);
+      setActionError(`Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`);
       event.target.value = '';
       return;
     }
     if (file.size > MAX_EVIDENCE_FILE_BYTES) {
-      setActionError('Ukuran berkas melebihi 5 MB.');
+      setReplacementFile(null);
+      setActionError('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Google Drive.');
       event.target.value = '';
       return;
     }
@@ -469,13 +472,6 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
       rawFile: file,
       dataUrl: '',
     });
-    const reader = new FileReader();
-    reader.onload = () => {
-      const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
-      setReplacementFile((prev) => (prev && prev.rawFile === file ? { ...prev, dataUrl: normalizedUrl } : prev));
-    };
-    reader.onerror = () => setActionError('Gagal membaca berkas pengganti.');
-    reader.readAsDataURL(file);
   };
 
   const runAdminDecision = (status) => {
@@ -927,12 +923,15 @@ function RowEvidenceAndNotesCell({
     if (!file) return;
     setRowError('');
     const mime = normalizeEvidenceMimeType(file.name, file.type);
+    const extMatch = String(file.name || '').match(/(\.[a-z0-9]{1,8})$/i);
     if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
-      setRowError('Format wajib PDF, PNG, JPG, atau WEBP.');
+      setSelectedFile(null);
+      setRowError(`Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`);
       event.target.value = '';
       return;
     }
     if (file.size > MAX_EVIDENCE_FILE_BYTES) {
+      setSelectedFile(null);
       setRowError('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Drive.');
       event.target.value = '';
       return;
@@ -947,13 +946,6 @@ function RowEvidenceAndNotesCell({
     if (!label.trim()) {
       setLabel(file.name.replace(/\.[^.]+$/, ''));
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
-      setSelectedFile((prev) => (prev && prev.rawFile === file ? { ...prev, dataUrl: normalizedUrl } : prev));
-    };
-    reader.onerror = () => setRowError('Gagal membaca berkas dari perangkat.');
-    reader.readAsDataURL(file);
   };
 
   const handleSaveEvidence = async () => {
@@ -1338,9 +1330,18 @@ function RowEvidenceAndNotesCell({
                         onChange={(event) => {
                           const f = event.target.files?.[0];
                           if (!f) return;
+                          setRowError('');
                           const mime = normalizeEvidenceMimeType(f.name, f.type);
-                          if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime) || f.size > MAX_EVIDENCE_FILE_BYTES) {
-                            setRowError('Format wajib PDF/PNG/JPG/WEBP maksimal 5 MB.');
+                          const extMatch = String(f.name || '').match(/(\.[a-z0-9]{1,8})$/i);
+                          if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
+                            setActiveEvPanel((prev) => (prev ? { ...prev, file: null } : prev));
+                            setRowError(`Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`);
+                            event.target.value = '';
+                            return;
+                          }
+                          if (f.size > MAX_EVIDENCE_FILE_BYTES) {
+                            setActiveEvPanel((prev) => (prev ? { ...prev, file: null } : prev));
+                            setRowError('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Drive.');
                             event.target.value = '';
                             return;
                           }
@@ -1354,12 +1355,6 @@ function RowEvidenceAndNotesCell({
                               dataUrl: '',
                             },
                           }));
-                          const reader = new FileReader();
-                          reader.onload = () => {
-                            const normalizedUrl = String(reader.result || '').replace(/^data:[^;,\s]*;base64,/i, `data:${mime};base64,`);
-                            setActiveEvPanel((prev) => (prev?.file?.rawFile === f ? { ...prev, file: { ...prev.file, dataUrl: normalizedUrl } } : prev));
-                          };
-                          reader.readAsDataURL(f);
                         }}
                         style={{ fontSize: '0.68rem', color: '#334155' }}
                       />
@@ -1511,17 +1506,37 @@ function RowEvidenceAndNotesCell({
                       Siap disimpan: {selectedFile.fileName} ({formatFileSize(selectedFile.fileSize)})
                     </div>
                   )}
+                  {rowError && (
+                    <div
+                      role="alert"
+                      aria-live="assertive"
+                      style={{ fontSize: '0.68rem', fontWeight: 700, color: '#7F1D1D', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '5px', padding: '0.35rem 0.5rem', marginTop: '0.3rem' }}
+                    >
+                      {rowError}
+                    </div>
+                  )}
                 </div>
               ) : (
-                <input
-                  name={`new_ev_url_${item.id}`}
-                  type="url"
-                  className="clean-row-text-input"
-                  aria-label={`Tautan bukti HTTPS ${sectionCode}.${item.no}`}
-                  placeholder="https://drive.google.com/..."
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                />
+                <div>
+                  <input
+                    name={`new_ev_url_${item.id}`}
+                    type="url"
+                    className="clean-row-text-input"
+                    aria-label={`Tautan bukti HTTPS ${sectionCode}.${item.no}`}
+                    placeholder="https://drive.google.com/..."
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                  />
+                  {rowError && (
+                    <div
+                      role="alert"
+                      aria-live="assertive"
+                      style={{ fontSize: '0.68rem', fontWeight: 700, color: '#7F1D1D', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '5px', padding: '0.35rem 0.5rem', marginTop: '0.3rem' }}
+                    >
+                      {rowError}
+                    </div>
+                  )}
+                </div>
               )}
 
               <button
@@ -1539,8 +1554,8 @@ function RowEvidenceAndNotesCell({
         </>
       )}
 
-      {rowError && (
-        <div role="alert" style={{ fontSize: '0.68rem', fontWeight: 600, color: '#7F1D1D', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '5px', padding: '0.35rem 0.5rem' }}>
+      {rowError && !composerMode && (
+        <div role="alert" aria-live="assertive" style={{ fontSize: '0.68rem', fontWeight: 700, color: '#7F1D1D', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '5px', padding: '0.35rem 0.5rem' }}>
           {rowError}
         </div>
       )}
@@ -3660,7 +3675,7 @@ function KPIEntryContent({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
     };
 
     const payload = resolveExportPayload(periodTag, `Laporan Evaluasi KPI ITPLN Periode ${periodTag}`);
@@ -3702,7 +3717,7 @@ function KPIEntryContent({
         <!DOCTYPE html>
         <html>
         <head>
-          <title>Dokumen_Evaluasi_KPI_${isUnitMode ? `Unit_${userPicCodes.join('_')}` : 'Lengkap'}_ITPLN_${periodTag}</title>
+          <title>Dokumen_Evaluasi_KPI_${isUnitMode ? `Unit_${escapeHtml(userPicCodes.join('_'))}` : 'Lengkap'}_ITPLN_${escapeHtml(periodTag)}</title>
           <style>
             @page { size: A4 landscape; margin: 8mm; }
             body {

@@ -1,0 +1,464 @@
+/**
+ * Adaptor Persistensi Jarak Jauh Lintas-Kontainer untuk Serverless (Vercel / Multi-Instance).
+ *
+ * Tanpa dependensi eksternal (murni Node 24 fetch + SQLite WAL):
+ * 1. Mendukung Upstash Redis / Vercel KV REST API (UPSTASH_REDIS_REST_URL / KV_REST_API_URL)
+ * 2. Mendukung Turso / LibSQL HTTP Pipeline API (TURSO_DATABASE_URL / LIBSQL_URL)
+ * 3. Mendukung Vercel Blob (BLOB_READ_WRITE_TOKEN) atau penyimpanan biner remote untuk berkas bukti
+ *
+ * Cara kerja konsistensi multi-kontainer:
+ * - Setiap permintaan API memeriksa nomor revisi remote (ringan ~10-20ms).
+ * - Jika kontainer lain menulis perubahan (mis. buat akun qatest3, pengajuan unit, kunci final,
+ *   tenggat, broadcast, periode baru), kontainer ini langsung menyinkronkan SQLite lokal sebelum
+ *   menjawab permintaan.
+ * - Setelah setiap mutasi berhasil di SQLite, perubahan langsung di-commit ke remote + revisi dinaikkan.
+ */
+import crypto from 'node:crypto';
+
+const REMOTE_REV_KEY = 'performa:itpln:state_rev:v1';
+const REMOTE_STATE_KEY = 'performa:itpln:state_snapshot:v1';
+const REMOTE_BLOB_PREFIX = 'performa:itpln:evblob:v1:';
+const TURSO_META_TABLE = '_performa_remote_meta';
+const TURSO_SNAP_TABLE = '_performa_remote_snapshots';
+const TURSO_BLOB_TABLE = '_performa_remote_blobs';
+
+let lastSyncedRev = '';
+let lastSyncedAt = null;
+let lastSyncError = '';
+let tursoSchemaReady = false;
+let hydrateInFlight = null;
+
+function resolveKvConfig() {
+  const url = String(
+    process.env.KV_REST_API_URL
+    || process.env.UPSTASH_REDIS_REST_URL
+    || '',
+  ).trim().replace(/\/+$/, '');
+  const token = String(
+    process.env.KV_REST_API_TOKEN
+    || process.env.UPSTASH_REDIS_REST_TOKEN
+    || '',
+  ).trim();
+  if (url && token) {
+    return { provider: 'remote-kv-synced', url, token };
+  }
+  return null;
+}
+
+function resolveTursoConfig() {
+  const rawUrl = String(
+    process.env.TURSO_DATABASE_URL
+    || process.env.LIBSQL_URL
+    || '',
+  ).trim();
+  const token = String(
+    process.env.TURSO_AUTH_TOKEN
+    || process.env.LIBSQL_AUTH_TOKEN
+    || '',
+  ).trim();
+  if (!rawUrl || !token) return null;
+  const httpUrl = rawUrl
+    .replace(/^libsql:\/\//i, 'https://')
+    .replace(/^wss:\/\//i, 'https://')
+    .replace(/^ws:\/\//i, 'http://')
+    .replace(/\/+$/, '');
+  return { provider: 'remote-turso-synced', url: httpUrl, token };
+}
+
+export function getRemotePersistenceConfig() {
+  return resolveKvConfig() || resolveTursoConfig() || null;
+}
+
+export function isRemotePersistenceEnabled() {
+  return Boolean(getRemotePersistenceConfig());
+}
+
+export function getRemotePersistenceStatus() {
+  const cfg = getRemotePersistenceConfig();
+  return {
+    enabled: Boolean(cfg),
+    provider: cfg ? cfg.provider : null,
+    syncedRev: lastSyncedRev || null,
+    lastSyncedAt,
+    lastError: lastSyncError || '',
+  };
+}
+
+export function resetRemoteSyncCache() {
+  lastSyncedRev = '';
+  lastSyncedAt = null;
+  lastSyncError = '';
+  tursoSchemaReady = false;
+  hydrateInFlight = null;
+}
+
+async function kvCommand(cfg, args) {
+  const res = await fetch(cfg.url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(args),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) {
+    throw new Error(`Remote KV HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  if (data?.error) {
+    throw new Error(String(data.error));
+  }
+  return data?.result ?? null;
+}
+
+async function tursoPipeline(cfg, statements) {
+  const requests = statements.map((stmt) => ({
+    type: 'execute',
+    stmt: {
+      sql: stmt.sql,
+      ...(Array.isArray(stmt.args) && stmt.args.length > 0
+        ? {
+            args: stmt.args.map((val) => {
+              if (val === null || val === undefined) return { type: 'null' };
+              if (typeof val === 'number' && Number.isInteger(val)) return { type: 'integer', value: String(val) };
+              if (typeof val === 'number') return { type: 'float', value: val };
+              return { type: 'text', value: String(val) };
+            }),
+          }
+        : {}),
+    },
+  }));
+  requests.push({ type: 'close' });
+
+  const res = await fetch(`${cfg.url}/v2/pipeline`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ requests }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    throw new Error(`Turso HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const results = Array.isArray(data?.results) ? data.results : [];
+  for (const item of results) {
+    if (item?.type === 'error') {
+      throw new Error(item?.error?.message || 'Turso pipeline error');
+    }
+  }
+  return results.map((item) => item?.response?.result || null);
+}
+
+async function ensureTursoTables(cfg) {
+  if (tursoSchemaReady) return;
+  await tursoPipeline(cfg, [
+    {
+      sql: `CREATE TABLE IF NOT EXISTS ${TURSO_META_TABLE} (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+    },
+    {
+      sql: `CREATE TABLE IF NOT EXISTS ${TURSO_SNAP_TABLE} (id TEXT PRIMARY KEY, rev TEXT NOT NULL, payload_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+    },
+    {
+      sql: `CREATE TABLE IF NOT EXISTS ${TURSO_BLOB_TABLE} (file_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, content_b64 TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+    },
+  ]);
+  tursoSchemaReady = true;
+}
+
+function tursoFirstCell(result) {
+  const row = result?.rows?.[0];
+  if (!Array.isArray(row) || !row[0]) return null;
+  return row[0].type === 'null' ? null : (row[0].value ?? null);
+}
+
+async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '') {
+  if (cfg.provider === 'remote-kv-synced') {
+    const rev = await kvCommand(cfg, ['GET', REMOTE_REV_KEY]);
+    const remoteRev = rev ? String(rev) : '';
+    if (!remoteRev) return { rev: '', snapshot: null, unchanged: false };
+    if (onlyIfChangedFrom && remoteRev === onlyIfChangedFrom) {
+      return { rev: remoteRev, snapshot: null, unchanged: true };
+    }
+    const raw = await kvCommand(cfg, ['GET', REMOTE_STATE_KEY]);
+    if (!raw || typeof raw !== 'string') {
+      return { rev: remoteRev, snapshot: null, unchanged: false };
+    }
+    return { rev: remoteRev, snapshot: JSON.parse(raw), unchanged: false };
+  }
+
+  await ensureTursoTables(cfg);
+  const [revRes] = await tursoPipeline(cfg, [
+    { sql: `SELECT v FROM ${TURSO_META_TABLE} WHERE k = 'state_rev' LIMIT 1` },
+  ]);
+  const remoteRev = String(tursoFirstCell(revRes) || '');
+  if (!remoteRev) return { rev: '', snapshot: null, unchanged: false };
+  if (onlyIfChangedFrom && remoteRev === onlyIfChangedFrom) {
+    return { rev: remoteRev, snapshot: null, unchanged: true };
+  }
+  const [snapRes] = await tursoPipeline(cfg, [
+    { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'primary' LIMIT 1` },
+  ]);
+  const raw = tursoFirstCell(snapRes);
+  if (!raw || typeof raw !== 'string') {
+    return { rev: remoteRev, snapshot: null, unchanged: false };
+  }
+  return { rev: remoteRev, snapshot: JSON.parse(raw), unchanged: false };
+}
+
+async function writeRemoteRevAndSnapshot(cfg, rev, snapshot) {
+  const serialized = JSON.stringify(snapshot);
+  const nowIso = new Date().toISOString();
+  if (cfg.provider === 'remote-kv-synced') {
+    await kvCommand(cfg, ['SET', REMOTE_STATE_KEY, serialized]);
+    await kvCommand(cfg, ['SET', REMOTE_REV_KEY, rev]);
+    return;
+  }
+  await ensureTursoTables(cfg);
+  await tursoPipeline(cfg, [
+    {
+      sql: `INSERT INTO ${TURSO_SNAP_TABLE} (id, rev, payload_json, updated_at) VALUES ('primary', ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET rev = excluded.rev, payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
+      args: [rev, serialized, nowIso],
+    },
+    {
+      sql: `INSERT INTO ${TURSO_META_TABLE} (k, v, updated_at) VALUES ('state_rev', ?, ?)
+            ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at`,
+      args: [rev, nowIso],
+    },
+  ]);
+}
+
+export function exportOperationalSnapshot(db) {
+  return {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    users: db.prepare('SELECT * FROM users').all(),
+    sessions: db.prepare('SELECT * FROM sessions').all(),
+    kv_store: db.prepare('SELECT * FROM kv_store').all(),
+    broadcasts: db.prepare('SELECT * FROM broadcasts').all(),
+    broadcast_acks: db.prepare('SELECT * FROM broadcast_acks').all(),
+    spi_audit_records: db.prepare('SELECT * FROM spi_audit_records').all(),
+    audit_logs: db.prepare('SELECT * FROM audit_logs ORDER BY seq ASC').all(),
+    evidence_files: db.prepare('SELECT * FROM evidence_files').all(),
+  };
+}
+
+export function importOperationalSnapshot(db, snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.users)) {
+    return false;
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      DELETE FROM broadcast_acks;
+      DELETE FROM broadcasts;
+      DELETE FROM sessions;
+      DELETE FROM users;
+      DELETE FROM kv_store;
+      DELETE FROM spi_audit_records;
+      DELETE FROM audit_logs;
+      DELETE FROM evidence_files;
+    `);
+
+    const insUser = db.prepare(`
+      INSERT INTO users (
+        email, id, code, password_hash, name, short_name, role, role_title,
+        badge, allowed_portals_json, pic_codes_json, unit, avatar, status,
+        must_change_password, last_login_at, password_updated_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const u of snapshot.users || []) {
+      insUser.run(
+        u.email, u.id, u.code ?? '', u.password_hash, u.name, u.short_name ?? '',
+        u.role, u.role_title ?? '', u.badge ?? '', u.allowed_portals_json ?? '["kpi"]',
+        u.pic_codes_json ?? '[]', u.unit ?? '', u.avatar ?? 'USR', u.status ?? 'Aktif',
+        Number(u.must_change_password) ? 1 : 0, u.last_login_at ?? null,
+        Number(u.password_updated_at) || 0, u.updated_at ?? new Date().toISOString(),
+      );
+    }
+
+    const insSess = db.prepare(`
+      INSERT INTO sessions (jti, email, role, ip, user_agent, created_at, expires_at, revoked_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const s of snapshot.sessions || []) {
+      insSess.run(s.jti, s.email, s.role, s.ip ?? '', s.user_agent ?? '', s.created_at, s.expires_at, s.revoked_at ?? null);
+    }
+
+    const insKv = db.prepare(`
+      INSERT INTO kv_store (store_key, payload_json, version, checksum, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const kv of snapshot.kv_store || []) {
+      insKv.run(kv.store_key, kv.payload_json, Number(kv.version) || 1, kv.checksum ?? '', kv.updated_by ?? 'system', kv.updated_at ?? new Date().toISOString());
+    }
+
+    const insBc = db.prepare(`
+      INSERT INTO broadcasts (
+        id, title, message, priority, target_type, target_value,
+        action_url, action_label, sender_email, sender_name, active, created_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const b of snapshot.broadcasts || []) {
+      insBc.run(
+        b.id, b.title, b.message, b.priority ?? 'IMPORTANT', b.target_type ?? 'ALL',
+        b.target_value ?? '', b.action_url ?? '/internal', b.action_label ?? 'Buka Ruang Kerja',
+        b.sender_email, b.sender_name, Number(b.active) ? 1 : 0, b.created_at, b.expires_at ?? null,
+      );
+    }
+
+    const insAck = db.prepare(`
+      INSERT INTO broadcast_acks (broadcast_id, user_email, user_name, unit, acked_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    for (const a of snapshot.broadcast_acks || []) {
+      insAck.run(a.broadcast_id, a.user_email, a.user_name ?? '', a.unit ?? '', a.acked_at);
+    }
+
+    const insSpi = db.prepare(`
+      INSERT INTO spi_audit_records (form_id, period, header_json, items_json, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const r of snapshot.spi_audit_records || []) {
+      insSpi.run(r.form_id, r.period, r.header_json ?? '{}', r.items_json ?? '{}', r.updated_by, r.updated_at);
+    }
+
+    const insAudit = db.prepare(`
+      INSERT INTO audit_logs (seq, id, action, detail, actor, ip, at, prev_hash, entry_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const al of snapshot.audit_logs || []) {
+      insAudit.run(al.seq, al.id, al.action, al.detail, al.actor, al.ip ?? '', al.at, al.prev_hash, al.entry_hash);
+    }
+
+    const insEv = db.prepare(`
+      INSERT INTO evidence_files (
+        file_id, period, unit_code, owner_email, indicator_id, original_name,
+        safe_name, relative_path, mime_type, file_size, sha256_hash, uploaded_by, uploaded_at, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const ef of snapshot.evidence_files || []) {
+      insEv.run(
+        ef.file_id, ef.period, ef.unit_code, ef.owner_email, ef.indicator_id, ef.original_name,
+        ef.safe_name, ef.relative_path, ef.mime_type, Number(ef.file_size) || 0,
+        ef.sha256_hash, ef.uploaded_by, ef.uploaded_at, ef.deleted_at ?? null,
+      );
+    }
+
+    db.exec('COMMIT');
+    return true;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Abaikan rollback error
+    }
+    throw err;
+  }
+}
+
+export async function syncFromRemoteIfNeeded(db) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !db) return { synced: false, enabled: false };
+  if (hydrateInFlight) {
+    return hydrateInFlight;
+  }
+  hydrateInFlight = (async () => {
+    try {
+      const { rev, snapshot, unchanged } = await fetchRemoteRevAndSnapshot(cfg, lastSyncedRev);
+      if (unchanged) {
+        lastSyncError = '';
+        return { synced: true, enabled: true, changed: false, rev };
+      }
+      if (snapshot && Array.isArray(snapshot.users) && snapshot.users.length > 0) {
+        importOperationalSnapshot(db, snapshot);
+        lastSyncedRev = rev;
+        lastSyncedAt = new Date().toISOString();
+        lastSyncError = '';
+        return { synced: true, enabled: true, changed: true, rev };
+      }
+      // Remote belum terinisialisasi: unggah seed lokal sekali sebagai baseline kanonis
+      const initialRev = `rev_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+      const baseline = exportOperationalSnapshot(db);
+      await writeRemoteRevAndSnapshot(cfg, initialRev, baseline);
+      lastSyncedRev = initialRev;
+      lastSyncedAt = new Date().toISOString();
+      lastSyncError = '';
+      return { synced: true, enabled: true, changed: true, rev: initialRev, seededRemote: true };
+    } catch (err) {
+      lastSyncError = err?.message || 'Gagal menyinkronkan state dari remote persistence.';
+      return { synced: false, enabled: true, error: lastSyncError };
+    } finally {
+      hydrateInFlight = null;
+    }
+  })();
+  return hydrateInFlight;
+}
+
+export async function flushDatabaseToRemote(db) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !db) return { flushed: false, enabled: false };
+  try {
+    const nextRev = `rev_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const snapshot = exportOperationalSnapshot(db);
+    await writeRemoteRevAndSnapshot(cfg, nextRev, snapshot);
+    lastSyncedRev = nextRev;
+    lastSyncedAt = new Date().toISOString();
+    lastSyncError = '';
+    return { flushed: true, enabled: true, rev: nextRev };
+  } catch (err) {
+    lastSyncError = err?.message || 'Gagal menulis state ke remote persistence.';
+    return { flushed: false, enabled: true, error: lastSyncError };
+  }
+}
+
+export async function saveEvidenceBlobToRemote(fileId, buffer, sha256Hash) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !fileId || !Buffer.isBuffer(buffer)) return { saved: false, enabled: false };
+  const b64 = buffer.toString('base64');
+  const nowIso = new Date().toISOString();
+  try {
+    if (cfg.provider === 'remote-kv-synced') {
+      await kvCommand(cfg, ['SET', `${REMOTE_BLOB_PREFIX}${fileId}`, JSON.stringify({ sha256: sha256Hash, b64 })]);
+      return { saved: true, enabled: true };
+    }
+    await ensureTursoTables(cfg);
+    await tursoPipeline(cfg, [
+      {
+        sql: `INSERT INTO ${TURSO_BLOB_TABLE} (file_id, sha256, content_b64, updated_at) VALUES (?, ?, ?, ?)
+              ON CONFLICT(file_id) DO UPDATE SET sha256 = excluded.sha256, content_b64 = excluded.content_b64, updated_at = excluded.updated_at`,
+        args: [String(fileId), String(sha256Hash || ''), b64, nowIso],
+      },
+    ]);
+    return { saved: true, enabled: true };
+  } catch {
+    return { saved: false, enabled: true };
+  }
+}
+
+export async function fetchEvidenceBlobFromRemote(fileId) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !fileId) return null;
+  try {
+    if (cfg.provider === 'remote-kv-synced') {
+      const raw = await kvCommand(cfg, ['GET', `${REMOTE_BLOB_PREFIX}${fileId}`]);
+      if (!raw || typeof raw !== 'string') return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed?.b64) return null;
+      return Buffer.from(parsed.b64, 'base64');
+    }
+    await ensureTursoTables(cfg);
+    const [res] = await tursoPipeline(cfg, [
+      { sql: `SELECT content_b64 FROM ${TURSO_BLOB_TABLE} WHERE file_id = ? LIMIT 1`, args: [String(fileId)] },
+    ]);
+    const b64 = tursoFirstCell(res);
+    if (!b64 || typeof b64 !== 'string') return null;
+    return Buffer.from(b64, 'base64');
+  } catch {
+    return null;
+  }
+}

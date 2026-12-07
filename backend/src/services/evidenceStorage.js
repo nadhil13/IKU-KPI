@@ -21,6 +21,11 @@ import {
   getEvidenceFileById,
   appendAuditLog,
 } from './database.js';
+import {
+  isRemotePersistenceEnabled,
+  saveEvidenceBlobToRemote,
+  fetchEvidenceBlobFromRemote,
+} from './remotePersistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_UPLOADS_ROOT = path.resolve(__dirname, '../../storage/app/private/uploads');
@@ -239,7 +244,41 @@ export function saveEvidenceBinaryToDisk({
     ...record,
     folderPath,
     fileUrl: `/api/v1/evidence/file/${fileId}`,
+    _buffer: fileBuffer,
   };
+}
+
+export async function syncEvidenceFileToRemote(savedRecord) {
+  if (!savedRecord?.fileId || !Buffer.isBuffer(savedRecord._buffer)) return false;
+  if (!isRemotePersistenceEnabled()) return false;
+  const res = await saveEvidenceBlobToRemote(savedRecord.fileId, savedRecord._buffer, savedRecord.sha256Hash);
+  return Boolean(res?.saved);
+}
+
+export async function readEvidenceBinaryWithRemoteFallback(fileId, customRoot = null) {
+  const local = readEvidenceBinaryFromDisk(fileId, customRoot);
+  if (local) return local;
+  if (!isRemotePersistenceEnabled()) return null;
+  if (!fileId || !/^evf_[a-f0-9]{16,64}$/i.test(String(fileId))) return null;
+  const record = getEvidenceFileById(String(fileId));
+  if (!record || record.deletedAt) return null;
+  const remoteBuf = await fetchEvidenceBlobFromRemote(record.fileId);
+  if (!remoteBuf || !Buffer.isBuffer(remoteBuf)) return null;
+  const actualHash = computeSha256(remoteBuf);
+  if (record.sha256Hash && actualHash !== record.sha256Hash) {
+    throw Object.assign(
+      new Error('Integritas SHA-256 berkas bukti jarak jauh tidak cocok. Akses diblokir demi keamanan.'),
+      { status: 409, integrityMismatch: true },
+    );
+  }
+  try {
+    const { resolved } = resolveSafeUploadPath(record.relativePath, customRoot);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    fs.writeFileSync(resolved, remoteBuf, { mode: 0o600 });
+  } catch {
+    // Tetap sajikan dari buffer memori bila cache /tmp lokal penuh
+  }
+  return { record, buffer: remoteBuf };
 }
 
 export function readEvidenceBinaryFromDisk(fileId, customRoot = null) {

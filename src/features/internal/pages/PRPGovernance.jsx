@@ -421,8 +421,10 @@ export default function PRPGovernance() {
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = 'prp-audit-log.csv';
+    document.body.appendChild(anchor);
     anchor.click();
-    URL.revokeObjectURL(url);
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
     writeAudit('EXPORT_AUDIT', `${filteredAudit.length} entri (CSV)`, actor);
   };
 

@@ -36,6 +36,7 @@ import {
   listKpiPeriodsWithStatus,
   readIntegratedKpiBoard,
   readKpiWorkflow,
+  readSpiAuditForForm,
   subscribeKpiWorkflow,
 } from '../kpiWorkflowStore';
 import {
@@ -60,6 +61,50 @@ function escapeCsvCell(value) {
   const raw = String(value ?? '');
   const safe = /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
   return `"${safe.replace(/"/g, '""')}"`;
+}
+
+const SPI_STATUS_META = Object.freeze({
+  BELUM_DIPERIKSA: {
+    code: 'BELUM_DIPERIKSA',
+    label: 'Belum Diperiksa',
+    color: '#334155',
+    bg: '#F1F5F9',
+    border: '#CBD5E1',
+  },
+  SESUAI_BUKTI: {
+    code: 'SESUAI_BUKTI',
+    label: 'Sesuai Bukti',
+    color: '#14532D',
+    bg: '#F0FDF4',
+    border: '#86EFAC',
+  },
+  PERLU_KLARIFIKASI: {
+    code: 'PERLU_KLARIFIKASI',
+    label: 'Perlu Klarifikasi',
+    color: '#92400E',
+    bg: '#FFFBEB',
+    border: '#FCD34D',
+  },
+  TEMUAN_AUDIT: {
+    code: 'TEMUAN_AUDIT',
+    label: 'Temuan Audit',
+    color: '#7F1D1D',
+    bg: '#FEF2F2',
+    border: '#FCA5A5',
+  },
+  MENUNGGU_ADMIN: {
+    code: 'MENUNGGU_ADMIN',
+    label: 'Menunggu Admin',
+    color: '#64748B',
+    bg: '#F8FAFC',
+    border: '#E2E8F0',
+  },
+});
+
+function resolveSpiStatusMeta(rawStatus, isFilled) {
+  const key = String(rawStatus || '').trim().toUpperCase();
+  if (key && SPI_STATUS_META[key]) return SPI_STATUS_META[key];
+  return isFilled ? SPI_STATUS_META.BELUM_DIPERIKSA : SPI_STATUS_META.MENUNGGU_ADMIN;
 }
 
 function triggerEvidenceDownload(ev, onEmptyError = null) {
@@ -167,10 +212,16 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     return normalizeKpiSections(KPI_SECTIONS_CONFIG);
   }, [periodForm, localPeriod]);
 
+  const spiAuditRecord = useMemo(
+    () => (periodForm ? readSpiAuditForForm(periodForm.id, workflow) : null),
+    [periodForm, workflow],
+  );
+
   const excelRowMap = useMemo(() => computeKpiExcelRowMap(sections), [sections]);
 
   const kpiRows = useMemo(() => {
     const evMap = integratedBoard.evidenceByItem || {};
+    const spiItemsMap = spiAuditRecord?.items || {};
 
     const rows = sections.flatMap((sec) => {
       const secCode = sec.code || 'A';
@@ -209,6 +260,8 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           : 'Belum disahkan Admin';
 
         const unitSuffix = item.satuan && item.satuan !== '-' ? ` ${item.satuan}` : '';
+        const spiItemAudit = spiItemsMap[item.id] || null;
+        const spiStatusMeta = resolveSpiStatusMeta(spiItemAudit?.verificationStatus, isFilled);
 
         return {
           id: item.id,
@@ -231,6 +284,8 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           evidences: itemEvidences,
           isFilled,
           meta,
+          spiStatusMeta,
+          spiAuditNote: String(spiItemAudit?.auditNote || '').trim(),
         };
       });
     });
@@ -258,7 +313,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       avgRatio,
       avgMeta: avgRatio !== null ? getKpiAchievementMeta(avgRatio) : null,
     };
-  }, [sections, integratedBoard, excelRowMap]);
+  }, [sections, integratedBoard, excelRowMap, spiAuditRecord]);
 
   const availablePicCodes = useMemo(() => {
     const set = new Set();
@@ -313,6 +368,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           <td style="text-align:right;font-weight:700;color:${row.meta.color};">${row.ratioPercent !== null ? escapeHtml(`${formatIndonesianNumber(row.ratioPercent, 2)}%`) : '-'}</td>
           <td style="font-weight:700;color:${row.meta.color};">${escapeHtml(row.meta.label, isExcel)}</td>
           <td style="text-align:right;font-weight:700;">${row.isFilled ? escapeHtml(formatIndonesianNumber(row.weightedScore, 2)) : '-'}</td>
+          <td style="font-weight:700;color:${row.spiStatusMeta.color};">${escapeHtml(row.spiStatusMeta.label, isExcel)}</td>
           <td>${escapeHtml(row.note || '-', isExcel)}</td>
           <td>${escapeHtml(evSummary, isExcel)}</td>
         </tr>`;
@@ -352,6 +408,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         <th>Capaian Riil (%)</th>
         <th>Status Evaluasi</th>
         <th>Skor Terbobot</th>
+        <th>Status Pemeriksaan SPI</th>
         <th>Keterangan Unit</th>
         <th>Dokumen Bukti Tervalidasi</th>
       </tr>
@@ -369,7 +426,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
     };
 
     const res = await downloadKpiExcelViaBackend({
@@ -432,6 +489,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         <th>Capaian Riil (%)</th>
         <th>Status Evaluasi</th>
         <th>Skor Terbobot</th>
+        <th>Status Pemeriksaan SPI</th>
         <th>Keterangan Unit</th>
         <th>Dokumen Bukti Tervalidasi</th>
       </tr>
@@ -469,46 +527,56 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
   };
 
   const handleDownloadEvidenceCsv = () => {
-    const header = [
-      'periode',
-      'kode_indikator',
-      'koordinat_excel',
-      'unit_atau_pic_utama',
-      'jenis_bukti',
-      'judul_bukti',
-      'nama_berkas_atau_url',
-      'status_verifikasi',
-    ];
-    const kpiEvLines = filteredKpiRows.flatMap((row) =>
-      row.evidences.map((ev) =>
-        [
-          localPeriod,
-          row.code,
-          row.excelCoord,
-          ev.unitName || ev.ownerUnit || row.primaryPic || '-',
-          ev.kind || 'link',
-          ev.label || ev.fileName || 'Bukti KPI',
-          ev.kind === 'file' ? ev.fileName || 'berkas-lokal' : ev.url || '-',
-          ev.status || 'VERIFIED',
-        ]
-          .map(escapeCsvCell)
-          .join(','),
-      ),
-    );
+    setActionError('');
+    try {
+      const header = [
+        'periode',
+        'kode_indikator',
+        'koordinat_excel',
+        'unit_atau_pic_utama',
+        'status_pemeriksaan_spi',
+        'jenis_bukti',
+        'judul_bukti',
+        'nama_berkas_atau_url',
+        'status_verifikasi_admin',
+      ];
+      const kpiEvLines = filteredKpiRows.flatMap((row) =>
+        row.evidences.map((ev) =>
+          [
+            localPeriod,
+            row.code,
+            row.excelCoord,
+            ev.unitName || ev.ownerUnit || row.primaryPic || '-',
+            row.spiStatusMeta?.label || 'Belum Diperiksa',
+            ev.kind || 'link',
+            ev.label || ev.fileName || 'Bukti KPI',
+            ev.kind === 'file' ? ev.fileName || 'berkas-lokal' : ev.url || '-',
+            ev.status || 'VERIFIED',
+          ]
+            .map(escapeCsvCell)
+            .join(','),
+        ),
+      );
 
-    const csvContent = '\ufeff' + [header.join(','), ...kpiEvLines].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Manifest-Eviden-Tervalidasi-SPI-${localPeriod}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    setActionNotice(
-      `Daftar manifest eviden tervalidasi (${kpiEvLines.length} entri) berhasil diunduh dalam format CSV.`,
-    );
+      const csvContent = '\ufeff' + [header.join(','), ...kpiEvLines].join('\r\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const safePeriodSlug = String(localPeriod || '2026').replace(/[^a-zA-Z0-9_-]+/g, '-');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Manifest-Eviden-Tervalidasi-SPI-${safePeriodSlug}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      setActionNotice(
+        kpiEvLines.length > 0
+          ? `Daftar manifest eviden tervalidasi (${kpiEvLines.length} entri) berhasil diunduh dalam format CSV.`
+          : `Manifest eviden CSV berhasil diunduh (0 entri eviden yang disahkan Admin pada periode ${localPeriod}).`,
+      );
+    } catch (err) {
+      setActionError(err?.message || 'Gagal membuat berkas CSV manifest eviden SPI.');
+    }
   };
 
   const handleDownloadAllEvidenceFiles = () => {
@@ -532,6 +600,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         { selector: '.spi-anim-card', stagger: 0.05 },
         { selector: '.spi-anim-block', stagger: 0.06 },
       ],
+      instantVisible: true,
     });
   }, [localPeriod]);
 
@@ -603,6 +672,42 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         </div>
       </div>
 
+      {actionNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            padding: '0.7rem 1rem',
+            borderRadius: '6px',
+            border: '1px solid #86EFAC',
+            background: '#F0FDF4',
+            color: '#14532D',
+            fontSize: '0.79rem',
+            fontWeight: 700,
+          }}
+        >
+          {actionNotice}
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          style={{
+            padding: '0.7rem 1rem',
+            borderRadius: '6px',
+            border: '1px solid #FCA5A5',
+            background: '#FEF2F2',
+            color: '#7F1D1D',
+            fontSize: '0.79rem',
+            fontWeight: 700,
+          }}
+        >
+          {actionError}
+        </div>
+      )}
+
       {kpiRows.filledCount === 0 && (
         <div
           role="status"
@@ -634,40 +739,6 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
               <span>Buka Input Mandiri KPI SPI</span>
             </Link>
           )}
-        </div>
-      )}
-
-      {actionNotice && (
-        <div
-          role="status"
-          style={{
-            padding: '0.7rem 1rem',
-            borderRadius: '6px',
-            border: '1px solid #86EFAC',
-            background: '#F0FDF4',
-            color: '#14532D',
-            fontSize: '0.79rem',
-            fontWeight: 700,
-          }}
-        >
-          {actionNotice}
-        </div>
-      )}
-
-      {actionError && (
-        <div
-          role="alert"
-          style={{
-            padding: '0.7rem 1rem',
-            borderRadius: '6px',
-            border: '1px solid #FCA5A5',
-            background: '#FEF2F2',
-            color: '#7F1D1D',
-            fontSize: '0.79rem',
-            fontWeight: 700,
-          }}
-        >
-          {actionError}
         </div>
       )}
 
@@ -881,7 +952,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           </div>
 
           <HorizontalTableViewport panLabel="Geser tabel Rekapitulasi SPI KPI dan Eviden">
-            <table style={{ width: '100%', minWidth: '1020px', borderCollapse: 'collapse', fontSize: '0.77rem' }}>
+            <table style={{ width: '100%', minWidth: '1150px', borderCollapse: 'collapse', fontSize: '0.77rem' }}>
               <thead>
                 <tr style={{ background: '#EDF3F6', borderBottom: '1px solid #64748B', color: '#334155', textAlign: 'left' }}>
                   <th style={{ padding: '0.7rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textTransform: 'uppercase' }}>Kode / Sel</th>
@@ -892,13 +963,14 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                   <th style={{ padding: '0.7rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textTransform: 'uppercase', textAlign: 'right' }}>Target 100%</th>
                   <th style={{ padding: '0.7rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textTransform: 'uppercase', textAlign: 'right' }}>Capaian (%)</th>
                   <th style={{ padding: '0.7rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textTransform: 'uppercase', textAlign: 'right' }}>Skor</th>
+                  <th style={{ padding: '0.7rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textTransform: 'uppercase' }}>Status Pemeriksaan SPI</th>
                   <th style={{ padding: '0.7rem 0.8rem', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', textTransform: 'uppercase' }}>Berkas Eviden Disahkan</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredKpiRows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} style={{ padding: '2.25rem 1rem', textAlign: 'center', color: '#475569' }}>
+                    <td colSpan={10} style={{ padding: '2.25rem 1rem', textAlign: 'center', color: '#475569' }}>
                       Tidak ada baris indikator KPI yang sesuai dengan filter pencarian.
                     </td>
                   </tr>
@@ -954,6 +1026,29 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                         }}
                       >
                         {row.isFilled ? formatIndonesianNumber(row.weightedScore, 2) : '-'}
+                      </td>
+                      <td style={{ padding: '0.75rem 0.8rem', minWidth: '140px' }}>
+                        <span
+                          data-spi-status={row.spiStatusMeta.code}
+                          style={{
+                            display: 'inline-block',
+                            padding: '0.24rem 0.55rem',
+                            borderRadius: '4px',
+                            border: `1px solid ${row.spiStatusMeta.border}`,
+                            background: row.spiStatusMeta.bg,
+                            color: row.spiStatusMeta.color,
+                            fontSize: '0.67rem',
+                            fontWeight: 800,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {row.spiStatusMeta.label}
+                        </span>
+                        {row.spiAuditNote && (
+                          <div style={{ marginTop: '0.25rem', fontSize: '0.69rem', color: '#475569', lineHeight: 1.4 }}>
+                            {row.spiAuditNote}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: '0.75rem 0.8rem', minWidth: '250px' }}>
                         {row.evidences.length === 0 ? (

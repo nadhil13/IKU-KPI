@@ -10,8 +10,8 @@ import HorizontalTableViewport from '../../../shared/components/HorizontalTableV
 import { prefersReducedMotion, runArchitecturalMotion } from '../../../lib/smoothScroll';
 import { normalizePicCodes, readMasterPicCatalog } from '../../kpi/kpiSchema';
 import { syncActiveKpiFormUnits } from '../../kpi/kpiWorkflowStore';
-import { deleteUserViaBackend, flushPendingStorePushNow, saveUserViaBackend } from '../../../lib/realtimeSync';
-import { minimumPasswordLength, notifyAdminUpdated, readAudit, readOrganization, resetUserPassword, saveOrganization, writeAudit } from '../adminStore';
+import { deleteUserViaBackend, flushPendingStorePushNow, getAccessToken, saveUserViaBackend } from '../../../lib/realtimeSync';
+import { generateTemporaryPassword, minimumPasswordLength, notifyAdminUpdated, readAudit, readOrganization, resetUserPassword, saveOrganization, writeAudit } from '../adminStore';
 import './Users.css';
 
 const usersList = MOCK_ACCOUNTS;
@@ -319,15 +319,20 @@ export default function Users() {
 
     setSavingUser(true);
     try {
+      const hasBackendSession = Boolean(getAccessToken());
       const serverRes = await saveUserViaBackend(normalized);
       if (serverRes.handled && !serverRes.ok) {
         setModalError(serverRes.error || 'Server menolak penyimpanan akun pengguna.');
         return;
       }
+      if (hasBackendSession && !serverRes.handled) {
+        setModalError(serverRes.error || 'Server backend tidak dapat mengonfirmasi penyimpanan akun. Coba simpan ulang saat koneksi stabil.');
+        return;
+      }
       if (serverRes.handled && serverRes.ok) {
         syncActiveKpiFormUnits({ silent: true });
         setUsers(readUsers());
-        notifyAdminUpdated();
+        notifyAdminUpdated({ localOnly: true });
       } else {
         persist(exists ? latest.map((item) => (item.id === normalized.id ? normalized : item)) : [...latest, normalized]);
         writeAudit(
@@ -378,10 +383,16 @@ export default function Users() {
   const executeConfirmAction = async () => {
     if (!confirmAction?.user) return;
     const target = confirmAction.user;
+    const hasBackendSession = Boolean(getAccessToken());
     if (confirmAction.type === 'delete') {
       const serverRes = await deleteUserViaBackend(target.email);
       if (serverRes.handled && !serverRes.ok) {
         setPageNotice({ type: 'error', text: serverRes.error || `Gagal menghapus akun ${target.email} di server.` });
+        setConfirmAction(null);
+        return;
+      }
+      if (hasBackendSession && !serverRes.handled) {
+        setPageNotice({ type: 'error', text: `Server tidak dapat mengonfirmasi penghapusan akun ${target.email}. Coba lagi.` });
         setConfirmAction(null);
         return;
       }
@@ -409,18 +420,22 @@ export default function Users() {
         setConfirmAction(null);
         return;
       }
+      if (hasBackendSession && !serverRes.handled) {
+        setPageNotice({ type: 'error', text: serverRes.error || `Server tidak dapat mengonfirmasi perubahan status akun ${target.email}.` });
+        setConfirmAction(null);
+        return;
+      }
       if (serverRes.handled && serverRes.ok) {
         syncActiveKpiFormUnits({ silent: true });
         setUsers(readUsers());
-        notifyAdminUpdated();
+        notifyAdminUpdated({ localOnly: true });
       } else {
         persist(latest.map((item) => (item.id === target.id ? updatedUser : item)));
         writeAudit(nextStatus === 'Aktif' ? 'AKTIFKAN_AKUN' : 'NONAKTIFKAN_AKUN', `Akun ${target.email} diubah menjadi ${nextStatus}`, currentUser?.email);
       }
       setPageNotice({ type: 'ok', text: `Status akun ${target.email} diubah menjadi ${nextStatus}.` });
     } else if (confirmAction.type === 'reset') {
-      localStorage.setItem('prp_users', JSON.stringify(readUsers()));
-      const temporaryPassword = resetUserPassword(target, currentUser?.email);
+      const temporaryPassword = generateTemporaryPassword();
       const serverRes = await saveUserViaBackend({
         ...target,
         password: temporaryPassword,
@@ -432,9 +447,20 @@ export default function Users() {
         setConfirmAction(null);
         return;
       }
+      if (hasBackendSession && !serverRes.handled) {
+        setPageNotice({ type: 'error', text: serverRes.error || `Server tidak dapat mengonfirmasi reset kata sandi untuk ${target.email}.` });
+        setConfirmAction(null);
+        return;
+      }
+      if (serverRes.handled && serverRes.ok) {
+        resetUserPassword(target, currentUser?.email, { localOnly: true, temporaryPasswordOverride: temporaryPassword });
+      } else {
+        localStorage.setItem('prp_users', JSON.stringify(readUsers()));
+        resetUserPassword(target, currentUser?.email, { localOnly: false, temporaryPasswordOverride: temporaryPassword });
+      }
       setUsers(readUsers());
       setResetResult({ email: target.email, temporaryPassword, copied: false });
-      setPageNotice({ type: 'ok', text: `Kata sandi sementara dibuat untuk ${target.email}.` });
+      setPageNotice({ type: 'ok', text: `Kata sandi sementara dibuat dan disimpan ke server untuk ${target.email}.` });
     }
     setConfirmAction(null);
   };

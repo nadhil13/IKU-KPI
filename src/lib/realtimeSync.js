@@ -36,6 +36,8 @@ let pushDebounceTimer = null;
 let pushRetryTimer = null;
 let pushRetryAttempts = 0;
 let pushInFlightPromise = null;
+let bootstrapInFlightPromise = null;
+let bootstrapInFlightToken = '';
 let pushGeneration = 0;
 let bootstrappedToken = '';
 const pendingStoreKeys = new Set();
@@ -155,6 +157,8 @@ export function resetRealtimeSessionState() {
   knownRemoteOutboxIds.clear();
   lastRemoteMeta = {};
   bootstrappedToken = '';
+  bootstrapInFlightPromise = null;
+  bootstrapInFlightToken = '';
   pushGeneration += 1;
   try {
     if (typeof sessionStorage !== 'undefined') {
@@ -840,18 +844,21 @@ export async function changeOwnPasswordViaBackend(currentPassword, newPassword) 
 export async function saveUserViaBackend(userPayload) {
   const token = getAccessToken();
   if (!token || !userPayload?.email) return { handled: false };
-  try {
+  const attemptSave = async () => {
     const res = await fetch(apiUrl('/api/v1/users'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
         'X-Client-Id': clientId,
+        'X-Tab-Isolated': '1',
       },
       body: JSON.stringify(userPayload),
     });
     const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return { handled: false };
+    if (!contentType.includes('application/json')) {
+      return { handled: false, status: res.status, error: `Respons server tidak valid (HTTP ${res.status}).` };
+    }
     const data = await res.json();
     if (!res.ok || !data?.ok) {
       return { handled: true, ok: false, status: res.status, error: data?.error || 'Gagal menyimpan akun pengguna ke server.' };
@@ -873,8 +880,21 @@ export async function saveUserViaBackend(userPayload) {
       user: data.user || null,
       users: Array.isArray(data.users) ? data.users : null,
     };
+  };
+  try {
+    const first = await attemptSave();
+    if (!first.handled) {
+      await new Promise((r) => setTimeout(r, 350));
+      return await attemptSave();
+    }
+    return first;
   } catch {
-    return { handled: false };
+    try {
+      await new Promise((r) => setTimeout(r, 350));
+      return await attemptSave();
+    } catch {
+      return { handled: false, error: 'Gagal menghubungi server untuk menyimpan akun pengguna.' };
+    }
   }
 }
 
@@ -902,76 +922,106 @@ export async function deleteUserViaBackend(email) {
 }
 
 export async function bootstrapFromBackend() {
-  try {
-    const token = getAccessToken();
-    const res = await fetch(apiUrl('/api/v1/bootstrap'), {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      cache: 'no-store',
-    });
-    if (res.status === 401) {
-      setAccessToken('');
-      notifyRealtimeStatus({ connected: false, mode: 'local-bus' });
-      return false;
-    }
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) return false;
-    const data = await res.json();
-    if (!data.ok) return false;
-    if (data.meta && typeof data.meta === 'object') {
-      lastRemoteMeta = { ...lastRemoteMeta, ...data.meta };
-    }
-    if (token) {
-      bootstrappedToken = token;
-      try {
-        if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.setItem(BOOTSTRAP_DONE_KEY, token);
-        }
-      } catch {
-        // Abaikan kegagalan sessionStorage
-      }
-    }
-
-    const serverHasWorkflow = Boolean(data.stores?.prp_kpi_distribution_v1?.forms?.length);
-    const currentUser = getCurrentUserFromStorage();
-    const hasLocalWorkflow = Boolean(readStoreRaw('prp_kpi_distribution_v1'));
-    const authRole = data.authenticatedAs?.role || currentUser?.role || '';
-    if (!serverHasWorkflow && hasLocalWorkflow && token && currentUser?.role === 'superadmin_prp') {
-      queueStorePush(['prp_kpi_distribution_v1']);
-      applyRemoteStoresToLocal(data.stores || {}, data.users, data.audit, { isFullBootstrap: true, sourceRole: authRole });
-    } else if (data.stores && Object.keys(data.stores).length > 0) {
-      applyRemoteStoresToLocal(data.stores, data.users, data.audit, { isFullBootstrap: true, sourceRole: authRole });
-    } else {
-      applyRemoteStoresToLocal({}, data.users, data.audit, { isFullBootstrap: true, sourceRole: authRole });
-    }
-
-    if (Array.isArray(data.broadcasts)) {
-      const prevIds = new Set(readLocalBroadcastsCache().map((b) => b?.id).filter(Boolean));
-      saveLocalBroadcastsCache(data.broadcasts, false);
-      const user = getCurrentUserFromStorage();
-      const newestUnseen = data.broadcasts.find(
-        (b) => b?.id && !prevIds.has(b.id) && user && doesBroadcastTargetUserClient(b, user),
-      );
-      if (newestUnseen) {
-        window.dispatchEvent(new CustomEvent('prp-broadcast-incoming-toast', { detail: newestUnseen }));
-        dispatchOsNotification({
-          id: newestUnseen.id,
-          title: `Siaran PRP: ${newestUnseen.title}`,
-          body: newestUnseen.message,
-          priority: newestUnseen.priority || 'IMPORTANT',
-          url: newestUnseen.actionUrl || '/internal',
-          actionLabel: newestUnseen.actionLabel || 'Buka Lembar Kerja',
-        });
-      }
-    }
-    notifyRealtimeStatus({
-      connected: true,
-      mode: realtimeStatus.mode === 'server-sse' ? 'server-sse' : 'server-digest',
-      lastSyncAt: data.serverTime || new Date().toISOString(),
-    });
-    return true;
-  } catch {
-    return false;
+  const token = getAccessToken();
+  if (bootstrapInFlightPromise && bootstrapInFlightToken === token) {
+    return bootstrapInFlightPromise;
   }
+  const run = async () => {
+    try {
+      const res = await fetch(apiUrl('/api/v1/bootstrap'), {
+        headers: token ? { Authorization: `Bearer ${token}`, 'X-Tab-Isolated': '1' } : {},
+        cache: 'no-store',
+      });
+      if (res.status === 401) {
+        setAccessToken('');
+        notifyRealtimeStatus({ connected: false, mode: 'local-bus' });
+        return false;
+      }
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) return false;
+      const data = await res.json();
+      if (!data.ok) return false;
+      if (data.meta && typeof data.meta === 'object') {
+        lastRemoteMeta = { ...lastRemoteMeta, ...data.meta };
+      }
+      if (token) {
+        bootstrappedToken = token;
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(BOOTSTRAP_DONE_KEY, token);
+          }
+        } catch {
+          // Abaikan kegagalan sessionStorage
+        }
+      }
+
+      const serverHasWorkflow = Boolean(data.stores?.prp_kpi_distribution_v1?.forms?.length);
+      const currentUser = getCurrentUserFromStorage();
+      const rawLocalWorkflow = readStoreRaw('prp_kpi_distribution_v1');
+      let localHasSubstantiveWorkflow = false;
+      if (rawLocalWorkflow) {
+        try {
+          const parsedLocal = JSON.parse(rawLocalWorkflow);
+          localHasSubstantiveWorkflow = Boolean(
+            parsedLocal?.forms?.length
+            && (
+              Object.keys(parsedLocal.submissions || {}).length > 0
+              || Object.keys(parsedLocal.drafts || {}).length > 0
+              || Object.keys(parsedLocal.evidence || {}).length > 0
+            ),
+          );
+        } catch {
+          localHasSubstantiveWorkflow = false;
+        }
+      }
+      const authRole = data.authenticatedAs?.role || currentUser?.role || '';
+      if (!serverHasWorkflow && localHasSubstantiveWorkflow && token && currentUser?.role === 'superadmin_prp') {
+        queueStorePush(['prp_kpi_distribution_v1']);
+        applyRemoteStoresToLocal(data.stores || {}, data.users, data.audit, { isFullBootstrap: true, sourceRole: authRole });
+      } else if (data.stores && Object.keys(data.stores).length > 0) {
+        applyRemoteStoresToLocal(data.stores, data.users, data.audit, { isFullBootstrap: true, sourceRole: authRole });
+      } else {
+        applyRemoteStoresToLocal({}, data.users, data.audit, { isFullBootstrap: true, sourceRole: authRole });
+      }
+
+      if (Array.isArray(data.broadcasts)) {
+        const prevIds = new Set(readLocalBroadcastsCache().map((b) => b?.id).filter(Boolean));
+        saveLocalBroadcastsCache(data.broadcasts, false);
+        const user = getCurrentUserFromStorage();
+        const newestUnseen = data.broadcasts.find(
+          (b) => b?.id && !prevIds.has(b.id) && user && doesBroadcastTargetUserClient(b, user),
+        );
+        if (newestUnseen) {
+          window.dispatchEvent(new CustomEvent('prp-broadcast-incoming-toast', { detail: newestUnseen }));
+          dispatchOsNotification({
+            id: newestUnseen.id,
+            title: `Siaran PRP: ${newestUnseen.title}`,
+            body: newestUnseen.message,
+            priority: newestUnseen.priority || 'IMPORTANT',
+            url: newestUnseen.actionUrl || '/internal',
+            actionLabel: newestUnseen.actionLabel || 'Buka Lembar Kerja',
+          });
+        }
+      }
+      notifyRealtimeStatus({
+        connected: true,
+        mode: realtimeStatus.mode === 'server-sse' ? 'server-sse' : 'server-digest',
+        lastSyncAt: data.serverTime || new Date().toISOString(),
+      });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (bootstrapInFlightPromise === promise) {
+        bootstrapInFlightPromise = null;
+        bootstrapInFlightToken = '';
+      }
+    }
+  };
+  const promise = run();
+  bootstrapInFlightPromise = promise;
+  bootstrapInFlightToken = token;
+  return promise;
 }
 
 export function queueStorePush(keys = []) {
@@ -1489,8 +1539,8 @@ export function connectRealtimeEngine() {
     window.addEventListener('prp-spi-audit-updated', () => {
       if (!isApplyingRemote) queueStorePush(['prp_spi_audit_v1']);
     });
-    window.addEventListener('prp-admin-updated', () => {
-      if (!isApplyingRemote) {
+    window.addEventListener('prp-admin-updated', (event) => {
+      if (!isApplyingRemote && !event?.detail?.localOnly) {
         queueStorePush(['prp_periods', 'prp_system_config', 'prp_organization', 'prp_users']);
       }
     });

@@ -406,9 +406,18 @@ export function AuthProvider({ children }) {
       }
       const mergedUser = { ...(matchedUser || {}), ...(backendRes.user || {}), hasServerPassword: true };
       delete mergedUser.password;
+      // Tulis konteks sesi tab terlebih dahulu lalu tarik state pusat otoritatif dari SQLite SEBELUM
+      // memicu setCurrentUser & navigasi agar seluruh dashboard/tabel selalu dirender dengan data server penuh.
+      writeTabSessionUser({
+        ...mergedUser,
+        lastLoginAt: mergedUser.lastLoginAt || new Date().toISOString(),
+        allowedPortals: ['kpi'],
+      });
+      const hydrated = await bootstrapFromBackend().catch(() => false);
+      if (!hydrated) {
+        await bootstrapFromBackend().catch(() => false);
+      }
       const result = finalizeSessionForUser(mergedUser, backendRes.accessToken, backendRes.concurrentSessions);
-      // Muat state pusat otoritatif dari SQLite sebelum navigasi ke Dashboard/Sheet agar tidak pernah terjadi seed kosong atau skor tertinggal
-      await bootstrapFromBackend().catch(() => false);
       return result;
     }
 

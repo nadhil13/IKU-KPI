@@ -1406,3 +1406,43 @@ test('Regresi Revisi C4 & C5: anti entri audit hantu APPROVED -> LOCKED saat wri
   assert.equal(updatedForm.units.some((u) => u.email === 'qatest@itpln.ac.id'), false, 'C5: Unit QAT terhapus tanpa data wajib terpangkas dari form.units');
   assert.equal(updatedForm.units.some((u) => u.email === 'bku@itpln.ac.id'), true);
 });
+
+test('Regresi Batch 3 (F1 & F5): penolakan MIME berkas .txt/.html/.svg/.exe & stripping dataUrl server-file', async () => {
+  const { normalizeEvidenceMimeType, ALLOWED_EVIDENCE_MIME_TYPES } = await import('../src/lib/evidenceClient.js');
+
+  // F1: Format yang diizinkan
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('sk-rektor.pdf', 'application/pdf')), true);
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('sk-rektor.pdf', 'application/octet-stream')), true);
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('foto.png', 'image/png')), true);
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('foto.jpg', 'image/jpeg')), true);
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('foto.webp', 'image/webp')), true);
+
+  // F1: Format ilegal (.txt, .html, .svg, .exe, .js) wajib ditolak
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('catatan.txt', 'text/plain')), false);
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('catatan.txt', '')), false);
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('xss.html', 'text/html')), false);
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('vector.svg', 'image/svg+xml')), false);
+  assert.equal(ALLOWED_EVIDENCE_MIME_TYPES.includes(normalizeEvidenceMimeType('payload.exe', 'application/octet-stream')), false);
+
+  // R10: readKpiWorkflow membuang dataUrl base64 yang berlebihan pada bukti server-file agar storage tetap ringan
+  memory.clear();
+  localStorage.setItem('prp_kpi_distribution_v1', JSON.stringify({
+    forms: [],
+    submissions: {},
+    drafts: {},
+    evidence: {
+      'form_kpi_2026:bku@itpln.ac.id': [{
+        id: 'ev-heavy-1',
+        indicatorId: 'A_5',
+        kind: 'file',
+        fileId: 'evf_0123456789abcdef0123456789abcdef',
+        fileUrl: '/api/v1/evidence/file/evf_0123456789abcdef0123456789abcdef',
+        dataUrl: 'data:application/pdf;base64,JVBERi0xLjQK',
+      }],
+    },
+  }));
+  const wf = store.readKpiWorkflow();
+  const stripped = wf.evidence['form_kpi_2026:bku@itpln.ac.id'][0];
+  assert.equal(stripped.dataUrl, '', 'R10: dataUrl base64 wajib dihapus dari cache lokal untuk berkas server-file');
+  assert.equal(stripped.storageMode, 'server-file');
+});
