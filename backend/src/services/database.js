@@ -1077,20 +1077,37 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
         ? []
         : (Array.isArray(u.picCodes) ? u.picCodes : []);
       const nextStatus = u.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
+      const rawAvatar = String(u.avatar || '').trim().toUpperCase();
+      const derivedAvatar = rawAvatar && rawAvatar !== 'PIC'
+        ? rawAvatar.slice(0, 4)
+        : (role === 'superadmin_prp'
+            ? 'ADM'
+            : (role === 'spi'
+                ? 'SPI'
+                : (picCodes.length > 0
+                    ? String(picCodes[0]).trim().toUpperCase().slice(0, 4)
+                    : String(u.shortName || u.name || email)
+                        .replace(/[^a-zA-Z0-9]+/g, '')
+                        .toUpperCase()
+                        .slice(0, 4) || 'USR')));
+      const derivedShortName = String(
+        u.shortName
+        || (role === 'superadmin_prp' ? 'Admin' : (picCodes[0] || u.name || email)),
+      );
       upsertStmt.run(
         email,
         u.id || `user-${idx + 1}`,
         u.code || String(idx + 1).padStart(2, '0'),
         pwHash,
         String(u.name || email),
-        String(u.shortName || u.name || email),
+        derivedShortName,
         role,
         String(u.roleTitle || role),
         String(u.badge || (picCodes.length ? `PIC: ${picCodes.join(', ')}` : role.toUpperCase())),
         JSON.stringify(portals),
         JSON.stringify(picCodes),
         String(u.unit || ''),
-        String(u.avatar || 'USR').slice(0, 4),
+        derivedAvatar,
         nextStatus,
         mustChangePw,
         now,

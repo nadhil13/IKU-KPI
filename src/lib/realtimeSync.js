@@ -23,15 +23,23 @@ const BROADCAST_STORAGE_KEY = 'prp_broadcasts_v1';
 const BROADCAST_EVENT = 'prp-broadcasts-updated';
 const REALTIME_STATUS_EVENT = 'prp-realtime-status';
 const CHANNEL_NAME = 'performa_realtime_bus_v1';
+const SCOPED_SESSION_PREFIX = 'performa_scoped_';
+const BOOTSTRAP_DONE_KEY = 'performa_bootstrap_done_v1';
+const TAB_SCOPED_STORE_KEYS = new Set(['prp_kpi_distribution_v1', 'prp_spi_audit_v1']);
+const MAX_PUSH_RETRIES = 5;
 
 const clientId = `client_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 let isApplyingRemote = false;
 let sseSource = null;
 let broadcastChannel = null;
 let pushDebounceTimer = null;
+let pushRetryTimer = null;
+let pushRetryAttempts = 0;
 let pushInFlightPromise = null;
 let pushGeneration = 0;
+let bootstrappedToken = '';
 const pendingStoreKeys = new Set();
+const inFlightPushKeys = new Set();
 const knownRemoteNotifIds = new Set();
 const knownRemoteOutboxIds = new Set();
 let lastRemoteMeta = {};
@@ -90,6 +98,92 @@ function getCurrentUserFromStorage() {
   return readTabSessionUser();
 }
 
+function shouldUseTabScopedStore(key) {
+  return TAB_SCOPED_STORE_KEYS.has(key) && typeof sessionStorage !== 'undefined' && Boolean(getAccessToken());
+}
+
+function readStoreRaw(key) {
+  try {
+    if (shouldUseTabScopedStore(key)) {
+      return sessionStorage.getItem(`${SCOPED_SESSION_PREFIX}${key}`);
+    }
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(key);
+    }
+  } catch {
+    // Abaikan kesalahan akses storage
+  }
+  return null;
+}
+
+function writeStoreRaw(key, serialized) {
+  try {
+    if (shouldUseTabScopedStore(key)) {
+      sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${key}`, serialized);
+      return;
+    }
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, serialized);
+    }
+  } catch {
+    // Abaikan batas kuota storage
+  }
+}
+
+function removeStoreRaw(key) {
+  try {
+    if (typeof sessionStorage !== 'undefined' && TAB_SCOPED_STORE_KEYS.has(key)) {
+      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}${key}`);
+    }
+    if (typeof localStorage !== 'undefined' && (!TAB_SCOPED_STORE_KEYS.has(key) || !getAccessToken())) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Abaikan kesalahan penghapusan storage
+  }
+}
+
+export function resetRealtimeSessionState() {
+  clearTimeout(pushDebounceTimer);
+  pushDebounceTimer = null;
+  clearTimeout(pushRetryTimer);
+  pushRetryTimer = null;
+  pushRetryAttempts = 0;
+  pendingStoreKeys.clear();
+  inFlightPushKeys.clear();
+  knownRemoteNotifIds.clear();
+  knownRemoteOutboxIds.clear();
+  lastRemoteMeta = {};
+  bootstrappedToken = '';
+  pushGeneration += 1;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_kpi_distribution_v1`);
+      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_spi_audit_v1`);
+      sessionStorage.removeItem(BOOTSTRAP_DONE_KEY);
+    }
+  } catch {
+    // Abaikan kesalahan pembersihan sessionStorage
+  }
+}
+
+function broadcastStateUpdatedToTabs(storesPayload = {}, sender = null) {
+  if (!broadcastChannel || !storesPayload || Object.keys(storesPayload).length === 0) return;
+  const resolvedSender = sender || getCurrentUserFromStorage();
+  try {
+    broadcastChannel.postMessage({
+      type: 'state:updated',
+      originClientId: clientId,
+      senderEmail: String(resolvedSender?.email || '').toLowerCase(),
+      senderRole: String(resolvedSender?.role || ''),
+      stores: storesPayload,
+      at: new Date().toISOString(),
+    });
+  } catch {
+    // Abaikan kegagalan BroadcastChannel
+  }
+}
+
 function dispatchStoreRefreshEvents(changedKeys = []) {
   if (typeof window === 'undefined') return;
   const set = new Set(changedKeys);
@@ -122,17 +216,30 @@ function mergeRemoteUsersPreservingLocalSecrets(incomingUsers = []) {
       .filter((u) => typeof u?.email === 'string')
       .map((u) => [u.email.toLowerCase(), u])
   );
-  return incomingUsers.map((user) => {
+  const hasPendingUsersPush = pendingStoreKeys.has('prp_users') || inFlightPushKeys.has('prp_users');
+  const seenEmails = new Set();
+  const merged = incomingUsers.map((user) => {
     const email = String(user?.email || '').toLowerCase();
+    if (email) seenEmails.add(email);
     const prev = email ? existingByEmail.get(email) : null;
     const cleaned = { ...user, hasServerPassword: true };
     delete cleaned.password;
     delete cleaned.passwordUpdatedByAdmin;
-    if (prev?.passwordUpdatedByAdmin === true && prev?.password && pendingStoreKeys.has('prp_users')) {
+    if (prev?.passwordUpdatedByAdmin === true && prev?.password && hasPendingUsersPush) {
       return { ...cleaned, password: prev.password, passwordUpdatedByAdmin: true };
     }
     return cleaned;
   });
+  if (hasPendingUsersPush) {
+    existing.forEach((localUser) => {
+      const email = String(localUser?.email || '').toLowerCase();
+      if (email && !seenEmails.has(email)) {
+        merged.push(localUser);
+        seenEmails.add(email);
+      }
+    });
+  }
+  return merged;
 }
 
 function scopeKpiDistributionForUser(workflow, user, { forPush = false } = {}) {
@@ -288,7 +395,7 @@ export function notifyMatchingRemoteNotifications(incomingList = [], priorSerial
 function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
   if (!remoteVal || typeof remoteVal !== 'object') return remoteVal;
   try {
-    const rawLocal = localStorage.getItem(key);
+    const rawLocal = readStoreRaw(key);
     if (!rawLocal) return remoteVal;
     const localVal = JSON.parse(rawLocal);
     if (!localVal || typeof localVal !== 'object') return remoteVal;
@@ -342,7 +449,7 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
       const nextSubmissions = { ...(scopedRemote.submissions || {}) };
       const nextEvidence = { ...(scopedRemote.evidence || {}) };
 
-      if (pendingStoreKeys.has('prp_kpi_distribution_v1')) {
+      if (pendingStoreKeys.has('prp_kpi_distribution_v1') || inFlightPushKeys.has('prp_kpi_distribution_v1')) {
         for (const [k, locSub] of Object.entries(localVal.submissions || {})) {
           if (!k.toLowerCase().endsWith(suffix) || !locSub) continue;
           const remSub = nextSubmissions[k];
@@ -395,15 +502,25 @@ function applyRemoteStoresToLocal(storesMap = {}, remoteUsers = null, remoteAudi
   const activeUser = getCurrentUserFromStorage();
   const canReadSpiAudit = Boolean(activeUser && ['superadmin_prp', 'spi'].includes(activeUser.role));
   try {
-    if (!canReadSpiAudit && localStorage.getItem('prp_spi_audit_v1') !== null) {
-      localStorage.removeItem('prp_spi_audit_v1');
+    if (!canReadSpiAudit && readStoreRaw('prp_spi_audit_v1') !== null) {
+      removeStoreRaw('prp_spi_audit_v1');
     } else if (isFullBootstrap && !Object.prototype.hasOwnProperty.call(storesMap || {}, 'prp_spi_audit_v1') && !canReadSpiAudit) {
-      localStorage.removeItem('prp_spi_audit_v1');
+      removeStoreRaw('prp_spi_audit_v1');
     }
 
     for (const [key, val] of Object.entries(storesMap || {})) {
       if (val === undefined || val === null) continue;
       if (key === 'prp_spi_audit_v1' && !canReadSpiAudit) continue;
+      const isPendingOrInFlight = pendingStoreKeys.has(key) || inFlightPushKeys.has(key);
+      if (
+        !isFullBootstrap
+        && isPendingOrInFlight
+        && key !== 'prp_kpi_distribution_v1'
+        && key !== 'prp_spi_audit_v1'
+        && key !== 'prp_users'
+      ) {
+        continue;
+      }
       if (key === 'prp_notifications_v1' && Array.isArray(val)) {
         if (!sourceRole) knownRemoteNotifIds.clear();
         val.forEach((n) => { if (n?.id) knownRemoteNotifIds.add(n.id); });
@@ -419,8 +536,8 @@ function applyRemoteStoresToLocal(storesMap = {}, remoteUsers = null, remoteAudi
         nextVal = mergeRemoteStoreWithLocal(key, nextVal, { sourceRole });
       }
       const serialized = JSON.stringify(nextVal);
-      if (localStorage.getItem(key) !== serialized) {
-        localStorage.setItem(key, serialized);
+      if (readStoreRaw(key) !== serialized) {
+        writeStoreRaw(key, serialized);
         changedKeys.push(key);
         if (key === 'prp_notifications_v1' && Array.isArray(nextVal)) {
           notifyMatchingRemoteNotifications(nextVal, priorNotifRaw);
@@ -720,17 +837,64 @@ export async function changeOwnPasswordViaBackend(currentPassword, newPassword) 
   }
 }
 
+export async function saveUserViaBackend(userPayload) {
+  const token = getAccessToken();
+  if (!token || !userPayload?.email) return { handled: false };
+  try {
+    const res = await fetch(apiUrl('/api/v1/users'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Client-Id': clientId,
+      },
+      body: JSON.stringify(userPayload),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return { handled: false };
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      return { handled: true, ok: false, status: res.status, error: data?.error || 'Gagal menyimpan akun pengguna ke server.' };
+    }
+    if (Array.isArray(data.users) && data.users.length > 0) {
+      const merged = mergeRemoteUsersPreservingLocalSecrets(data.users);
+      isApplyingRemote = true;
+      try {
+        localStorage.setItem('prp_users', JSON.stringify(merged));
+      } finally {
+        isApplyingRemote = false;
+      }
+      broadcastStateUpdatedToTabs({ prp_users: merged });
+    }
+    return {
+      handled: true,
+      ok: true,
+      created: Boolean(data.created),
+      user: data.user || null,
+      users: Array.isArray(data.users) ? data.users : null,
+    };
+  } catch {
+    return { handled: false };
+  }
+}
+
 export async function deleteUserViaBackend(email) {
   const token = getAccessToken();
   if (!token || !email) return { handled: false };
   try {
     const res = await fetch(apiUrl(`/api/v1/users/${encodeURIComponent(String(email).toLowerCase())}`), {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Client-Id': clientId,
+      },
     });
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return { handled: false };
     const data = await res.json();
+    if (res.ok && data?.ok) {
+      await bootstrapFromBackend().catch(() => undefined);
+    }
     return { handled: true, ok: res.ok && data.ok, error: data.error };
   } catch {
     return { handled: false };
@@ -742,6 +906,7 @@ export async function bootstrapFromBackend() {
     const token = getAccessToken();
     const res = await fetch(apiUrl('/api/v1/bootstrap'), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: 'no-store',
     });
     if (res.status === 401) {
       setAccessToken('');
@@ -755,10 +920,20 @@ export async function bootstrapFromBackend() {
     if (data.meta && typeof data.meta === 'object') {
       lastRemoteMeta = { ...lastRemoteMeta, ...data.meta };
     }
+    if (token) {
+      bootstrappedToken = token;
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem(BOOTSTRAP_DONE_KEY, token);
+        }
+      } catch {
+        // Abaikan kegagalan sessionStorage
+      }
+    }
 
     const serverHasWorkflow = Boolean(data.stores?.prp_kpi_distribution_v1?.forms?.length);
     const currentUser = getCurrentUserFromStorage();
-    const hasLocalWorkflow = Boolean(localStorage.getItem('prp_kpi_distribution_v1'));
+    const hasLocalWorkflow = Boolean(readStoreRaw('prp_kpi_distribution_v1'));
     const authRole = data.authenticatedAs?.role || currentUser?.role || '';
     if (!serverHasWorkflow && hasLocalWorkflow && token && currentUser?.role === 'superadmin_prp') {
       queueStorePush(['prp_kpi_distribution_v1']);
@@ -801,37 +976,32 @@ export async function bootstrapFromBackend() {
 
 export function queueStorePush(keys = []) {
   if (isApplyingRemote || typeof window === 'undefined') return;
+  const activeToken = getAccessToken();
+  // Jangan kirim push apa pun sebelum bootstrap awal token sesi selesai agar state pusat tidak tertimpa cache kosong
+  if (activeToken && bootstrappedToken !== activeToken) {
+    return;
+  }
   keys.forEach((k) => pendingStoreKeys.add(k));
   pushGeneration += 1;
 
-  // Siarkan ke tab lain hanya untuk akun yang sama; tab dengan akun/peran berbeda akan menyegarkan dari server
-  if (broadcastChannel && keys.length > 0) {
-    const sender = getCurrentUserFromStorage();
+  // Mode offline tanpa server: siarkan langsung via BroadcastChannel agar tab akun sama tetap sinkron
+  if (!activeToken && broadcastChannel && keys.length > 0) {
     const payload = {};
     keys.forEach((k) => {
       try {
-        const raw = localStorage.getItem(k);
+        const raw = readStoreRaw(k);
         if (raw) payload[k] = JSON.parse(raw);
       } catch {
         // Abaikan
       }
     });
-    try {
-      broadcastChannel.postMessage({
-        type: 'state:updated',
-        originClientId: clientId,
-        senderEmail: String(sender?.email || '').toLowerCase(),
-        senderRole: String(sender?.role || ''),
-        stores: payload,
-        at: new Date().toISOString(),
-      });
-    } catch {
-      // Abaikan
-    }
+    broadcastStateUpdatedToTabs(payload);
   }
 
   notifyRealtimeStatus({ syncPending: true });
   clearTimeout(pushDebounceTimer);
+  clearTimeout(pushRetryTimer);
+  pushRetryTimer = null;
   pushDebounceTimer = setTimeout(() => {
     flushPendingStorePush();
   }, 140);
@@ -839,6 +1009,8 @@ export function queueStorePush(keys = []) {
 
 export function flushPendingStorePushNow({ keepalive = false } = {}) {
   clearTimeout(pushDebounceTimer);
+  clearTimeout(pushRetryTimer);
+  pushRetryTimer = null;
   return flushPendingStorePush({ keepalive });
 }
 
@@ -879,19 +1051,20 @@ function sanitizeUnitOutboxForPush(list, user) {
 async function runSingleFlush({ keepalive = false } = {}) {
   if (pendingStoreKeys.size === 0) {
     notifyRealtimeStatus({ syncPending: false });
-    return;
+    return 'done';
   }
   const user = getCurrentUserFromStorage();
   const token = getAccessToken();
   if (!user || !token) {
     pendingStoreKeys.clear();
     notifyRealtimeStatus({ syncPending: false });
-    return;
+    return 'done';
   }
 
   const startedGen = pushGeneration;
   const keysToPush = [...pendingStoreKeys];
   pendingStoreKeys.clear();
+  keysToPush.forEach((k) => inFlightPushKeys.add(k));
 
   const storesPayload = {};
   const expectedVersions = {};
@@ -900,7 +1073,7 @@ async function runSingleFlush({ keepalive = false } = {}) {
     if (user.role === 'spi' && key !== 'prp_kpi_distribution_v1' && key !== 'prp_notifications_v1') continue;
     if (SUPERADMIN_ONLY_SET.has(key) && user.role !== 'superadmin_prp') continue;
     try {
-      const raw = localStorage.getItem(key);
+      const raw = readStoreRaw(key);
       if (raw !== null) {
         const parsed = JSON.parse(raw);
         if (key === 'prp_kpi_distribution_v1' && user.role !== 'superadmin_prp') {
@@ -922,8 +1095,9 @@ async function runSingleFlush({ keepalive = false } = {}) {
   }
 
   if (Object.keys(storesPayload).length === 0) {
+    keysToPush.forEach((k) => inFlightPushKeys.delete(k));
     notifyRealtimeStatus({ syncPending: false });
-    return;
+    return 'done';
   }
 
   try {
@@ -942,11 +1116,14 @@ async function runSingleFlush({ keepalive = false } = {}) {
     if (res.status === 401) {
       setAccessToken('');
       notifyRealtimeStatus({ connected: false, mode: 'local-bus', syncPending: false });
-      return;
+      return 'done';
     }
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
+      pushRetryAttempts = 0;
+      clearTimeout(pushRetryTimer);
+      pushRetryTimer = null;
       if (data.meta && typeof data.meta === 'object') {
         lastRemoteMeta = { ...lastRemoteMeta, ...data.meta };
       }
@@ -954,43 +1131,69 @@ async function runSingleFlush({ keepalive = false } = {}) {
       if (data.ok && data.stores && pushGeneration === startedGen && pendingStoreKeys.size === 0) {
         applyRemoteStoresToLocal(data.stores, null, data.audit, { sourceRole: user.role });
       }
+      // Siarkan ke tab lain hanya SETELAH server mengonfirmasi simpan (200 OK) agar tidak terjadi race overwrite
+      broadcastStateUpdatedToTabs(data.stores || storesPayload, user);
       notifyRealtimeStatus({
         connected: true,
         syncPending: pendingStoreKeys.size > 0,
         lastSyncError: '',
         lastSyncAt: data.at || data.serverTime || new Date().toISOString(),
       });
-    } else if (res.status >= 500 || res.status === 429) {
+      return 'ok';
+    }
+    if (res.status >= 500 || res.status === 429) {
       Object.keys(storesPayload).forEach((k) => pendingStoreKeys.add(k));
       notifyRealtimeStatus({ syncPending: true, lastSyncError: `Server merespons ${res.status}` });
-    } else {
-      let errMsg = `Sinkronisasi ditolak server (HTTP ${res.status}).`;
-      if (contentType.includes('application/json')) {
-        try {
-          const errJson = await res.json();
-          if (errJson?.error) errMsg = errJson.error;
-        } catch {
-          // Abaikan
-        }
-      }
-      notifyRealtimeStatus({ syncPending: pendingStoreKeys.size > 0, lastSyncError: errMsg });
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('prp-sync-error', { detail: { status: res.status, message: errMsg, keys: Object.keys(storesPayload) } }));
+      return 'retry';
+    }
+    let errMsg = `Sinkronisasi ditolak server (HTTP ${res.status}).`;
+    if (contentType.includes('application/json')) {
+      try {
+        const errJson = await res.json();
+        if (errJson?.error) errMsg = errJson.error;
+      } catch {
+        // Abaikan
       }
     }
+    notifyRealtimeStatus({ syncPending: pendingStoreKeys.size > 0, lastSyncError: errMsg });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('prp-sync-error', { detail: { status: res.status, message: errMsg, keys: Object.keys(storesPayload) } }));
+    }
+    return 'done';
   } catch {
-    // Masukkan kembali ke antrean agar dapat disinkronkan saat koneksi pulih
+    // Masukkan kembali ke antrean untuk dicoba ulang dengan backoff bertahap saat koneksi pulih
     Object.keys(storesPayload).forEach((k) => pendingStoreKeys.add(k));
     notifyRealtimeStatus({ syncPending: true, lastSyncError: 'Menunggu koneksi server pulih' });
+    return 'retry';
+  } finally {
+    keysToPush.forEach((k) => inFlightPushKeys.delete(k));
   }
+}
+
+function scheduleBackedOffPushRetry() {
+  if (pushRetryTimer || pendingStoreKeys.size === 0 || !getAccessToken()) return;
+  if (pushRetryAttempts >= MAX_PUSH_RETRIES) return;
+  const delayMs = Math.min(30000, 2000 * (2 ** pushRetryAttempts));
+  pushRetryAttempts += 1;
+  pushRetryTimer = setTimeout(() => {
+    pushRetryTimer = null;
+    if (pendingStoreKeys.size > 0 && getAccessToken()) {
+      flushPendingStorePush().catch(() => undefined);
+    }
+  }, delayMs);
 }
 
 async function flushPendingStorePush({ keepalive = false } = {}) {
   if (pushInFlightPromise) {
+    let prevResult = 'done';
     try {
-      await pushInFlightPromise;
+      prevResult = await pushInFlightPromise;
     } catch {
-      // Abaikan
+      prevResult = 'retry';
+    }
+    if (prevResult === 'retry') {
+      scheduleBackedOffPushRetry();
+      return undefined;
     }
     if (pendingStoreKeys.size > 0) {
       return flushPendingStorePush({ keepalive });
@@ -998,10 +1201,15 @@ async function flushPendingStorePush({ keepalive = false } = {}) {
     return undefined;
   }
   pushInFlightPromise = runSingleFlush({ keepalive });
+  let result = 'done';
   try {
-    await pushInFlightPromise;
+    result = await pushInFlightPromise;
   } finally {
     pushInFlightPromise = null;
+  }
+  if (result === 'retry') {
+    scheduleBackedOffPushRetry();
+    return undefined;
   }
   if (pendingStoreKeys.size > 0) {
     return flushPendingStorePush({ keepalive });
@@ -1526,10 +1734,18 @@ export function connectRealtimeEngine() {
     };
   };
 
-  const handleResume = () => {
+  let lastResumeAt = 0;
+  const handleResume = (event) => {
     if (disposed) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    syncFromDigest({ forceVersionCheck: true });
+    const nowMs = Date.now();
+    const isOnlineEvent = event?.type === 'online';
+    if (!isOnlineEvent && nowMs - lastResumeAt < 2500) return;
+    lastResumeAt = nowMs;
+    if (isOnlineEvent) {
+      pushRetryAttempts = 0;
+    }
+    syncFromDigest({ forceVersionCheck: isOnlineEvent });
     if (!sseSource || sseSource.readyState === 2) {
       openSseStream();
     }

@@ -46,6 +46,67 @@ const read = (key, fallback) => {
   }
 };
 
+const SCOPED_SESSION_PREFIX = 'performa_scoped_';
+const BOOTSTRAP_DONE_KEY = 'performa_bootstrap_done_v1';
+
+function readActiveAccessToken() {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const tabToken = sessionStorage.getItem('performa_tab_token_v1')
+        || sessionStorage.getItem('performa_tab_access_token');
+      if (tabToken) return tabToken;
+    }
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem('performa_access_token') || '';
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return '';
+}
+
+function shouldUseTabScopedStorage() {
+  try {
+    return typeof sessionStorage !== 'undefined' && Boolean(readActiveAccessToken());
+  } catch {
+    return false;
+  }
+}
+
+function isTabBootstrappedForToken() {
+  try {
+    const token = readActiveAccessToken();
+    if (!token || typeof sessionStorage === 'undefined') return true;
+    return sessionStorage.getItem(BOOTSTRAP_DONE_KEY) === token;
+  } catch {
+    return true;
+  }
+}
+
+function readScopedStore(key, fallback) {
+  try {
+    if (shouldUseTabScopedStorage()) {
+      const raw = sessionStorage.getItem(`${SCOPED_SESSION_PREFIX}${key}`);
+      if (raw !== null) return JSON.parse(raw) ?? fallback;
+      return fallback;
+    }
+    if (typeof localStorage === 'undefined') return fallback;
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeScopedStore(key, serialized) {
+  if (shouldUseTabScopedStorage()) {
+    sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${key}`, serialized);
+    return;
+  }
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(key, serialized);
+  }
+}
+
 function escapePdfText(text) {
   return String(text || '')
     .replace(/[^\x20-\x7E]/g, ' ')
@@ -157,7 +218,7 @@ export const readKpiWorkflow = () => {
     drafts: {},
     adminOverrides: {},
     revisions: {},
-    ...read(KEY, { forms: [], submissions: {}, evidence: {}, drafts: {}, adminOverrides: {}, revisions: {} }),
+    ...readScopedStore(KEY, { forms: [], submissions: {}, evidence: {}, drafts: {}, adminOverrides: {}, revisions: {} }),
   };
   if (raw.evidence && typeof raw.evidence === 'object') {
     const upgradedEvidence = {};
@@ -171,22 +232,6 @@ export const readKpiWorkflow = () => {
 
 const NOTIF_KEY = 'prp_notifications_v1';
 const EMAIL_OUTBOX_KEY = 'prp_email_outbox_v1';
-
-function readActiveAccessToken() {
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      const tabToken = sessionStorage.getItem('performa_tab_token_v1')
-        || sessionStorage.getItem('performa_tab_access_token');
-      if (tabToken) return tabToken;
-    }
-    if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem('performa_access_token') || '';
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return '';
-}
 
 function resolveUnitKpiEntryPath(email, period, extraQuery = '') {
   const isSpi = String(email || '').trim().toLowerCase() === 'spi@itpln.ac.id';
@@ -581,13 +626,25 @@ export function addUnitEvidence(formId, user, metadata) {
     throw new Error('Bukti terkunci.');
   }
   const entry = buildValidatedEvidenceEntry(form, user, metadata);
-  write({
-    ...state,
-    evidence: {
-      ...state.evidence,
-      [key]: [...readUnitEvidence(formId, user.email, state), entry],
+  const nextClearedEvidence = (state._clearedEvidenceKeys || []).filter((k) => k !== key);
+  write(
+    {
+      ...state,
+      evidence: {
+        ...state.evidence,
+        [key]: [...readUnitEvidence(formId, user.email, state), entry],
+      },
+      _clearedEvidenceKeys: nextClearedEvidence,
     },
-  });
+    {
+      throwOnQuota: true,
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Bukti "${entry.label}" (${entry.indicatorId}) dilampirkan oleh unit`,
+        actor: user.email,
+      },
+    },
+  );
   return entry;
 }
 
@@ -614,13 +671,23 @@ export function addUnitEvidenceByAdmin(formId, targetEmail, actor, metadata) {
   entry.status = 'VERIFIED';
   entry.note = `Diunggah dan terverifikasi langsung oleh Admin (${actor?.name || 'Admin'})`;
   const key = submissionKey(form.id, normalizedEmail);
-  write({
-    ...state,
-    evidence: {
-      ...state.evidence,
-      [key]: [...readUnitEvidence(form.id, normalizedEmail, state), entry],
+  write(
+    {
+      ...state,
+      evidence: {
+        ...state.evidence,
+        [key]: [...readUnitEvidence(form.id, normalizedEmail, state), entry],
+      },
     },
-  });
+    {
+      throwOnQuota: true,
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Admin menambahkan bukti "${entry.label}" (${entry.indicatorId}) untuk ${normalizedEmail}`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
   return entry;
 }
 
@@ -746,14 +813,23 @@ export function updateUnitEvidenceByAdmin(formId, targetEmail, actor, evidenceId
     };
   }
 
-  write({
-    ...state,
-    evidence: {
-      ...state.evidence,
-      [key]: nextList,
+  write(
+    {
+      ...state,
+      evidence: {
+        ...state.evidence,
+        [key]: nextList,
+      },
+      submissions: nextSubmissions,
     },
-    submissions: nextSubmissions,
-  });
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Bukti "${updatedEntry.label}" untuk ${normalizedEmail} diperbarui oleh Admin`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 
   if (normalizedEmail) {
     dispatchWorkflowNotification({
@@ -781,13 +857,26 @@ export function removeUnitEvidenceByAdmin(formId, targetEmail, actor, evidenceId
   if (!form) throw new Error('Formulir KPI tidak ditemukan.');
   const key = submissionKey(form.id, targetEmail);
   const existing = readUnitEvidence(form.id, targetEmail, state);
-  write({
-    ...state,
-    evidence: {
-      ...state.evidence,
-      [key]: existing.filter((e) => e.id !== evidenceId),
+  const remaining = existing.filter((e) => e.id !== evidenceId);
+  write(
+    {
+      ...state,
+      evidence: {
+        ...state.evidence,
+        [key]: remaining,
+      },
+      _clearedEvidenceKeys: remaining.length === 0
+        ? [...new Set([...(state._clearedEvidenceKeys || []), key])]
+        : (state._clearedEvidenceKeys || []).filter((k) => k !== key),
     },
-  });
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Admin menghapus bukti (${evidenceId}) milik ${targetEmail}`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 }
 
 export function removeUnitEvidence(formId, user, evidenceId) {
@@ -806,13 +895,26 @@ export function removeUnitEvidence(formId, user, evidenceId) {
       throw new Error('Akun ini tidak memiliki hak menghapus bukti pada indikator milik PIC lain.');
     }
   }
-  write({
-    ...state,
-    evidence: {
-      ...state.evidence,
-      [key]: existing.filter((e) => e.id !== evidenceId),
+  const remaining = existing.filter((e) => e.id !== evidenceId);
+  write(
+    {
+      ...state,
+      evidence: {
+        ...state.evidence,
+        [key]: remaining,
+      },
+      _clearedEvidenceKeys: remaining.length === 0
+        ? [...new Set([...(state._clearedEvidenceKeys || []), key])]
+        : (state._clearedEvidenceKeys || []).filter((k) => k !== key),
     },
-  });
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Bukti "${target?.label || evidenceId}" dihapus oleh unit`,
+        actor: user.email,
+      },
+    },
+  );
 }
 
 export function reviewUnitEvidence(formId, email, evidenceId, status, note = '', actor) {
@@ -905,14 +1007,23 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
     ? (state.forms || []).map((f) => (f.id === formId ? { ...f, renbangValidatedFinal: false } : f))
     : state.forms;
 
-  write({
-    ...state,
-    forms: nextForms,
-    evidence: { ...state.evidence, [key]: next },
-    submissions: nextSubmissions,
-    drafts: nextDrafts,
-    revisions: nextRevisions,
-  });
+  write(
+    {
+      ...state,
+      forms: nextForms,
+      evidence: { ...state.evidence, [key]: next },
+      submissions: nextSubmissions,
+      drafts: nextDrafts,
+      revisions: nextRevisions,
+    },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Bukti "${reviewedEv.label}" (${email}) ditinjau: ${status}${trimmedNote ? ` (${trimmedNote})` : ''}`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 
   if (email) {
     const needsUnitAction = status === 'REJECTED' || status === 'NEEDS_REVISION';
@@ -973,43 +1084,38 @@ const pruneStateHistoryForQuota = (state) => {
 };
 
 const write = (state, options = {}) => {
+  const serialized = JSON.stringify(state);
   try {
-    localStorage.setItem(KEY, JSON.stringify(state));
+    writeScopedStore(KEY, serialized);
   } catch {
     try {
       const compactState = pruneStateHistoryForQuota(state);
-      localStorage.setItem(KEY, JSON.stringify(compactState));
+      writeScopedStore(KEY, JSON.stringify(compactState));
     } catch {
-      // Abaikan bila kuota penyimpanan browser tetap penuh
+      if (options.throwOnQuota) {
+        throw new Error('Penyimpanan lokal peramban penuh sehingga berkas tidak dapat disimpan secara lokal. Gunakan tautan Google Drive atau pastikan koneksi server aktif.');
+      }
+      // Abaikan bila kuota penyimpanan browser tetap penuh pada operasi latar belakang
     }
   }
-  if (!options.skipAudit) {
+  if (!options.skipAudit && options.auditEntry && typeof localStorage !== 'undefined') {
     const entries = read('prp_audit', []);
-    const latest = Object.values(state.submissions || {})
-      .flatMap((record) => record.history || [])
-      .sort((a, b) => b.at.localeCompare(a.at))[0];
-    const signature = latest
-      ? `${latest.at}:${latest.status}:${latest.note}`
-      : `forms:${state.forms.length}:evidence:${Object.values(state.evidence || {}).reduce((sum, list) => sum + (list?.length || 0), 0)}:drafts:${Object.keys(state.drafts || {}).length}`;
-    if (entries[0]?.workflowSignature !== signature) {
-      try {
-        localStorage.setItem(
-          'prp_audit',
-          JSON.stringify([
-            {
-              id: createId('audit'),
-              action: 'KPI_WORKFLOW',
-              detail: latest ? `${latest.from} -> ${latest.status}: ${latest.note}` : 'Distribusi, draf, atau bukti KPI diperbarui',
-              actor: latest?.actor?.email || 'Workflow KPI',
-              at: new Date().toISOString(),
-              workflowSignature: signature,
-            },
-            ...entries,
-          ].slice(0, 500)),
-        );
-      } catch {
-        // Abaikan kegagalan kuota pada log audit lokal
-      }
+    try {
+      localStorage.setItem(
+        'prp_audit',
+        JSON.stringify([
+          {
+            id: createId('audit'),
+            action: options.auditEntry.action || 'KPI_WORKFLOW',
+            detail: options.auditEntry.detail || 'Workflow KPI diperbarui',
+            actor: options.auditEntry.actor || 'Workflow KPI',
+            at: options.auditEntry.at || new Date().toISOString(),
+          },
+          ...(Array.isArray(entries) ? entries : []),
+        ].slice(0, 500)),
+      );
+    } catch {
+      // Abaikan kegagalan kuota pada log audit lokal
     }
   }
   if (typeof window !== 'undefined') {
@@ -1284,7 +1390,16 @@ export function syncPeriodMasterTable(sections, {
     localStorage.setItem('prp_periods', JSON.stringify(updatedPeriods));
   }
 
-  write({ ...state, forms: nextForms });
+  write(
+    { ...state, forms: nextForms },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Sinkronisasi Master Tabel KPI periode ${targetPeriod}`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
   publishKpiSections(normalized, {
     actor: actor?.email || 'Superadmin PRP',
     snapshot: true,
@@ -1334,37 +1449,63 @@ export function syncActiveKpiFormUnits(options = {}) {
   if (!units.length) return state.forms[state.forms.length - 1];
   const lastIdx = state.forms.length - 1;
   const latestForm = state.forms[lastIdx];
-  const existingMap = new Map((latestForm.units || []).map((u) => [u.email.toLowerCase(), u]));
-  let changed = false;
-  units.forEach((unit) => {
-    const prev = existingMap.get(unit.email);
-    if (!prev || JSON.stringify(prev.picCodes || []) !== JSON.stringify(unit.picCodes || [])) {
-      existingMap.set(unit.email, unit);
-      changed = true;
+  const activeByEmail = new Map(units.map((u) => [u.email.toLowerCase(), u]));
+  const nextUnits = [];
+  const seenEmails = new Set();
+
+  (latestForm.units || []).forEach((prevUnit) => {
+    const email = String(prevUnit?.email || '').trim().toLowerCase();
+    if (!email || seenEmails.has(email)) return;
+    const activeMatch = activeByEmail.get(email);
+    if (activeMatch) {
+      nextUnits.push(activeMatch);
+      seenEmails.add(email);
+      return;
+    }
+    const key = submissionKey(latestForm.id, email);
+    const hasRecordedData = Boolean(
+      state.submissions?.[key]
+      || state.drafts?.[key]
+      || (Array.isArray(state.evidence?.[key]) && state.evidence[key].length > 0),
+    );
+    if (hasRecordedData) {
+      nextUnits.push(prevUnit);
+      seenEmails.add(email);
     }
   });
-  if (!changed) return latestForm;
-  const updatedForm = { ...latestForm, units: [...existingMap.values()] };
+
+  units.forEach((unit) => {
+    const email = unit.email.toLowerCase();
+    if (!seenEmails.has(email)) {
+      nextUnits.push(unit);
+      seenEmails.add(email);
+    }
+  });
+
+  if (JSON.stringify(latestForm.units || []) === JSON.stringify(nextUnits)) return latestForm;
+  const updatedForm = { ...latestForm, units: nextUnits };
   const nextForms = state.forms.map((f, idx) => (idx === lastIdx ? updatedForm : f));
   write(
     { ...state, forms: nextForms },
-    { skipWorkflowEvent: Boolean(options.silent), skipAdminEvent: Boolean(options.silent), skipAudit: Boolean(options.silent) },
+    { skipWorkflowEvent: Boolean(options.silent), skipAdminEvent: Boolean(options.silent), skipAudit: true },
   );
   return updatedForm;
 }
 
 export function ensureDefaultKpiDistribution(defaultSections, period = String(new Date().getFullYear()), options = {}) {
+  const awaitingBootstrap = Boolean(readActiveAccessToken()) && !isTabBootstrappedForToken();
+  const effectiveSilent = Boolean(options.silent) || awaitingBootstrap;
   const writeOpts = {
-    skipWorkflowEvent: Boolean(options.silent),
-    skipAdminEvent: Boolean(options.silent),
-    skipAudit: Boolean(options.silent),
+    skipWorkflowEvent: effectiveSilent,
+    skipAdminEvent: effectiveSilent,
+    skipAudit: true,
   };
   const state = readKpiWorkflow();
   const defaultPicById = new Map(
     (defaultSections || []).flatMap((sec) => (sec.items || []).map((item) => [item.id, item])),
   );
   if (state.forms.length > 0) {
-    const synced = syncActiveKpiFormUnits(options) || state.forms[state.forms.length - 1];
+    const synced = syncActiveKpiFormUnits({ ...options, silent: effectiveSilent }) || state.forms[state.forms.length - 1];
     if (!synced || defaultPicById.size === 0) return synced;
     let hydratedAnyPic = false;
     const defaultD6 = defaultPicById.get('D_6');
@@ -1435,8 +1576,12 @@ export function ensureDefaultKpiDistribution(defaultSections, period = String(ne
     units,
     sentAt: new Date().toISOString(),
   };
+  // Saat sesi backend belum selesai bootstrap, jangan tulis/seed storage atau kirim push agar state pusat tidak tertimpa
+  if (awaitingBootstrap) {
+    return form;
+  }
   write({ ...state, forms: [form] }, writeOpts);
-  if (!published?.sections?.length && !options.silent) {
+  if (!published?.sections?.length && !effectiveSilent) {
     publishKpiSections(normalized, { actor: 'Sistem Inisialisasi PRP', snapshot: true, period, note: `Distribusi awal periode ${period}` });
   }
   return form;
@@ -1488,7 +1633,16 @@ export function distributeKpiForm(sections, { period = String(new Date().getFull
     nextForms = [...state.forms, form];
   }
 
-  write({ ...state, forms: nextForms });
+  write(
+    { ...state, forms: nextForms },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Formulir Evaluasi KPI periode ${cleanPeriod} didistribusikan`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
   publishKpiSections(normalized, { actor: actor?.email || 'Superadmin PRP', snapshot: true, period: cleanPeriod, note: `Distribusi periode ${cleanPeriod} (${form.id})` });
   dispatchWorkflowNotification({
     kind: 'STRUCTURE_SYNC',
@@ -1572,13 +1726,22 @@ export function saveAdminKpiOverride(formId, actor, { values = {}, notes = {} } 
     updatedByEmail: actor?.email || 'prp@itpln.ac.id',
   };
 
-  write({
-    ...state,
-    adminOverrides: {
-      ...(state.adminOverrides || {}),
-      [form.id]: overrideRecord,
+  write(
+    {
+      ...state,
+      adminOverrides: {
+        ...(state.adminOverrides || {}),
+        [form.id]: overrideRecord,
+      },
     },
-  });
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Override nilai/catatan Admin disimpan pada formulir ${form.period || form.id}`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 
   return overrideRecord;
 }
@@ -1751,12 +1914,21 @@ export function saveUnitKpiByAdmin(formId, targetEmail, actor, {
     }
   }
 
-  write({
-    ...state,
-    submissions: nextSubmissions,
-    drafts: nextDrafts,
-    adminOverrides: nextAdminOverrides,
-  });
+  write(
+    {
+      ...state,
+      submissions: nextSubmissions,
+      drafts: nextDrafts,
+      adminOverrides: nextAdminOverrides,
+    },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Admin memperbarui data unit ${targetUnit.name} (${statusTransition || resultRecord?.status || 'DRAFT'})`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 
   const actionDesc = trimmedNote
     ? `Admin memperbarui data unit ${targetUnit.name} (${trimmedNote}).`
@@ -1936,19 +2108,28 @@ export function saveKpiRevisionComment(formId, actor, {
     ? (state.forms || []).map((f) => (f.id === form.id ? { ...f, renbangValidatedFinal: false } : f))
     : state.forms;
 
-  write({
-    ...state,
-    forms: nextForms,
-    submissions: nextSubmissions,
-    drafts: nextDrafts,
-    revisions: {
-      ...(state.revisions || {}),
-      [form.id]: {
-        items: nextItems,
-        sections: nextSections,
+  write(
+    {
+      ...state,
+      forms: nextForms,
+      submissions: nextSubmissions,
+      drafts: nextDrafts,
+      revisions: {
+        ...(state.revisions || {}),
+        [form.id]: {
+          items: nextItems,
+          sections: nextSections,
+        },
       },
     },
-  });
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Catatan revisi Admin (${targetLabel}${columnTag}): ${trimmedComment || 'Diselesaikan'}`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 
   if (trimmedComment && !resolved) {
     const recipientEmails = [...affectedUnitEmails];
@@ -1999,12 +2180,14 @@ export function clearUnitKpiDraft(formId, user, { clearPendingEvidence = false }
   const nextDrafts = { ...(state.drafts || {}) };
   delete nextDrafts[key];
   const nextEvidence = { ...(state.evidence || {}) };
+  let clearedEvidenceKeys = [...(state._clearedEvidenceKeys || [])];
   if (clearPendingEvidence && Array.isArray(nextEvidence[key])) {
     const remaining = nextEvidence[key].filter((ev) => ev.status === 'VERIFIED');
     if (remaining.length > 0) {
       nextEvidence[key] = remaining;
     } else {
-      delete nextEvidence[key];
+      nextEvidence[key] = [];
+      clearedEvidenceKeys = [...new Set([...clearedEvidenceKeys, key])];
     }
   }
   write(
@@ -2012,6 +2195,8 @@ export function clearUnitKpiDraft(formId, user, { clearPendingEvidence = false }
       ...state,
       drafts: nextDrafts,
       evidence: nextEvidence,
+      _clearedDraftKeys: [...new Set([...(state._clearedDraftKeys || []), key])],
+      _clearedEvidenceKeys: clearedEvidenceKeys,
     },
     { skipAudit: true },
   );
@@ -2133,16 +2318,25 @@ export function resetUnitKpiByAdmin(formId, targetEmail, actor = null) {
 
   clearLocalEntryCacheForForm(formId, normalizedEmail);
 
-  write({
-    ...state,
-    forms: nextForms,
-    drafts: nextDrafts,
-    submissions: nextSubmissions,
-    evidence: nextEvidence,
-    revisions: nextRevisions,
-    adminOverrides: nextOverrides,
-    _deletedUnitKeys: [...new Set([...(state._deletedUnitKeys || []), key])],
-  });
+  write(
+    {
+      ...state,
+      forms: nextForms,
+      drafts: nextDrafts,
+      submissions: nextSubmissions,
+      evidence: nextEvidence,
+      revisions: nextRevisions,
+      adminOverrides: nextOverrides,
+      _deletedUnitKeys: [...new Set([...(state._deletedUnitKeys || []), key])],
+    },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Data KPI unit ${normalizedEmail} direset oleh Admin`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 }
 
 export function resetAllFormKpiData(formId, actor = null) {
@@ -2167,16 +2361,25 @@ export function resetAllFormKpiData(formId, actor = null) {
 
   clearLocalEntryCacheForForm(targetId, null);
 
-  write({
-    ...state,
-    forms: nextForms,
-    drafts: nextDrafts,
-    submissions: nextSubmissions,
-    evidence: nextEvidence,
-    adminOverrides: nextOverrides,
-    revisions: nextRevisions,
-    _fullFormResetIds: [...new Set([...(state._fullFormResetIds || []), targetId])],
-  });
+  write(
+    {
+      ...state,
+      forms: nextForms,
+      drafts: nextDrafts,
+      submissions: nextSubmissions,
+      evidence: nextEvidence,
+      adminOverrides: nextOverrides,
+      revisions: nextRevisions,
+      _fullFormResetIds: [...new Set([...(state._fullFormResetIds || []), targetId])],
+    },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Seluruh data KPI formulir ${targetId} direset oleh Admin`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 }
 
 export function saveUnitKpiDraft(formId, user, { values = {}, notes = {} } = {}) {
@@ -2250,6 +2453,7 @@ export function saveUnitKpiDraft(formId, user, { values = {}, notes = {} } = {})
         ...(state.drafts || {}),
         [key]: draft,
       },
+      _clearedDraftKeys: (state._clearedDraftKeys || []).filter((k) => k !== key),
     },
     { skipAudit: true, skipAdminEvent: true },
   );
@@ -2628,12 +2832,23 @@ export function submitUnitKpi(formId, user, values, options = {}) {
   const nextDrafts = { ...(state.drafts || {}) };
   delete nextDrafts[key];
 
-  write({
-    ...state,
-    drafts: nextDrafts,
-    evidence: { ...state.evidence, [key]: evidence },
-    submissions: { ...state.submissions, [key]: record },
-  });
+  write(
+    {
+      ...state,
+      drafts: nextDrafts,
+      evidence: { ...state.evidence, [key]: evidence },
+      submissions: { ...state.submissions, [key]: record },
+      _clearedDraftKeys: (state._clearedDraftKeys || []).filter((k) => k !== key),
+      _clearedEvidenceKeys: (state._clearedEvidenceKeys || []).filter((k) => k !== key),
+    },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `${previous?.status || 'DRAFT'} -> SUBMITTED: Dikirim unit ${record.unit || user.email} ke sistem pusat Admin`,
+        actor: user.email,
+      },
+    },
+  );
 
   dispatchWorkflowNotification({
     kind: 'SUBMISSION_STATUS',
@@ -2727,7 +2942,16 @@ export function reviewUnitKpi(formId, email, status, note = '', actor) {
     }
     return f;
   });
-  write({ ...state, drafts: nextDrafts, forms: nextForms, submissions: { ...state.submissions, [key]: next } });
+  write(
+    { ...state, drafts: nextDrafts, forms: nextForms, submissions: { ...state.submissions, [key]: next } },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `${record.status} -> ${status}: ${note.trim() || `Status unit ${record.unit || email} diperbarui`}`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 
   if (email) {
     const isRev = ['NEEDS_REVISION', 'REJECTED'].includes(status);
@@ -2811,15 +3035,24 @@ export function unapproveUnitKpi(formId, email, note = '', actor) {
       : f
   ));
 
-  write({
-    ...state,
-    forms: nextForms,
-    drafts: nextDrafts,
-    submissions: {
-      ...(state.submissions || {}),
-      [key]: next,
+  write(
+    {
+      ...state,
+      forms: nextForms,
+      drafts: nextDrafts,
+      submissions: {
+        ...(state.submissions || {}),
+        [key]: next,
+      },
     },
-  });
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `${record.status} -> NEEDS_REVISION: Batal Sahkan oleh Admin (${record.unit || normalizedEmail})`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 
   if (normalizedEmail) {
     dispatchWorkflowNotification({
@@ -3039,12 +3272,23 @@ export function setRenbangFinalValidation(formId, isValidated, actor, { approveA
   delete updatedForm.renbangValidationSummary;
 
   const nextForms = state.forms.map((f) => (f.id === form.id ? updatedForm : f));
-  write({
-    ...state,
-    forms: nextForms,
-    submissions: nextSubmissions,
-    evidence: nextEvidence,
-  });
+  write(
+    {
+      ...state,
+      forms: nextForms,
+      submissions: nextSubmissions,
+      evidence: nextEvidence,
+    },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: isValidated
+          ? `Validasi Final 100% Renbang disahkan (Periode ${form.period})`
+          : `Validasi Final Renbang dibuka kembali (Periode ${form.period})`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
 
   dispatchWorkflowNotification({
     kind: 'WORKFLOW',
@@ -3070,7 +3314,7 @@ function spiActorGuard() {
 }
 
 export function readSpiAuditStore() {
-  const raw = read(SPI_AUDIT_KEY, { records: {}, byForm: {}, updatedAt: null });
+  const raw = readScopedStore(SPI_AUDIT_KEY, { records: {}, byForm: {}, updatedAt: null });
   const recordsMap = (raw && typeof raw.records === 'object' && Object.keys(raw.records).length > 0)
     ? raw.records
     : (raw && typeof raw.byForm === 'object' ? raw.byForm : {});
@@ -3125,7 +3369,7 @@ function writeSpiAuditRecord(nextRecord, actor, auditDetail) {
     updatedAt: nextRecord.updatedAt,
   };
   try {
-    localStorage.setItem(SPI_AUDIT_KEY, JSON.stringify(nextStore));
+    writeScopedStore(SPI_AUDIT_KEY, JSON.stringify(nextStore));
   } catch {
     // Abaikan kegagalan kuota penyimpanan lokal
   }

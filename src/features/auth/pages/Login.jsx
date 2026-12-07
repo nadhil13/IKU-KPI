@@ -48,7 +48,10 @@ export default function Login() {
         setServerMeta((prev) => ({ ...prev, checked: true, connected: false }));
       }
     });
-    const refresh = () => setUsersRevision((n) => n + 1);
+    const refresh = (event) => {
+      if (event?.type === 'storage' && event.key && !['prp_users', 'prp_system_config'].includes(event.key)) return;
+      setUsersRevision((n) => n + 1);
+    };
     window.addEventListener('prp-admin-updated', refresh);
     window.addEventListener('storage', refresh);
     return () => {

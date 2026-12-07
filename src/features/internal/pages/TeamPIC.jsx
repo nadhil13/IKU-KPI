@@ -7,6 +7,8 @@ import HorizontalTableViewport from '../../../shared/components/HorizontalTableV
 import { runArchitecturalMotion } from '../../../lib/smoothScroll';
 import { MASTER_KPI_PICS, extractPicCodeFromOrgEntry } from '../../kpi/kpiSchema';
 import { readOrganization, saveOrganization } from '../adminStore';
+import { syncActiveKpiFormUnits } from '../../kpi/kpiWorkflowStore';
+import { flushPendingStorePushNow } from '../../../lib/realtimeSync';
 import './TeamPIC.css';
 
 const TYPES = { units: 'Unit Kerja', faculties: 'Fakultas', bureaus: 'Biro', teams: 'Tim Kerja' };
@@ -215,6 +217,7 @@ export default function TeamPIC() {
       addedCount += 1;
     });
     saveOrganization(next, currentUser?.email || currentUser?.name || 'Admin');
+    flushPendingStorePushNow().catch(() => undefined);
     setOrganization(next);
     setMessage(
       addedCount > 0
@@ -272,6 +275,8 @@ export default function TeamPIC() {
     };
     try {
       saveOrganization(next, currentUser.email || currentUser.name);
+      syncActiveKpiFormUnits();
+      flushPendingStorePushNow().catch(() => undefined);
       setOrganization(next);
       setEditor(null);
       setMessage(editingKey ? 'Struktur organisasi & kode PIC berhasil diperbarui.' : 'Entitas organisasi & kode PIC baru berhasil ditambahkan.');
@@ -304,6 +309,8 @@ export default function TeamPIC() {
     };
     try {
       saveOrganization(next, currentUser.email || currentUser.name);
+      syncActiveKpiFormUnits();
+      flushPendingStorePushNow().catch(() => undefined);
       setOrganization(next);
       if (editingKey === keyOf(pendingDelete)) setEditor(null);
       setPendingDelete(null);

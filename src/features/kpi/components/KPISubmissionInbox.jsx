@@ -41,8 +41,9 @@ import {
 import { computeKpiItem, formatIndonesianNumber, getKpiAchievementMeta, resolveItemPicRoles } from '../kpiSchema';
 import { downloadKpiExcelViaBackend, downloadKpiPdfViaBackend } from '../../../lib/reportClient';
 import { uploadEvidenceFileToServer, downloadProtectedEvidenceFile, hasEvidenceBinary, normalizeEvidenceMimeType } from '../../../lib/evidenceClient';
-import { flushPendingStorePushNow } from '../../../lib/realtimeSync';
+import { fetchAuditFromBackend, flushPendingStorePushNow } from '../../../lib/realtimeSync';
 import { readAudit } from '../../internal/adminStore';
+import { readMergedUsers } from '../../auth/authAccounts';
 
 const labels = {
   EMPTY: 'Belum mengirim',
@@ -91,6 +92,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
   const reviewModalCardRef = useRef(null);
   const [state, setState] = useState(readKpiWorkflow);
   const [auditTick, setAuditTick] = useState(0);
+  const [serverAuditEntries, setServerAuditEntries] = useState([]);
+  const [showAllInboxAudit, setShowAllInboxAudit] = useState(false);
   const [localSelected, setLocalSelected] = useState(null);
   const [previewDoc, setPreviewDoc] = useState(null);
   const [showIntegratedSheet, setShowIntegratedSheet] = useState(false);
@@ -171,13 +174,42 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     [latestForm, state],
   );
 
+  useEffect(() => {
+    let active = true;
+    fetchAuditFromBackend({ limit: 80 })
+      .then((res) => {
+        if (active && res?.ok && Array.isArray(res.entries)) {
+          setServerAuditEntries(res.entries);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [auditTick]);
+
+  const activeUserEmails = useMemo(() => {
+    void auditTick;
+    return new Set(
+      readMergedUsers()
+        .filter((u) => u?.email && u.status !== 'Nonaktif')
+        .map((u) => String(u.email).trim().toLowerCase()),
+    );
+  }, [auditTick]);
+
   const kpiAuditEntries = useMemo(() => {
     void auditTick;
-    const all = readAudit();
-    return all
-      .filter((entry) => /KPI|DISTRIBUSI|PUBLIKASI|VALIDASI|ORGANISASI/i.test(String(entry.action || '')))
-      .slice(0, 12);
-  }, [auditTick]);
+    const byId = new Map();
+    [...serverAuditEntries, ...readAudit()].forEach((entry) => {
+      if (entry?.id && !byId.has(entry.id)) {
+        byId.set(entry.id, entry);
+      }
+    });
+    const matched = [...byId.values()]
+      .filter((entry) => /KPI|EVIDENCE|DISTRIBUSI|PUBLIKASI|VALIDASI|ORGANISASI|PERIODE/i.test(String(entry.action || '')))
+      .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+    return showAllInboxAudit ? matched.slice(0, 60) : matched.slice(0, 15);
+  }, [auditTick, serverAuditEntries, showAllInboxAudit]);
 
   const form = state.forms.find((f) => f.id === selected?.formId);
   const record = selected && readUnitSubmission(selected.formId, selected.email, state);
@@ -688,7 +720,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 {resolvedBoardMode === 'confirmed' ? 'Skor Final Terkonfirmasi' : 'Skor Institusi (Progres Live)'}
               </div>
               <div style={{ fontSize: '1.35rem', fontWeight: 800, fontFamily: 'Outfit, sans-serif', color: '#072534', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}>
-                {formatIndonesianNumber(activeBoard.totalScore, 2)} <span style={{ fontSize: '0.82rem', color: '#475569', fontWeight: 600 }}>/ 100 Poin</span>
+                {`${formatIndonesianNumber(activeBoard.totalScore, 2)} `}
+                <span style={{ fontSize: '0.82rem', color: '#475569', fontWeight: 600 }}>/ 100 Poin</span>
               </div>
             </div>
 
@@ -1104,7 +1137,16 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
           .reverse()
           .filter((f) => !/\b2027\b/.test(String(f.period || '')) && (selectedPeriod === 'ALL' || doesFormMatchPeriod(f, selectedPeriod)))
           .map((f) => {
-          const unitEntries = f.units
+          const visibleFormUnits = (f.units || []).filter((u) => {
+            const em = String(u?.email || '').trim().toLowerCase();
+            if (!em) return false;
+            if (activeUserEmails.has(em)) return true;
+            const hasSub = Boolean(readUnitSubmission(f.id, em, state));
+            const hasDraft = Boolean(readUnitDraft(f.id, em, state));
+            const hasEv = readUnitEvidence(f.id, em, state).length > 0;
+            return hasSub || hasDraft || hasEv;
+          });
+          const unitEntries = visibleFormUnits
             .filter((u) => `${u.name} ${u.email} ${(u.picCodes || []).join(' ')} ${f.period}`.toLowerCase().includes(search.toLowerCase()))
             .map((u) => {
               const r = readUnitSubmission(f.id, u.email, state);
@@ -1138,7 +1180,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             })
             .filter(Boolean);
 
-          const allUnitMetrics = f.units.map((u) => {
+          const allUnitMetrics = visibleFormUnits.map((u) => {
             const isSpiUnit = u.email?.toLowerCase() === 'spi@itpln.ac.id';
             const assignedCount = getEditableItemsForUser(f, {
               role: isSpiUnit ? 'spi' : 'kpi_only',
@@ -1160,8 +1202,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               </h3>
               <span className="ent-badge">
                 {coPicOnlyTotal > 0
-                  ? `${primaryUnitTotal} Unit PIC Utama · ${coPicOnlyTotal} Unit Co-PIC (${f.units.length} Total Akun)`
-                  : `${f.units.length} akun unit/PIC terdaftar`}
+                  ? `${primaryUnitTotal} Unit PIC Utama · ${coPicOnlyTotal} Unit Co-PIC (${visibleFormUnits.length} Total Akun)`
+                  : `${visibleFormUnits.length} akun unit/PIC terdaftar`}
               </span>
             </div>
 
@@ -1390,10 +1432,21 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             <h2>Rekap Audit Trail KPI Terpusat</h2>
             <span>Jejak aktivitas pengiriman unit, verifikasi bukti dukung, perubahan struktur tabel, dan aturan validasi PRP</span>
           </div>
-          <Link to="/internal/admin/governance?tab=audit" className="gov-button" style={{ textDecoration: 'none' }}>
-            <History size={14} />
-            <span>Buka Log Audit Lengkap</span>
-          </Link>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {kpiAuditEntries.length >= 15 && (
+              <button
+                type="button"
+                className="gov-button"
+                onClick={() => setShowAllInboxAudit((prev) => !prev)}
+              >
+                <span>{showAllInboxAudit ? 'Ringkas (15 Terbaru)' : 'Muat Lebih Banyak'}</span>
+              </button>
+            )}
+            <Link to="/internal/admin/governance?tab=audit" className="gov-button" style={{ textDecoration: 'none' }}>
+              <History size={14} />
+              <span>Buka Log Audit Lengkap</span>
+            </Link>
+          </div>
         </div>
         {kpiAuditEntries.length === 0 ? (
           <div className="gov-placeholder">Belum ada rekaman aktivitas workflow KPI pada sesi ini.</div>
@@ -2470,6 +2523,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                         setSavedNotice(`Pengesahan unit ${target.email} dibatalkan dan ditarik dari SPI.`);
                       } else {
                         reviewUnitKpi(target.formId, target.email, target.status, target.nextNote, currentUser);
+                        setSavedNotice(`Status unit ${target.email} diperbarui ke ${labels[target.status] || target.status}.`);
                       }
                       setAdminUnitEdits(null);
                     });

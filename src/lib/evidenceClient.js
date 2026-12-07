@@ -233,15 +233,45 @@ export async function resolveProtectedEvidenceBlobUrl(ev, signal = undefined) {
   if (isServerStoredEvidence(ev)) {
     const apiPath = getEvidenceApiPath(ev);
     const token = readTabAccessToken();
-    const res = await fetch(apiUrl(apiPath), {
-      method: 'GET',
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        'X-Tab-Isolated': '1',
-      },
-      cache: 'no-store',
-      signal,
-    });
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => timeoutController.abort();
+    if (signal) {
+      if (signal.aborted) {
+        timeoutController.abort();
+      } else {
+        signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    const timeoutId = typeof window !== 'undefined'
+      ? window.setTimeout(() => {
+          timedOut = true;
+          timeoutController.abort();
+        }, 15000)
+      : setTimeout(() => {
+          timedOut = true;
+          timeoutController.abort();
+        }, 15000);
+    let res;
+    try {
+      res = await fetch(apiUrl(apiPath), {
+        method: 'GET',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'X-Tab-Isolated': '1',
+        },
+        cache: 'no-store',
+        signal: timeoutController.signal,
+      });
+    } catch (err) {
+      if (timedOut) {
+        throw new Error('Waktu muat berkas bukti dari server habis (15 detik). Silakan coba lagi atau gunakan tombol Unduh Berkas.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutId);
+      if (signal) signal.removeEventListener('abort', onExternalAbort);
+    }
     if (!res.ok) {
       let errMsg = `Gagal memuat berkas bukti dari server (HTTP ${res.status}).`;
       try {

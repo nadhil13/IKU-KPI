@@ -86,18 +86,32 @@ export default function AdminPRPDashboard() {
   useEffect(() => {
     const sections = readPublishedKpiConfig()?.sections || normalizeKpiSections(KPI_SECTIONS_CONFIG);
     ensureDefaultKpiDistribution(sections, '2026', { silent: true });
+    const RELEVANT_KEYS = new Set([
+      'prp_kpi_distribution_v1',
+      'prp_kpi_config',
+      'prp_periods',
+      'prp_users',
+      'prp_system_config',
+      'prp_notifications_v1',
+      'prp_audit',
+    ]);
     const update = () => refresh((value) => value + 1);
+    const onStorage = (event) => {
+      if (!event?.key || RELEVANT_KEYS.has(event.key)) {
+        update();
+      }
+    };
     const events = [
-      'storage',
-      'focus',
       'prp-admin-updated',
       'prp-kpi-workflow-updated',
       'prp-kpi-config-updated',
     ];
     events.forEach((event) => window.addEventListener(event, update));
+    window.addEventListener('storage', onStorage);
     const offNotif = subscribeNotifications(update);
     return () => {
       events.forEach((event) => window.removeEventListener(event, update));
+      window.removeEventListener('storage', onStorage);
       offNotif();
     };
   }, []);
@@ -419,7 +433,6 @@ export default function AdminPRPDashboard() {
       heroSelector: '.prp-meta-strip, .prp-mast-sub',
       lineSelector: '.prp-keyline',
       revealGroups: [{ selector: '.exec-anim-block', stagger: 0.055 }],
-      odometerSelector: '.prp-exec-odometer',
       instantVisible: true,
     });
   }, [selectedPeriodId]);

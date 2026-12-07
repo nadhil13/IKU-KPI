@@ -2129,3 +2129,246 @@ test('Regresi Putaran 1 & 2 (B1-B8, Temuan 1-6): Multi-unit bukti PNG/PDF/Drive,
     }
   }
 });
+
+test('Regresi Revisi A1-A3, C2, C5, D5: anti-reseed login, persistensi POST /api/v1/users + monogram QAT + lifecycle akun, hapus orphan form.units, & pratinjau SPI tanpa X-Frame-Options: DENY', async () => {
+  const { KPI_SECTIONS_CONFIG } = await import('../src/features/kpi/kpiTemplateConfig.js');
+  const tmpUploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-qa-rev-'));
+  const prevUploadsDir = process.env.PERFORMA_UPLOADS_DIR;
+  process.env.PERFORMA_UPLOADS_DIR = tmpUploadsDir;
+  closeDatabase();
+  getDatabase(':memory:');
+
+  const loginToken = async (email, password = 'password') => {
+    const res = await invokeApi('POST', '/api/v1/auth/login', { body: { email, password } });
+    assert.equal(res.status, 200, `Login ${email} gagal: ${JSON.stringify(res.json)}`);
+    return res.json.accessToken;
+  };
+
+  try {
+    const adminToken = await loginToken('admin@itpln.ac.id');
+    const bkuToken = await loginToken('bku@itpln.ac.id');
+    const bagToken = await loginToken('bag@itpln.ac.id');
+    const spiToken = await loginToken('spi@itpln.ac.id');
+
+    // 1. Seed formulir kanonis form_mw9mskoq_d481h (2026) + unggah PDF BKU dengan periode "2025/2026"
+    const pdfPayload = `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n').toString('base64')}`;
+    const bkuUpload = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: bkuToken,
+      body: {
+        dataUrl: pdfPayload,
+        fileName: 'bukti-bku-a5.pdf',
+        period: '2025/2026',
+        unitCode: 'BKU',
+        indicatorId: 'A_5',
+      },
+    });
+    assert.equal(bkuUpload.status, 201);
+    const bkuFileId = bkuUpload.json.file.fileId;
+
+    const canonicalFormId = 'form_mw9mskoq_d481h';
+    const seedRes = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            forms: [{
+              id: canonicalFormId,
+              version: 1,
+              period: '2026',
+              sections: KPI_SECTIONS_CONFIG,
+              units: [
+                { email: 'bku@itpln.ac.id', name: 'Biro Keuangan', picCodes: ['BKU'] },
+                { email: 'bag@itpln.ac.id', name: 'Biro Anggaran', picCodes: ['BAG'] },
+                { email: 'prp.unit@itpln.ac.id', name: 'Unit PRP', picCodes: ['PRP'] },
+                { email: 'spi@itpln.ac.id', name: 'SPI', picCodes: ['SPI'] },
+              ],
+            }],
+            submissions: {
+              [`${canonicalFormId}:bku@itpln.ac.id`]: {
+                formId: canonicalFormId,
+                email: 'bku@itpln.ac.id',
+                unit: 'Biro Keuangan',
+                picCodes: ['BKU'],
+                status: 'LOCKED',
+                values: { a_5_num: '89', a_5_den: '100' },
+                totalScore: 2,
+                reviewedAt: new Date().toISOString(),
+                history: [{ from: 'APPROVED', status: 'LOCKED', at: new Date().toISOString(), note: 'Kunci final BKU' }],
+              },
+            },
+            evidence: {
+              [`${canonicalFormId}:bku@itpln.ac.id`]: [{
+                id: 'ev_bku_a5',
+                indicatorId: 'A_5',
+                kind: 'file',
+                label: 'Bukti A.5 BKU',
+                fileId: bkuFileId,
+                fileUrl: `/api/v1/evidence/file/${bkuFileId}`,
+                fileName: 'bukti-bku-a5.pdf',
+                mimeType: 'application/pdf',
+                status: 'VERIFIED',
+              }],
+            },
+            drafts: {
+              [`${canonicalFormId}:bag@itpln.ac.id`]: {
+                formId: canonicalFormId,
+                email: 'bag@itpln.ac.id',
+                values: { d_1_date: '2026-12-01' },
+                notes: {},
+                updatedAt: new Date().toISOString(),
+              },
+            },
+            adminOverrides: {
+              [canonicalFormId]: { formId: canonicalFormId, values: { a_5_num: '89' }, notes: {} },
+            },
+            revisions: {},
+          },
+        },
+      },
+    });
+    assert.equal(seedRes.status, 200);
+
+    // 2. A1: Cold-start seed push form_kpi_2026 dari Admin dan push kosong dari BAG/PRP TIDAK BOLEH menghapus BKU LOCKED atau draf BAG
+    const coldAdminSeedPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            forms: [{
+              id: 'form_kpi_2026',
+              version: 1,
+              period: '2026',
+              sections: KPI_SECTIONS_CONFIG,
+              units: [{ email: 'bku@itpln.ac.id', name: 'Biro Keuangan', picCodes: ['BKU'] }],
+            }],
+            submissions: {},
+            evidence: {},
+            drafts: {},
+          },
+        },
+      },
+    });
+    assert.equal(coldAdminSeedPush.status, 200);
+
+    const bagColdEmptyPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: bagToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            forms: [{ id: canonicalFormId, period: '2026', sections: KPI_SECTIONS_CONFIG }],
+            submissions: {},
+            evidence: {},
+            drafts: {},
+          },
+        },
+      },
+    });
+    assert.equal(bagColdEmptyPush.status, 200);
+
+    // Login berulang sebagai BAG, PRP, SPI, Admin -> BKU wajib tetap LOCKED di form_mw9mskoq_d481h
+    await loginToken('bag@itpln.ac.id');
+    await loginToken('prp.unit@itpln.ac.id');
+    await loginToken('spi@itpln.ac.id');
+    const freshAdminToken = await loginToken('admin@itpln.ac.id');
+    const adminBootAfterLogins = await invokeApi('GET', '/api/v1/bootstrap', { token: freshAdminToken });
+    const persistedWf = adminBootAfterLogins.json.stores.prp_kpi_distribution_v1;
+    assert.equal(persistedWf.forms[0].id, canonicalFormId);
+    assert.equal(persistedWf.submissions[`${canonicalFormId}:bku@itpln.ac.id`]?.status, 'LOCKED');
+    assert.equal(persistedWf.evidence[`${canonicalFormId}:bku@itpln.ac.id`]?.length, 1);
+    assert.equal(persistedWf.drafts[`${canonicalFormId}:bag@itpln.ac.id`]?.values?.d_1_date, '2026-12-01');
+    assert.equal(persistedWf.adminOverrides?.[canonicalFormId]?.values?.a_5_num, '89');
+
+    // 3. C2: SPI mempratinjau PDF bukti BKU yang sudah LOCKED (periode 2025/2026 vs 2026) -> 200 OK & tanpa X-Frame-Options: DENY
+    const spiPreviewRes = await invokeApi('GET', `/api/v1/evidence/file/${bkuFileId}`, { token: spiToken });
+    assert.equal(spiPreviewRes.status, 200);
+    assert.ok(String(spiPreviewRes.headers['content-type'] || '').includes('application/pdf'));
+    assert.notEqual(String(spiPreviewRes.headers['x-frame-options'] || '').toUpperCase(), 'DENY');
+
+    // 4. A2 + D5 + C5: Admin membuat akun qatest@itpln.ac.id (PIC QAT) via POST /api/v1/users -> monogram QAT, login, ganti sandi, nonaktif, aktifkan, hapus & pangkas orphan form.units
+    const createQaUser = await invokeApi('POST', '/api/v1/users', {
+      token: freshAdminToken,
+      body: {
+        name: 'Unit QA Test',
+        unit: 'Unit Pengujian QA',
+        email: 'qatest@itpln.ac.id',
+        password: 'QaPassword123!',
+        role: 'kpi_only',
+        picCodes: ['QAT'],
+        status: 'Aktif',
+        avatar: 'PIC',
+      },
+    });
+    assert.equal(createQaUser.status, 201);
+    assert.equal(createQaUser.json.ok, true);
+    assert.equal(createQaUser.json.created, true);
+    assert.equal(createQaUser.json.user.avatar, 'QAT', 'D5: Monogram akun baru harus otomatis diturunkan dari kode PIC (QAT), bukan PIC');
+
+    // Tersedia langsung di /api/v1/public/meta (halaman login)
+    const metaAfterCreate = await invokeApi('GET', '/api/v1/public/meta');
+    assert.equal(metaAfterCreate.status, 200);
+    assert.ok(metaAfterCreate.json.units.some((u) => u.email === 'qatest@itpln.ac.id' && u.avatar === 'QAT'));
+
+    // Login berhasil memakai qatest@itpln.ac.id
+    const qaToken = await loginToken('qatest@itpln.ac.id', 'QaPassword123!');
+    assert.ok(qaToken);
+
+    // Ganti sandi sendiri -> sandi baru berhasil, sandi lama gagal 401
+    const changePwRes = await invokeApi('POST', '/api/v1/auth/password', {
+      token: qaToken,
+      body: { currentPassword: 'QaPassword123!', newPassword: 'QaNewPassword456!' },
+    });
+    assert.equal(changePwRes.status, 200);
+    const oldPwLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'qatest@itpln.ac.id', password: 'QaPassword123!' },
+    });
+    assert.equal(oldPwLogin.status, 401);
+    const newPwLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'qatest@itpln.ac.id', password: 'QaNewPassword456!' },
+    });
+    assert.equal(newPwLogin.status, 200);
+
+    // Nonaktifkan akun -> login ditolak 401, lalu aktifkan kembali -> login berhasil 200
+    const deactivateRes = await invokeApi('POST', '/api/v1/users', {
+      token: freshAdminToken,
+      body: { email: 'qatest@itpln.ac.id', name: 'Unit QA Test', unit: 'Unit Pengujian QA', role: 'kpi_only', picCodes: ['QAT'], status: 'Nonaktif' },
+    });
+    assert.equal(deactivateRes.status, 200);
+    const blockedLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'qatest@itpln.ac.id', password: 'QaNewPassword456!' },
+    });
+    assert.equal(blockedLogin.status, 403);
+
+    const reactivateRes = await invokeApi('POST', '/api/v1/users', {
+      token: freshAdminToken,
+      body: { email: 'qatest@itpln.ac.id', name: 'Unit QA Test', unit: 'Unit Pengujian QA', role: 'kpi_only', picCodes: ['QAT'], status: 'Aktif' },
+    });
+    assert.equal(reactivateRes.status, 200);
+    const restoredLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'qatest@itpln.ac.id', password: 'QaNewPassword456!' },
+    });
+    assert.equal(restoredLogin.status, 200);
+
+    // Hapus akun qatest@itpln.ac.id -> hilang dari users & terpangkas dari form.units (nol entitas yatim C5)
+    const deleteQaRes = await invokeApi('DELETE', '/api/v1/users/qatest@itpln.ac.id', { token: freshAdminToken });
+    assert.equal(deleteQaRes.status, 200);
+    const adminBootAfterDelete = await invokeApi('GET', '/api/v1/bootstrap', { token: freshAdminToken });
+    const unitsAfterDelete = adminBootAfterDelete.json.stores.prp_kpi_distribution_v1.forms[0].units || [];
+    assert.equal(unitsAfterDelete.some((u) => u.email === 'qatest@itpln.ac.id'), false, 'C5: Akun QAT terhapus wajib terpangkas dari form.units');
+    assert.equal(adminBootAfterDelete.json.users.some((u) => u.email === 'qatest@itpln.ac.id'), false);
+
+    assert.equal(verifyAuditChain().valid, true);
+  } finally {
+    if (prevUploadsDir === undefined) {
+      delete process.env.PERFORMA_UPLOADS_DIR;
+    } else {
+      process.env.PERFORMA_UPLOADS_DIR = prevUploadsDir;
+    }
+    closeDatabase();
+    getDatabase(':memory:');
+    try {
+      fs.rmSync(tmpUploadsDir, { recursive: true, force: true });
+    } catch {
+      // Abaikan file lock sementara di Windows
+    }
+  }
+});

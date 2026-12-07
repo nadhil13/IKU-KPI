@@ -116,8 +116,9 @@ export default function InternalLayout() {
 
   useEffect(() => subscribeRealtimeStatus(setRtStatus), []);
   useEffect(() => subscribePwaState(setPwaState), []);
+  const currentUserEmail = currentUser?.email || '';
   useEffect(() => {
-    if (!currentUser) return undefined;
+    if (!currentUserEmail) return undefined;
     initPwaAndNotifications((targetUrl) => {
       if (targetUrl) navigate(targetUrl);
     });
@@ -126,7 +127,7 @@ export default function InternalLayout() {
     return () => {
       unbindGesture();
     };
-  }, [currentUser, navigate]);
+  }, [currentUserEmail, navigate]);
 
   const layoutRef = useRef(null);
   const navScrollRef = useRef(null);
@@ -155,32 +156,53 @@ export default function InternalLayout() {
     if (scrollProgressRef.current) gsap.set(scrollProgressRef.current, { scaleX: 0 });
   }, [location.pathname, location.search]);
 
-  // Scroll progress hairline
+  // Scroll progress hairline berbasis rAF tanpa menumpuk tween GSAP per scroll event
   useEffect(() => {
     const scroller = scrollWrapperRef.current;
     if (!scroller) return undefined;
-    const onScroll = () => {
+    let rafId = 0;
+    const syncBar = () => {
+      rafId = 0;
       if (!scrollProgressRef.current) return;
       const max = scroller.scrollHeight - scroller.clientHeight;
       const ratio = max > 8 ? Math.min(1, Math.max(0, scroller.scrollTop / max)) : 0;
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        gsap.set(scrollProgressRef.current, { scaleX: ratio });
-      } else {
-        gsap.to(scrollProgressRef.current, { scaleX: ratio, duration: 0.16, ease: 'power2.out', overwrite: 'auto' });
-      }
+      scrollProgressRef.current.style.transform = `scaleX(${ratio})`;
+    };
+    const onScroll = () => {
+      if (!rafId) rafId = requestAnimationFrame(syncBar);
     };
     scroller.addEventListener('scroll', onScroll, { passive: true });
-    return () => scroller.removeEventListener('scroll', onScroll);
+    return () => {
+      scroller.removeEventListener('scroll', onScroll);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, [hasAuthenticatedUser]);
 
-  // Live telemetry listener
+  // Live telemetry listener (saring event storage agar heartbeat sesi 20 detik tidak memicu re-render massal)
   useEffect(() => {
+    const RELEVANT_STORAGE_KEYS = new Set([
+      'prp_notifications_v1',
+      'prp_email_outbox_v1',
+      'prp_kpi_distribution_v1',
+      'prp_spi_audit_v1',
+      'prp_audit',
+      'prp_users',
+      'prp_system_config',
+      'prp_periods',
+    ]);
     const bump = () => setTelemetryTick((v) => v + 1);
-    const events = ['storage', 'prp-admin-updated', 'prp-kpi-workflow-updated', 'prp-spi-audit-updated', 'prp-notifications-updated'];
+    const onStorage = (event) => {
+      if (!event?.key || RELEVANT_STORAGE_KEYS.has(event.key)) {
+        bump();
+      }
+    };
+    const events = ['prp-admin-updated', 'prp-kpi-workflow-updated', 'prp-spi-audit-updated', 'prp-notifications-updated'];
     events.forEach((ev) => window.addEventListener(ev, bump));
+    window.addEventListener('storage', onStorage);
     const unsubNotif = subscribeNotifications(bump);
     return () => {
       events.forEach((ev) => window.removeEventListener(ev, bump));
+      window.removeEventListener('storage', onStorage);
       unsubNotif();
     };
   }, []);
@@ -415,7 +437,7 @@ export default function InternalLayout() {
   }, [currentUser, currentUser?.role, syncActiveLaser]);
 
   useEffect(() => {
-    if (!currentUser || !showPRP || !layoutRef.current) return undefined;
+    if (!hasAuthenticatedUser || !showPRP || !layoutRef.current) return undefined;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const ctx = gsap.context(() => {
       if (prpChevronRef.current) {
@@ -446,10 +468,10 @@ export default function InternalLayout() {
       }
     }, layoutRef.current);
     return () => ctx.revert();
-  }, [currentUser, prpTreeOpen, showPRP, syncActiveLaser]);
+  }, [hasAuthenticatedUser, prpTreeOpen, showPRP, syncActiveLaser]);
 
   useEffect(() => {
-    if (!currentUser) return undefined;
+    if (!hasAuthenticatedUser) return undefined;
     requestAnimationFrame(syncActiveLaser);
     prevRouteScopeRef.current = `${location.pathname}|${effectiveWorkspace}`;
 
@@ -489,10 +511,10 @@ export default function InternalLayout() {
       cancelAnimationFrame(raf);
       if (laserTl) laserTl.kill();
     };
-  }, [currentUser, location.pathname, location.search, effectiveWorkspace, syncActiveLaser]);
+  }, [hasAuthenticatedUser, location.pathname, location.search, effectiveWorkspace, syncActiveLaser]);
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate('/login');
   };
 

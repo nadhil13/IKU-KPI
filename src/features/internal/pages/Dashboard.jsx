@@ -604,7 +604,6 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
         { selector: '.dash-anim-card', stagger: 0.055 },
         { selector: '.dash-anim-section', stagger: 0.06 },
       ],
-      odometerSelector: '.dash-unit-odometer',
       instantVisible: true,
     });
   }, [resolvedMode, effectiveYear, hasUnitAnalytics]);

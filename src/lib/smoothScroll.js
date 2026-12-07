@@ -596,6 +596,7 @@ export function runArchitecturalMotion(rootEl, config = {}) {
 
       if (odometerSelector) {
         const counters = gsap.utils.toArray(odometerSelector, rootEl);
+        const activeOdometerTweens = [];
         counters.forEach((el) => {
           const targetNum = Number(el.getAttribute('data-target'));
           if (!Number.isFinite(targetNum)) return;
@@ -620,7 +621,7 @@ export function runArchitecturalMotion(rootEl, config = {}) {
 
           const runCount = () => {
             const proxy = { val: 0 };
-            gsap.to(proxy, {
+            const tw = gsap.to(proxy, {
               val: targetNum,
               duration: isDesktop ? 0.95 : 0.72,
               ease: 'power3.out',
@@ -631,6 +632,7 @@ export function runArchitecturalMotion(rootEl, config = {}) {
                 el.textContent = formatVal(targetNum);
               },
             });
+            activeOdometerTweens.push(tw);
           };
 
           const rect = el.getBoundingClientRect();
@@ -646,6 +648,9 @@ export function runArchitecturalMotion(rootEl, config = {}) {
             });
           }
         });
+        return () => {
+          activeOdometerTweens.forEach((tw) => tw.kill());
+        };
       }
 
       if (isDesktop && parallaxSelector) {

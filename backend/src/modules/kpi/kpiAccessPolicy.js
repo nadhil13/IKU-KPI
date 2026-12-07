@@ -192,7 +192,8 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
 
     const unitKey = `${form.id}:${callerEmail}`;
     const incomingForms = Array.isArray(incoming.forms) ? incoming.forms : [];
-    const incomingKnowsFormId = incomingForms.some((f) => String(f?.id) === String(form.id));
+    const clearedDraftKeys = new Set(Array.isArray(incoming._clearedDraftKeys) ? incoming._clearedDraftKeys.map((k) => String(k)) : []);
+    const clearedEvidenceKeys = new Set(Array.isArray(incoming._clearedEvidenceKeys) ? incoming._clearedEvidenceKeys.map((k) => String(k)) : []);
     const draftLookup = findUnitEntryWithFormFallback(incoming.drafts, form, callerEmail, incomingForms, forms.length);
 
     if (draftLookup.present) {
@@ -230,8 +231,14 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           updatedAt: new Date().toISOString(),
         };
       }
-    } else if (incoming.drafts && incomingKnowsFormId && !Object.prototype.hasOwnProperty.call(incoming.drafts, unitKey)) {
-      delete nextDrafts[unitKey];
+    } else {
+      const incomingSubStatus = findUnitEntryWithFormFallback(incoming.submissions, form, callerEmail, incomingForms, forms.length).value?.status;
+      if (
+        clearedDraftKeys.has(unitKey)
+        || ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(incomingSubStatus)
+      ) {
+        delete nextDrafts[unitKey];
+      }
     }
 
     const prevSubForUnit = base.submissions?.[unitKey];
@@ -289,7 +296,7 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           delete nextEvidence[unitKey];
         }
       }
-    } else if (incoming.evidence && incomingKnowsFormId && !Object.prototype.hasOwnProperty.call(incoming.evidence, unitKey) && !isUnitSubmissionLocked) {
+    } else if (clearedEvidenceKeys.has(unitKey) && !isUnitSubmissionLocked) {
       delete nextEvidence[unitKey];
     }
 

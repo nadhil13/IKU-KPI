@@ -171,8 +171,8 @@ export default function KPIDataEntrySheet(props) {
 
   useEffect(() => {
     if (!shouldEnsureDefault) return;
-    ensureDefaultKpiDistribution(KPI_SECTIONS_CONFIG);
-  }, [shouldEnsureDefault]);
+    ensureDefaultKpiDistribution(KPI_SECTIONS_CONFIG, requestedPeriod || '2026', { silent: true });
+  }, [shouldEnsureDefault, requestedPeriod]);
 
   const workflowState = useMemo(() => {
     void revision;
@@ -341,16 +341,33 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
   }
 
   const isServerFile = isServerStoredEvidence(evidence);
+  const rawInlineData = String(evidence?.dataUrl || evidence?.fileDataUrl || '').trim();
+  const isPdfEvidence = Boolean(
+    evidence
+    && (evidence.mimeType === 'application/pdf'
+      || /\.pdf$/i.test(evidence.fileName || '')
+      || /^data:application\/pdf/i.test(rawInlineData)),
+  );
+  const needsProtectedBlob = Boolean(evidence && (isServerFile || (isPdfEvidence && Boolean(rawInlineData))));
   const serverPreviewUrl = serverPreviewState.key === evidenceSyncKey ? serverPreviewState.url : '';
   const previewLoadError = serverPreviewState.key === evidenceSyncKey ? serverPreviewState.error : '';
-  const previewLoading = Boolean(evidence && isServerFile && serverPreviewState.key !== evidenceSyncKey);
+  const previewLoading = Boolean(evidence && needsProtectedBlob && serverPreviewState.key !== evidenceSyncKey);
 
   useEffect(() => {
-    if (!evidence || !isServerFile) return undefined;
+    if (!evidence || !needsProtectedBlob) return undefined;
     const controller = new AbortController();
     let revokeFn = null;
     let active = true;
-    resolveProtectedEvidenceBlobUrl(evidence, controller.signal)
+    const normalizedEv = isPdfEvidence && !isServerFile && rawInlineData
+      ? {
+          ...evidence,
+          dataUrl: ensureValidPdfDataUrl(
+            rawInlineData,
+            [evidence.label, evidence.fileName ? `(${evidence.fileName})` : ''].filter(Boolean).join(' '),
+          ),
+        }
+      : evidence;
+    resolveProtectedEvidenceBlobUrl(normalizedEv, controller.signal)
       .then((res) => {
         if (!active) {
           res.revoke?.();
@@ -360,11 +377,13 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
         setServerPreviewState({ key: evidenceSyncKey, url: res.url || '', error: '' });
       })
       .catch((err) => {
-        if (!active || err?.name === 'AbortError') return;
+        if (!active) return;
         setServerPreviewState({
           key: evidenceSyncKey,
           url: '',
-          error: err?.message || 'Gagal memuat pratinjau berkas dari server.',
+          error: err?.name === 'AbortError'
+            ? 'Pratinjau dokumen dibatalkan atau melebihi batas waktu muat. Silakan coba lagi atau gunakan Unduh Berkas.'
+            : (err?.message || 'Gagal memuat pratinjau berkas dari server.'),
         });
       });
     return () => {
@@ -372,7 +391,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
       controller.abort();
       if (revokeFn) revokeFn();
     };
-  }, [evidence, isServerFile, evidenceSyncKey]);
+  }, [evidence, needsProtectedBlob, isServerFile, isPdfEvidence, rawInlineData, evidenceSyncKey]);
 
   useEffect(() => {
     if (!evidence) return undefined;
@@ -399,14 +418,34 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
   }, [evidence, onClose]);
 
   if (!evidence) return null;
-  const isPdf = evidence.mimeType === 'application/pdf' || /\.pdf$/i.test(evidence.fileName || '') || /^data:application\/pdf/i.test(evidence.dataUrl || '');
-  const isImage = /^image\//i.test(evidence.mimeType || '') || /^data:image\//i.test(evidence.dataUrl || '') || /\.(png|jpe?g|webp)$/i.test(evidence.fileName || '');
-  const localDataUrl = isPdf && evidence.dataUrl
-    ? ensureValidPdfDataUrl(evidence.dataUrl, [evidence.label, evidence.fileName ? `(${evidence.fileName})` : ''].filter(Boolean).join(' '))
-    : evidence.dataUrl;
-  const effectiveDataUrl = isServerFile ? serverPreviewUrl : localDataUrl;
+  const isPdf = isPdfEvidence;
+  const isImage = /^image\//i.test(evidence.mimeType || '') || /^data:image\//i.test(rawInlineData) || /\.(png|jpe?g|webp)$/i.test(evidence.fileName || '');
+  const effectiveDataUrl = needsProtectedBlob ? serverPreviewUrl : rawInlineData;
   const canDownloadFile = (evidence.kind === 'file' || hasEvidenceBinary(evidence)) && hasEvidenceBinary(evidence);
   const statusInfo = EVIDENCE_STATUS_META[evidence.status] || EVIDENCE_STATUS_META.PENDING;
+  const modalBtnBaseStyle = {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '0.4rem',
+    minHeight: '44px',
+    padding: '0 0.85rem',
+    borderRadius: '6px',
+    border: '1px solid #B8CAD4',
+    background: '#FFFFFF',
+    color: '#072534',
+    fontSize: '0.78rem',
+    fontWeight: 700,
+    cursor: 'pointer',
+    textDecoration: 'none',
+    whiteSpace: 'nowrap',
+  };
+  const modalBtnPrimaryStyle = {
+    ...modalBtnBaseStyle,
+    background: '#094E68',
+    borderColor: '#094E68',
+    color: '#FFFFFF',
+  };
 
   const handlePickReplacementFile = (event) => {
     const file = event.target.files?.[0];
@@ -546,11 +585,23 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
             >
               Status: {statusInfo.label}
             </span>
+            {isPdf && effectiveDataUrl && (
+              <a
+                href={effectiveDataUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="clean-btn"
+                style={modalBtnBaseStyle}
+              >
+                <ExternalLink size={14} />
+                <span>Buka di Tab Baru</span>
+              </a>
+            )}
             {canDownloadFile && (
               <button
                 type="button"
                 className="clean-btn clean-btn-primary"
-                style={{ minHeight: '44px' }}
+                style={modalBtnPrimaryStyle}
                 onClick={() => {
                   setActionError('');
                   downloadProtectedEvidenceFile(evidence).catch((err) => {
@@ -568,13 +619,13 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
                 target="_blank"
                 rel="noopener noreferrer"
                 className="clean-btn clean-btn-primary"
-                style={{ minHeight: '44px', textDecoration: 'none' }}
+                style={modalBtnPrimaryStyle}
               >
                 <ExternalLink size={14} />
                 <span>Buka Tautan</span>
               </a>
             )}
-            <button type="button" className="clean-btn" style={{ minHeight: '44px' }} onClick={onClose}>
+            <button type="button" className="clean-btn" style={modalBtnBaseStyle} onClick={onClose}>
               <X size={14} />
               <span>Tutup (Esc)</span>
             </button>
@@ -1437,7 +1488,6 @@ function RowEvidenceAndNotesCell({
               <input
                 name={`new_ev_label_${item.id}`}
                 type="text"
-                autoFocus
                 className="clean-row-text-input"
                 aria-label={`Nama bukti ${sectionCode}.${item.no}`}
                 placeholder="Judul bukti (misal: SK Rektor / Rekap RKA)"
@@ -1526,7 +1576,7 @@ function RowEvidenceAndNotesCell({
         </label>
         {contributor && (
           <div style={{ fontSize: '0.65rem', color: '#094E68', fontWeight: 600, marginTop: '0.2rem' }}>
-            Sumber data: {contributor.unit} ({contributor.status === 'APPROVED' ? 'Disetujui PRP' : contributor.status === 'SUBMITTED' ? 'Sudah Submit' : 'Draft PIC'})
+            Sumber data: {contributor.unit} ({contributor.status === 'LOCKED' ? 'Dikunci Final' : contributor.status === 'APPROVED' ? 'Disahkan Admin' : contributor.status === 'SUBMITTED' ? 'Sudah Submit' : contributor.status === 'NEEDS_REVISION' ? 'Perlu Revisi' : 'Draft PIC'})
           </div>
         )}
       </div>
@@ -1946,22 +1996,25 @@ function KPIEntryContent({
   }, [emptyDefaults]);
 
   useEffect(() => {
-    if (!persist) return;
-    try {
-      localStorage.setItem(valuesKey, JSON.stringify(values));
-      localStorage.setItem(notesKey, JSON.stringify(notes));
-      if (!isUnitMode && !evidenceOverride) {
-        localStorage.setItem(localEvidenceKey, JSON.stringify(localEvidenceList));
+    if (!persist) return undefined;
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(valuesKey, JSON.stringify(values));
+        localStorage.setItem(notesKey, JSON.stringify(notes));
+        if (!isUnitMode && !evidenceOverride) {
+          localStorage.setItem(localEvidenceKey, JSON.stringify(localEvidenceList));
+        }
+        setLastSaved(
+          new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        );
+      } catch {
+        // Abaikan batas kuota penyimpanan lokal
       }
-      setLastSaved(
-        new Date().toLocaleTimeString('id-ID', {
-          hour: '2-digit',
-          minute: '2-digit',
-        })
-      );
-    } catch {
-      // Abaikan batas kuota penyimpanan lokal
-    }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [values, notes, localEvidenceList, persist, valuesKey, notesKey, localEvidenceKey, isUnitMode, evidenceOverride]);
 
   const isLockedForDraft = readOnly || ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(workflow.status);
@@ -2128,22 +2181,20 @@ function KPIEntryContent({
   useEffect(() => {
     if (!persist || !isAdminPrp || isUnitMode || isAdminUnitReview || readOnly || !activeForm?.id) return undefined;
     if (isSimulationFillRef.current) return undefined;
+    // Hanya simpan override otomatis jika Admin benar-benar mengubah nilai/catatan pada sesi ini
     const hasAnyDirty = dirtyValueKeys.size > 0 || dirtyNoteIds.size > 0;
-    const hasOverrideValues = hasAnyDirty
-      || Object.values(values || {}).some((v) => String(v ?? '').trim() !== '')
-      || Object.values(notes || {}).some((v) => String(v ?? '').trim() !== '');
-    if (!hasOverrideValues) return undefined;
+    if (!hasAnyDirty) return undefined;
     const timer = setTimeout(() => {
       try {
         const valPatch = {};
         Object.entries(values || {}).forEach(([k, v]) => {
-          if (dirtyValueKeys.has(k) || String(v ?? '').trim() !== '') {
+          if (dirtyValueKeys.has(k)) {
             valPatch[k] = v ?? '';
           }
         });
         const notePatch = {};
         Object.entries(notes || {}).forEach(([id, v]) => {
-          if (dirtyNoteIds.has(id) || String(v ?? '').trim() !== '') {
+          if (dirtyNoteIds.has(id)) {
             notePatch[id] = v ?? '';
           }
         });
@@ -2725,7 +2776,7 @@ function KPIEntryContent({
 
     if (isAdminUnitReview && adminUnitContext?.formId && adminUnitContext?.email) {
       addUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, finalPayload);
-      flushPendingStorePushNow().catch(() => undefined);
+      await flushPendingStorePushNow().catch(() => undefined);
       return;
     }
     if (isUnitMode && unitForm) {
@@ -2735,7 +2786,7 @@ function KPIEntryContent({
         || getFormForPeriod(unitForm.period || activeForm?.period || '2026', latestWorkflow)
         || unitForm;
       addUnitEvidence(latestFormForUnit.id, unitUser, finalPayload);
-      flushPendingStorePushNow().catch(() => undefined);
+      await flushPendingStorePushNow().catch(() => undefined);
       return;
     }
     if (!finalPayload.label?.trim()) {
@@ -5541,7 +5592,7 @@ function KPIEntryContent({
                 fontSize: '0.9rem',
               }}
             >
-              Skor Institusi Terpusat: {formatIndonesianNumber(calculated.netTotalScore, 2)} / 100 Poin
+              {`Skor Institusi Terpusat: ${formatIndonesianNumber(calculated.netTotalScore, 2)} / 100 Poin`}
             </span>
           )}
         </div>

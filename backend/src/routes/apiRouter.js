@@ -209,7 +209,10 @@ function isEvidenceOwnerApprovedForSpi(record) {
     const matchedForm = forms.find((f) => String(f?.id) === formId);
     if (matchedForm?.renbangExplicitlyLocked) continue;
     const formPeriod = sanitizeFolderSegment(matchedForm?.period || '', '', { uppercase: false, maxLen: 24 });
-    if (!recPeriod || !formPeriod || formPeriod === recPeriod) {
+    const recYears = String(record.period || '').match(/\b(20\d{2})\b/g) || [];
+    const formYears = String(matchedForm?.period || '').match(/\b(20\d{2})\b/g) || [];
+    const periodYearsOverlap = recYears.length > 0 && formYears.length > 0 && recYears.some((y) => formYears.includes(y));
+    if (!recPeriod || !formPeriod || formPeriod === recPeriod || periodYearsOverlap) {
       return true;
     }
   }
@@ -1609,11 +1612,15 @@ export async function handleApiRequest(req, res) {
         ? "default-src 'none'; sandbox"
         : "default-src 'none'; img-src 'self'; object-src 'self'; script-src 'none'; style-src 'none'; frame-ancestors 'self'";
 
+      if (!isDownload && typeof res.removeHeader === 'function') {
+        res.removeHeader('X-Frame-Options');
+      }
       res.writeHead(200, {
         'Content-Type': record.mimeType,
         'Content-Length': String(fileData.buffer.length),
         'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="${safeHeaderName}"`,
         'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': isDownload ? 'DENY' : 'SAMEORIGIN',
         'Content-Security-Policy': cspPolicy,
         'Cache-Control': 'private, no-store, max-age=0',
         'X-Evidence-Folder': folderPath,
@@ -2099,13 +2106,120 @@ export async function handleApiRequest(req, res) {
                 };
 
                 const { _deletedUnitKeys: _omitDeleted, _fullFormResetIds: _omitFullReset, ...cleanIncoming } = incomingVal;
-                const mergedSubmissions = preserveMissing(existingRecord.value.submissions, incomingVal.submissions, isStaleVersion);
+
+                // Lindungi form.id kanonis di server agar cold-start seed lokal (mis. form_kpi_2026) tidak meng-orphan data pada form lama
+                const existingForms = Array.isArray(existingRecord.value.forms) ? existingRecord.value.forms : [];
+                const incomingFormsRaw = Array.isArray(cleanIncoming.forms) ? cleanIncoming.forms : [];
+                const formIdRemap = new Map();
+                const periodTokens = (p) => String(p || '').match(/\b(20\d{2})\b/g) || [];
+                const samePeriod = (pA, pB) => {
+                  const a = String(pA || '').trim().toLowerCase();
+                  const b = String(pB || '').trim().toLowerCase();
+                  if (!a || !b) return false;
+                  if (a === b) return true;
+                  const tA = periodTokens(a);
+                  const tB = periodTokens(b);
+                  return tA.length > 0 && tB.length > 0 && tA.some((y) => tB.includes(y));
+                };
+                const existingHasDataForForm = (fId) => {
+                  const pref = `${fId}:`;
+                  return Object.keys(existingRecord.value.submissions || {}).some((k) => k.startsWith(pref))
+                    || Object.keys(existingRecord.value.evidence || {}).some((k) => k.startsWith(pref))
+                    || Object.keys(existingRecord.value.drafts || {}).some((k) => k.startsWith(pref))
+                    || Boolean(existingRecord.value.adminOverrides?.[fId])
+                    || Boolean(existingRecord.value.revisions?.[fId]);
+                };
+
+                let reconciledForms = existingForms;
+                if (incomingFormsRaw.length > 0) {
+                  reconciledForms = incomingFormsRaw.map((incForm) => {
+                    if (!incForm?.id) return incForm;
+                    const exactExist = existingForms.find((ef) => String(ef.id) === String(incForm.id));
+                    if (exactExist) return incForm;
+                    const periodExist = existingForms.find(
+                      (ef) => samePeriod(ef.period, incForm.period) && !fullResetFormIds.has(String(ef.id)),
+                    );
+                    if (periodExist && existingHasDataForForm(periodExist.id) && String(incForm.id).startsWith('form_kpi_')) {
+                      formIdRemap.set(String(incForm.id), String(periodExist.id));
+                      return { ...incForm, id: periodExist.id };
+                    }
+                    return incForm;
+                  });
+                  // Pertahankan form historis periode lain di server yang tidak ada di payload masuk (letakkan sebelum form aktif terbaru)
+                  const preservedHistorical = existingForms.filter(
+                    (ef) => ef?.id
+                      && !fullResetFormIds.has(String(ef.id))
+                      && !reconciledForms.some((rf) => String(rf?.id) === String(ef.id) || samePeriod(rf?.period, ef.period)),
+                  );
+                  reconciledForms = [...preservedHistorical, ...reconciledForms];
+                }
+
+                const remapUnitMapKeys = (mapObj = {}) => {
+                  if (formIdRemap.size === 0 || !mapObj || typeof mapObj !== 'object') return mapObj || {};
+                  const out = {};
+                  for (const [k, v] of Object.entries(mapObj)) {
+                    const sep = k.lastIndexOf(':');
+                    if (sep > 0) {
+                      const oldFId = k.slice(0, sep);
+                      const mappedFId = formIdRemap.get(oldFId);
+                      if (mappedFId) {
+                        const newKey = `${mappedFId}${k.slice(sep)}`;
+                        out[newKey] = v && typeof v === 'object' && !Array.isArray(v) ? { ...v, formId: mappedFId } : v;
+                        continue;
+                      }
+                    }
+                    out[k] = v;
+                  }
+                  return out;
+                };
+                const remapFormKeyedMap = (mapObj = {}) => {
+                  if (formIdRemap.size === 0 || !mapObj || typeof mapObj !== 'object') return mapObj || {};
+                  const out = {};
+                  for (const [fId, v] of Object.entries(mapObj)) {
+                    out[formIdRemap.get(fId) || fId] = v;
+                  }
+                  return out;
+                };
+
+                const remappedSubs = remapUnitMapKeys(incomingVal.submissions);
+                const remappedEv = remapUnitMapKeys(incomingVal.evidence);
+                const remappedDrafts = remapUnitMapKeys(incomingVal.drafts);
+                const remappedOverrides = remapFormKeyedMap(incomingVal.adminOverrides);
+                const remappedRevisions = remapFormKeyedMap(incomingVal.revisions);
+
+                const mergedOverrides = { ...(existingRecord.value.adminOverrides || {}) };
+                for (const [fId, ovr] of Object.entries(remappedOverrides || {})) {
+                  if (fullResetFormIds.has(fId)) {
+                    delete mergedOverrides[fId];
+                  } else if (ovr && typeof ovr === 'object') {
+                    const hasContent = Object.keys(ovr.values || {}).length > 0 || Object.keys(ovr.notes || {}).length > 0;
+                    if (hasContent || !mergedOverrides[fId]) {
+                      mergedOverrides[fId] = ovr;
+                    }
+                  }
+                }
+                const mergedRevisions = { ...(existingRecord.value.revisions || {}) };
+                for (const [fId, rev] of Object.entries(remappedRevisions || {})) {
+                  if (fullResetFormIds.has(fId)) {
+                    delete mergedRevisions[fId];
+                  } else if (rev && typeof rev === 'object') {
+                    const hasContent = Object.keys(rev.items || {}).length > 0 || Object.keys(rev.sections || {}).length > 0;
+                    if (hasContent || !mergedRevisions[fId]) {
+                      mergedRevisions[fId] = rev;
+                    }
+                  }
+                }
+
+                const mergedSubmissions = preserveMissing(existingRecord.value.submissions, remappedSubs, isStaleVersion);
                 valueToWrite = {
                   ...existingRecord.value,
                   ...cleanIncoming,
+                  forms: reconciledForms,
                   submissions: mergedSubmissions,
-                  evidence: preserveMissingEvidence(existingRecord.value.evidence, incomingVal.evidence, isStaleVersion),
-                  drafts: preserveMissingDrafts(existingRecord.value.drafts, incomingVal.drafts, mergedSubmissions, isStaleVersion),
+                  evidence: preserveMissingEvidence(existingRecord.value.evidence, remappedEv, isStaleVersion),
+                  drafts: preserveMissingDrafts(existingRecord.value.drafts, remappedDrafts, mergedSubmissions, isStaleVersion),
+                  adminOverrides: mergedOverrides,
+                  revisions: mergedRevisions,
                 };
               }
               const preparedAdminWorkflow = enforceAndMigrateEvidenceFilesInWorkflow(valueToWrite, caller, ip);
@@ -2354,6 +2468,87 @@ export async function handleApiRequest(req, res) {
       return true;
     }
 
+    if (pathname === '/api/v1/users' && req.method === 'POST') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller || caller.role !== 'superadmin_prp') {
+        sendJson(res, 403, { ok: false, error: 'Hanya Superadmin PRP yang berwenang mengelola akun pengguna.' });
+        return true;
+      }
+      const body = (await readJsonBody(req)) || {};
+      const userPayload = body.user && typeof body.user === 'object' ? body.user : body;
+      const targetEmail = String(userPayload?.email || '').trim().toLowerCase();
+      if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+        sendJson(res, 400, { ok: false, error: 'Alamat email pengguna tidak valid.' });
+        return true;
+      }
+      const priorUser = findUserByEmail(targetEmail);
+      const rawPw = typeof userPayload.password === 'string' ? userPayload.password : '';
+      const pwResetByAdmin = Boolean(
+        priorUser
+        && rawPw
+        && rawPw !== '********'
+        && (userPayload.passwordUpdatedByAdmin === true || rawPw !== 'password' || (userPayload.mustChangePassword === true && !priorUser.mustChangePassword)),
+      );
+
+      const syncedUsers = syncUsersListFromAdmin([userPayload], caller.email);
+      writeKvStore('prp_users', syncedUsers, caller.email);
+      const savedUser = syncedUsers.find((u) => u.email.toLowerCase() === targetEmail) || null;
+
+      // Sinkronkan juga daftar form.units aktif di prp_kpi_distribution_v1 agar akun baru langsung muncul dan akun nonaktif terpangkas jika belum punya data
+      const updatedKeys = ['prp_users'];
+      const wfStore = readKvStore('prp_kpi_distribution_v1', null).value;
+      if (wfStore && Array.isArray(wfStore.forms) && wfStore.forms.length > 0) {
+        const activeKpiUnits = syncedUsers
+          .filter((u) => u.status === 'Aktif' && ['kpi_only', 'dual', 'spi'].includes(u.role))
+          .map((u) => ({ email: u.email.toLowerCase(), name: u.unit || u.name || u.email, picCodes: u.picCodes || [], role: u.role }));
+        const activeEmailSet = new Set(activeKpiUnits.map((u) => u.email));
+        const nextForms = wfStore.forms.map((form, idx) => {
+          if (idx !== wfStore.forms.length - 1) return form;
+          const kept = (form.units || []).filter((u) => {
+            const em = String(u?.email || '').toLowerCase();
+            if (activeEmailSet.has(em)) return true;
+            const k = `${form.id}:${em}`;
+            return Boolean(wfStore.submissions?.[k] || wfStore.drafts?.[k] || (wfStore.evidence?.[k]?.length > 0));
+          });
+          const byEmail = new Map(kept.map((u) => [u.email.toLowerCase(), u]));
+          activeKpiUnits.forEach((au) => byEmail.set(au.email, au));
+          return { ...form, units: [...byEmail.values()] };
+        });
+        const nextWf = { ...wfStore, forms: nextForms };
+        const wfRes = writeKvStore('prp_kpi_distribution_v1', nextWf, caller.email);
+        if (wfRes.changed) updatedKeys.push('prp_kpi_distribution_v1');
+      }
+
+      if (targetEmail !== caller.email.toLowerCase()) {
+        if (userPayload.status === 'Nonaktif') {
+          notifyRevokedSessions(targetEmail, null, 'Akun ini telah dinonaktifkan oleh Administrator.');
+        } else if (pwResetByAdmin) {
+          notifyRevokedSessions(targetEmail, null, 'Kata sandi akun telah direset oleh Administrator. Silakan masuk kembali.');
+        }
+      }
+
+      const freshWf = readKvStore('prp_kpi_distribution_v1', null).value;
+      publishRealtimeEvent('state:updated', {
+        updatedKeys,
+        actor: { email: caller.email, name: caller.name, role: caller.role },
+        stores: {
+          prp_users: syncedUsers,
+          ...(updatedKeys.includes('prp_kpi_distribution_v1') && freshWf ? { prp_kpi_distribution_v1: freshWf } : {}),
+        },
+        users: syncedUsers,
+        audit: listAuditLogs(80),
+        at: new Date().toISOString(),
+      });
+
+      sendJson(res, priorUser ? 200 : 201, {
+        ok: true,
+        created: !priorUser,
+        user: savedUser,
+        users: syncedUsers,
+      });
+      return true;
+    }
+
     const delUserMatch = pathname.match(/^\/api\/v1\/users\/([^/]+)$/);
     if (delUserMatch && req.method === 'DELETE') {
       const caller = resolveAuthenticatedUser(req, urlObj);
@@ -2371,12 +2566,31 @@ export async function handleApiRequest(req, res) {
         notifyRevokedSessions(targetEmail, null, 'Akun pengguna telah dihapus oleh Administrator.');
         const syncedUsers = listAllUsers();
         writeKvStore('prp_users', syncedUsers, caller.email);
+        const updatedKeys = ['prp_users'];
+        const wfStore = readKvStore('prp_kpi_distribution_v1', null).value;
+        if (wfStore && Array.isArray(wfStore.forms) && wfStore.forms.length > 0) {
+          const nextForms = wfStore.forms.map((form) => ({
+            ...form,
+            units: (form.units || []).filter((u) => {
+              const em = String(u?.email || '').toLowerCase();
+              if (em !== targetEmail) return true;
+              const k = `${form.id}:${em}`;
+              return Boolean(wfStore.submissions?.[k] || wfStore.drafts?.[k] || (wfStore.evidence?.[k]?.length > 0));
+            }),
+          }));
+          const wfRes = writeKvStore('prp_kpi_distribution_v1', { ...wfStore, forms: nextForms }, caller.email);
+          if (wfRes.changed) updatedKeys.push('prp_kpi_distribution_v1');
+        }
+        const freshWf = readKvStore('prp_kpi_distribution_v1', null).value;
         publishRealtimeEvent('state:updated', {
-          updatedKeys: ['prp_users'],
+          updatedKeys,
           actor: { email: caller.email, name: caller.name, role: caller.role },
-          stores: { prp_users: syncedUsers },
+          stores: {
+            prp_users: syncedUsers,
+            ...(updatedKeys.includes('prp_kpi_distribution_v1') && freshWf ? { prp_kpi_distribution_v1: freshWf } : {}),
+          },
           users: syncedUsers,
-          audit: listAuditLogs(40),
+          audit: listAuditLogs(80),
           at: new Date().toISOString(),
         });
       }

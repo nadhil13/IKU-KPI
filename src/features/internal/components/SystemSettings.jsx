@@ -4,6 +4,7 @@ import { useAuth } from '../../auth/hooks/useAuth';
 import { readSystemConfig, saveSystemConfig } from '../adminStore';
 import {
   fetchSystemDatabaseStatus,
+  flushPendingStorePushNow,
   triggerDatabaseCheckpoint,
 } from '../../../lib/realtimeSync';
 
@@ -112,6 +113,7 @@ export default function SystemSettings() {
     try {
       setConfig(saveSystemConfig(patch, currentUser?.name || currentUser?.email || 'Admin'));
       window.dispatchEvent(new CustomEvent('prp-admin-updated'));
+      flushPendingStorePushNow().catch(() => undefined);
       setFeedback({ type: 'ok', text: `Konfigurasi kebijakan sistem disimpan (${patch.maintenanceMode ? 'Mode Pemeliharaan AKTIF' : 'Operasional Normal'}).` });
     } catch {
       setFeedback({ type: 'error', text: 'Penyimpanan gagal. Periksa ketersediaan penyimpanan peramban.' });

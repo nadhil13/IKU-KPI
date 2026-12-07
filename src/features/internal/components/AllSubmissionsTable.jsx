@@ -13,6 +13,7 @@ import {
   unapproveUnitKpi,
 } from '../../kpi/kpiWorkflowStore';
 import { formatIndonesianNumber } from '../../kpi/kpiSchema';
+import { readMergedUsers } from '../../auth/authAccounts';
 import { readSystemConfig } from '../adminStore';
 
 const STATUS = {
@@ -39,9 +40,25 @@ const BADGE_CLASS = {
 
 function collectRows() {
   const kpi = readKpiWorkflow();
+  const activeEmails = new Set(
+    readMergedUsers()
+      .filter((u) => u?.email && u.status !== 'Nonaktif')
+      .map((u) => String(u.email).trim().toLowerCase()),
+  );
   const kpiRows = (kpi.forms || [])
     .filter((form) => !/\b2027\b/.test(String(form.period || '')))
-    .flatMap((form) => (form.units || []).map((unit) => {
+    .flatMap((form) => (form.units || [])
+      .filter((unit) => {
+        const em = String(unit?.email || '').trim().toLowerCase();
+        if (!em) return false;
+        if (activeEmails.has(em)) return true;
+        return Boolean(
+          readUnitSubmission(form.id, em, kpi)
+          || readUnitDraft(form.id, em, kpi)
+          || readUnitEvidence(form.id, em, kpi).length > 0,
+        );
+      })
+      .map((unit) => {
       const record = readUnitSubmission(form.id, unit.email, kpi);
       const draft = readUnitDraft(form.id, unit.email, kpi);
       const evidence = readUnitEvidence(form.id, unit.email, kpi);

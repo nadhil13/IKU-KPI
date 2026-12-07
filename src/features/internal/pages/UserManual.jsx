@@ -159,7 +159,7 @@ export default function UserManual() {
           <ul style={{ margin: 0, paddingLeft: '1.15rem', fontSize: '0.8rem', color: '#334155', lineHeight: 1.6 }}>
             <li>Memiliki 4 menu terurut pada bilah sisi: <strong>1. Dashboard KPI Unit</strong>, <strong>2. Inputan KPI</strong>, <strong>3. Profil Unit</strong>, dan <strong>4. Buku Panduan</strong>.</li>
             <li>Isi angka realisasi pada kolom <strong>[E] Isian</strong> khusus indikator yang ditugaskan ke kode PIC Utama unit Anda.</li>
-            <li>Wajib melampirkan dokumen bukti dukung (PDF/PNG/JPG/WEBP maks. 2,5 MB atau tautan HTTPS cloud) sebelum menekan tombol <strong>Submit ke Sistem Pusat</strong>.</li>
+            <li>Wajib melampirkan dokumen bukti dukung (PDF/PNG/JPG/WEBP maks. 5 MB atau tautan HTTPS cloud) sebelum menekan tombol <strong>Submit ke Sistem Pusat</strong>.</li>
             <li>Jika Admin mengirim catatan revisi bukti atau baris, notifikasi muncul seketika dan draf terbuka kembali untuk diperbaiki.</li>
           </ul>
         </article>

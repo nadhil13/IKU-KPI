@@ -1442,11 +1442,17 @@ export default function KPITableDesigner() {
                             <input name={`section_code_${si}`} aria-label="Kode bagian" className="code" value={section.code} onChange={(event) => updateSection(si, { code: event.target.value.toUpperCase() })} />
                             <input name={`section_title_${si}`} aria-label="Judul bagian" className="title" value={section.title} onChange={(event) => updateSection(si, { title: event.target.value })} />
                             <label className="mini">
-                              Bobot bagian
-                              <input name={`section_weight_${si}`} type="number" step="any" value={Math.abs(Number(section.totalWeight) || 0)} onChange={(event) => updateSection(si, { totalWeight: event.target.value })} />
+                              {section.isPenaltySection ? 'Maks. penalti' : 'Bobot bagian'}
+                              <input
+                                name={`section_weight_${si}`}
+                                type="number"
+                                step="any"
+                                value={section.isPenaltySection ? -Math.abs(Number(section.totalWeight) || 0) : Math.abs(Number(section.totalWeight) || 0)}
+                                onChange={(event) => updateSection(si, { totalWeight: event.target.value })}
+                              />
                             </label>
                             <span className={`sum ${weightMismatch ? 'warn' : ''}`} title="Jumlah bobot seluruh baris di bagian ini">
-                              Total baris {formatIndonesianNumber(itemSum, 4)}
+                              Total baris {section.isPenaltySection && itemSum > 0 ? `-${formatIndonesianNumber(itemSum, 4)}` : formatIndonesianNumber(itemSum, 4)}
                               {weightMismatch && <> · selisih {summary.diff > 0 ? '+' : ''}{formatIndonesianNumber(summary.diff, 4)}</>}
                             </span>
                             {weightMismatch && (
@@ -1454,9 +1460,9 @@ export default function KPITableDesigner() {
                                 type="button"
                                 className="ghost fix"
                                 title="Samakan bobot bagian dengan total bobot baris"
-                                onClick={() => updateSection(si, { totalWeight: itemSum })}
+                                onClick={() => updateSection(si, { totalWeight: section.isPenaltySection ? -Math.abs(itemSum) : itemSum })}
                               >
-                                <Check size={12} /> Samakan = {formatIndonesianNumber(itemSum, 4)}
+                                <Check size={12} /> Samakan = {section.isPenaltySection && itemSum > 0 ? `-${formatIndonesianNumber(itemSum, 4)}` : formatIndonesianNumber(itemSum, 4)}
                               </button>
                             )}
                             <label className="designer-check">
@@ -1749,11 +1755,11 @@ export default function KPITableDesigner() {
                                   >
                                     <Cell
                                       type="number"
-                                      min="0"
+                                      min={section.isPenaltySection ? undefined : '0'}
                                       step="any"
                                       className="right"
                                       aria-label={`Bobot ${excelFRef}`}
-                                      value={Math.abs(Number(item.bobot) || 0)}
+                                      value={section.isPenaltySection ? -Math.abs(Number(item.bobot) || 0) : Math.abs(Number(item.bobot) || 0)}
                                       onFocus={() => setActiveCellCoord(excelFRef)}
                                       onChange={(value) => updateItem(si, ii, { bobot: value })}
                                     />

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Calendar,
@@ -91,6 +91,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
   const [picFilter, setPicFilter] = useState('ALL');
   const [showFullSheet, setShowFullSheet] = useState(false);
   const [previewEvidence, setPreviewEvidence] = useState(null);
+  const handleClosePreview = useCallback(() => setPreviewEvidence(null), []);
   const [actionNotice, setActionNotice] = useState('');
   const [actionError, setActionError] = useState('');
 
@@ -1040,7 +1041,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       {previewEvidence && (
         <EvidencePreviewModal
           evidence={previewEvidence}
-          onClose={() => setPreviewEvidence(null)}
+          onClose={handleClosePreview}
           adminActions={null}
         />
       )}

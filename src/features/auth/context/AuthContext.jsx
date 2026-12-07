@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Wrench, LogOut, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { minimumPasswordLength, notifyAdminUpdated, readSystemConfig, writeAudit } from '../../internal/adminStore';
 import {
+  bootstrapFromBackend,
   connectRealtimeEngine,
   flushPendingStorePushNow,
   loginViaBackend,
   logoutViaBackend,
   getAccessToken,
+  resetRealtimeSessionState,
   updateOwnProfileViaBackend,
   changeOwnPasswordViaBackend,
 } from '../../../lib/realtimeSync';
@@ -92,7 +94,6 @@ function clearSensitiveLocalCachesWhenIdle(hadBackendToken = false) {
     'prp_kpi_distribution_v1',
     'prp_notifications_v1',
     'prp_broadcasts_v1',
-    'prp_users',
   ];
   const keysToClear = hadBackendToken
     ? [...alwaysRemoveKeys, ...backendSyncedKeys]
@@ -211,13 +212,18 @@ export function AuthProvider({ children }) {
     } catch {
       // Tetap lanjutkan logout meski push gagal
     }
+    // Jika pengguna sudah terlanjur login ulang dengan token baru saat flush berjalan, jangan hapus sesi baru
+    if (priorToken && getAccessToken() && getAccessToken() !== priorToken) {
+      return;
+    }
+    resetRealtimeSessionState();
     clearTabPresence();
     const otherActiveTabs = countAnyActiveLocalTabs();
     if (otherActiveTabs === 0) {
       unsubscribeWebPushOnLogout(priorToken).catch(() => undefined);
       clearSensitiveLocalCachesWhenIdle(Boolean(priorToken));
     }
-    logoutViaBackend(priorToken);
+    await logoutViaBackend(priorToken);
     setCurrentUser(null);
     setActiveWorkspace('kpi');
     setActiveContext('kpi');
@@ -249,11 +255,14 @@ export function AuthProvider({ children }) {
     setCurrentUser(sessionUser);
     writeTabSessionUser(sessionUser);
     recordLocalUserLoginTimestamp(sessionUser.email, sessionUser.lastLoginAt, Boolean(accessToken));
-    writeAudit(
-      'LOGIN_BERHASIL',
-      `Login berhasil (${sessionUser.role === 'superadmin_prp' ? 'Admin' : (sessionUser.unit || sessionUser.name)}) pada ${new Date(loginIso).toLocaleString('id-ID')}`,
-      sessionUser.email,
-    );
+    // Pada sesi backend, server sudah mencatat LOGIN_BERHASIL di SQLite; hindari writeAudit lokal yang memicu push prp_users sebelum bootstrap
+    if (!accessToken) {
+      writeAudit(
+        'LOGIN_BERHASIL',
+        `Login berhasil (${sessionUser.role === 'superadmin_prp' ? 'Admin' : (sessionUser.unit || sessionUser.name)}) pada ${new Date(loginIso).toLocaleString('id-ID')}`,
+        sessionUser.email,
+      );
+    }
 
     registerTabPresence(sessionUser, accessToken);
 
@@ -397,7 +406,10 @@ export function AuthProvider({ children }) {
       }
       const mergedUser = { ...(matchedUser || {}), ...(backendRes.user || {}), hasServerPassword: true };
       delete mergedUser.password;
-      return finalizeSessionForUser(mergedUser, backendRes.accessToken, backendRes.concurrentSessions);
+      const result = finalizeSessionForUser(mergedUser, backendRes.accessToken, backendRes.concurrentSessions);
+      // Muat state pusat otoritatif dari SQLite sebelum navigasi ke Dashboard/Sheet agar tidak pernah terjadi seed kosong atau skor tertinggal
+      await bootstrapFromBackend().catch(() => false);
+      return result;
     }
 
     return performLocalLogin(cleanEmail, cleanPass, { syncBackendOnce: false });

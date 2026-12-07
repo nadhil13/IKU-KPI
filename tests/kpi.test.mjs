@@ -1356,3 +1356,53 @@ test('Regresi Temuan 5 & B2/B5: validasi rentang kewajaran angka KPI (anti-99T, 
   const d4Formula = formatPresetExcelFormula('compliance_integration_pct', { startRow: 51, subRows: [51] });
   assert.equal(d4Formula, 'MIN(100;MAX(0;E51))');
 });
+
+test('Regresi Revisi C4 & C5: anti entri audit hantu APPROVED -> LOCKED saat write tidak terkait & pangkas unit yatim di syncActiveKpiFormUnits', async () => {
+  memory.clear();
+  const { normalizeKpiSections } = await import(schemaUrl);
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin PRP', role: 'superadmin_prp', status: 'Aktif' };
+  const bkuUser = { email: 'bku@itpln.ac.id', name: 'Biro Keuangan', unit: 'Biro Keuangan', role: 'kpi_only', status: 'Aktif', picCodes: ['BKU'] };
+  const qaUser = { email: 'qatest@itpln.ac.id', name: 'Unit QA Test', unit: 'Unit QA', role: 'kpi_only', status: 'Aktif', picCodes: ['QAT'] };
+
+  localStorage.setItem('prp_users', JSON.stringify([bkuUser, qaUser]));
+  localStorage.setItem('prp_periods', JSON.stringify([
+    { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
+  ]));
+
+  const form = store.distributeKpiForm(normalizeKpiSections(KPI_SECTIONS_CONFIG), { period: '2026', actor: adminUser });
+  assert.ok(form.units.some((u) => u.email === 'qatest@itpln.ac.id'));
+
+  // BKU melampirkan bukti, mengirim, disahkan, lalu dikunci final
+  const ev = store.addUnitEvidence(form.id, bkuUser, {
+    indicatorId: 'A_5',
+    kind: 'link',
+    label: 'Laporan Kas BKU',
+    url: 'https://drive.google.com/file/d/bku-a5/view',
+  });
+  store.submitUnitKpi(form.id, bkuUser, { a_5_num: '89', a_5_den: '100' }, { notes: { A_5: 'Terpenuhi' } });
+  store.reviewUnitEvidence(form.id, bkuUser.email, ev.id, 'VERIFIED', 'Sesuai', adminUser);
+  store.reviewUnitKpi(form.id, bkuUser.email, 'APPROVED', 'Disahkan', adminUser);
+  store.reviewUnitKpi(form.id, bkuUser.email, 'LOCKED', 'Dikunci final', adminUser);
+
+  const countLockAudits = () => {
+    const entries = JSON.parse(localStorage.getItem('prp_audit') || '[]');
+    return entries.filter((e) => String(e.detail || '').includes('APPROVED -> LOCKED')).length;
+  };
+  assert.equal(countLockAudits(), 1, 'Harus ada tepat 1 entri APPROVED -> LOCKED setelah kunci final');
+
+  // C4: Simulasikan entri audit lain mendarat di puncak (mis. LOGIN_BERHASIL), lalu lakukan write tidak terkait (override & sync)
+  const existingAudit = JSON.parse(localStorage.getItem('prp_audit') || '[]');
+  localStorage.setItem('prp_audit', JSON.stringify([
+    { id: 'audit_login_test', action: 'LOGIN_BERHASIL', detail: 'Login admin', actor: 'admin@itpln.ac.id', at: new Date().toISOString() },
+    ...existingAudit,
+  ]));
+  store.saveAdminKpiOverride(form.id, adminUser, { values: { a_5_num: '89' }, notes: {} });
+  store.syncActiveKpiFormUnits();
+  assert.equal(countLockAudits(), 1, 'C4: Write tidak terkait TIDAK BOLEH menggandakan entri hantu APPROVED -> LOCKED');
+
+  // C5: Hapus qatest@itpln.ac.id dari prp_users lalu jalankan syncActiveKpiFormUnits -> QAT tanpa data wajib terpangkas, BKU dengan data tetap terjaga
+  localStorage.setItem('prp_users', JSON.stringify([bkuUser]));
+  const updatedForm = store.syncActiveKpiFormUnits();
+  assert.equal(updatedForm.units.some((u) => u.email === 'qatest@itpln.ac.id'), false, 'C5: Unit QAT terhapus tanpa data wajib terpangkas dari form.units');
+  assert.equal(updatedForm.units.some((u) => u.email === 'bku@itpln.ac.id'), true);
+});

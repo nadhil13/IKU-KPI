@@ -111,7 +111,7 @@ export function useHorizontalScrollControl(externalRef, { dragDisabled = false }
     const onPointerMove = (event) => {
       if (pointerId === null || (event.pointerId && event.pointerId !== pointerId)) return;
       const dx = event.clientX - startX;
-      if (!engaged && Math.abs(dx) > 5) {
+      if (!engaged && Math.abs(dx) > 8) {
         engaged = true;
         setDragging(true);
         document.body.style.userSelect = 'none';
@@ -129,9 +129,12 @@ export function useHorizontalScrollControl(externalRef, { dragDisabled = false }
 
     const onClickCapture = (event) => {
       if (!suppressNextClick) return;
+      suppressNextClick = false;
+      const target = event.target instanceof Element ? event.target : null;
+      // Jangan pernah menekan klik pada tombol/tautan/input interaktif di dalam sel tabel (mis. tombol bukti Kolom [L])
+      if (target?.closest(INTERACTIVE_SELECTOR)) return;
       event.preventDefault();
       event.stopPropagation();
-      suppressNextClick = false;
     };
 
     el.addEventListener('pointerdown', onPointerDown);

@@ -10,7 +10,7 @@ import HorizontalTableViewport from '../../../shared/components/HorizontalTableV
 import { prefersReducedMotion, runArchitecturalMotion } from '../../../lib/smoothScroll';
 import { normalizePicCodes, readMasterPicCatalog } from '../../kpi/kpiSchema';
 import { syncActiveKpiFormUnits } from '../../kpi/kpiWorkflowStore';
-import { deleteUserViaBackend } from '../../../lib/realtimeSync';
+import { deleteUserViaBackend, flushPendingStorePushNow, saveUserViaBackend } from '../../../lib/realtimeSync';
 import { minimumPasswordLength, notifyAdminUpdated, readAudit, readOrganization, resetUserPassword, saveOrganization, writeAudit } from '../adminStore';
 import './Users.css';
 
@@ -74,8 +74,13 @@ export default function Users() {
   const [newPicNameInput, setNewPicNameInput] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(30);
 
+  const [savingUser, setSavingUser] = useState(false);
+
   useEffect(() => {
-    const refresh = () => {
+    const refresh = (event) => {
+      if (event?.type === 'storage' && event.key && !['prp_users', 'prp_audit', 'prp_organization'].includes(event.key)) {
+        return;
+      }
       setUsers(readUsers());
       setPicCatalog(readMasterPicCatalog());
     };
@@ -161,11 +166,33 @@ export default function Users() {
     return () => cancelAnimationFrame(raf);
   }, [resetResult]);
 
-  const persist = (next) => {
+  const deriveUserMonogram = (role, picCodes = [], name = '', currentAvatar = '') => {
+    const raw = String(currentAvatar || '').trim().toUpperCase();
+    if (raw && raw !== 'PIC') return raw.slice(0, 4);
+    if (role === 'superadmin_prp') return 'ADM';
+    if (role === 'spi') return 'SPI';
+    if (Array.isArray(picCodes) && picCodes.length > 0 && picCodes[0]) {
+      return String(picCodes[0]).trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'UNIT';
+    }
+    const initials = String(name || '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => part[0])
+      .join('')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    return initials.slice(0, 3) || 'UNIT';
+  };
+
+  const persist = (next, { skipPushFlush = false } = {}) => {
     setUsers(next);
     localStorage.setItem('prp_users', JSON.stringify(next));
     syncActiveKpiFormUnits();
     notifyAdminUpdated();
+    if (!skipPushFlush) {
+      flushPendingStorePushNow().catch(() => undefined);
+    }
   };
 
   const openCreate = () => {
@@ -184,7 +211,7 @@ export default function Users() {
       role: 'kpi_only',
       picCodes: ['BAKT'],
       status: 'Aktif',
-      avatar: 'PIC',
+      avatar: '',
     });
   };
 
@@ -200,7 +227,8 @@ export default function Users() {
     });
   };
 
-  const saveUser = () => {
+  const saveUser = async () => {
+    if (savingUser) return;
     const latest = readUsers();
     const original = latest.find((item) => item.id === editing.id);
     const email = editing.email.trim().toLowerCase();
@@ -262,12 +290,24 @@ export default function Users() {
         ? 'Otoritas Penuh Seluruh Unit KPI'
         : `KPI (${cleanPicCodes.join(', ')})`;
 
+    const derivedAvatar = deriveUserMonogram(
+      editing.role,
+      cleanPicCodes,
+      editing.name,
+      original && original.avatar && original.avatar !== 'PIC' ? editing.avatar : '',
+    );
+    const derivedShortName = String(editing.shortName || '').trim()
+      || (editing.role === 'kpi_only' && cleanPicCodes[0] ? cleanPicCodes[0] : derivedAvatar);
+
     const normalized = {
       ...original,
       ...editing,
       password: editing.password || original?.password,
+      passwordUpdatedByAdmin: Boolean(editing.password),
       email,
       name: editing.name.trim(),
+      shortName: derivedShortName,
+      avatar: derivedAvatar,
       unit: (editing.unit || editing.name).trim(),
       picCodes: cleanPicCodes,
       badge: badgeText,
@@ -276,19 +316,36 @@ export default function Users() {
       accessScope: scopeText,
     };
     const exists = !!original;
-    persist(exists ? latest.map((item) => (item.id === normalized.id ? normalized : item)) : [...latest, normalized]);
-    writeAudit(
-      exists ? 'EDIT_AKUN' : 'TAMBAH_AKUN',
-      `Akun ${email}: ${normalized.role}${cleanPicCodes.length ? ` [PIC: ${cleanPicCodes.join(', ')}]` : ''}, ${normalized.status}`,
-      currentUser?.email,
-    );
-    setModalError('');
-    setShowPassword(false);
-    setEditing(null);
-    setPageNotice({
-      type: 'ok',
-      text: exists ? `Akun ${email} berhasil diperbarui.` : `Akun baru ${email} berhasil ditambahkan.`,
-    });
+
+    setSavingUser(true);
+    try {
+      const serverRes = await saveUserViaBackend(normalized);
+      if (serverRes.handled && !serverRes.ok) {
+        setModalError(serverRes.error || 'Server menolak penyimpanan akun pengguna.');
+        return;
+      }
+      if (serverRes.handled && serverRes.ok) {
+        syncActiveKpiFormUnits({ silent: true });
+        setUsers(readUsers());
+        notifyAdminUpdated();
+      } else {
+        persist(exists ? latest.map((item) => (item.id === normalized.id ? normalized : item)) : [...latest, normalized]);
+        writeAudit(
+          exists ? 'EDIT_AKUN' : 'TAMBAH_AKUN',
+          `Akun ${email}: ${normalized.role}${cleanPicCodes.length ? ` [PIC: ${cleanPicCodes.join(', ')}]` : ''}, ${normalized.status}`,
+          currentUser?.email,
+        );
+      }
+      setModalError('');
+      setShowPassword(false);
+      setEditing(null);
+      setPageNotice({
+        type: 'ok',
+        text: exists ? `Akun ${email} berhasil diperbarui.` : `Akun baru ${email} berhasil ditambahkan.`,
+      });
+    } finally {
+      setSavingUser(false);
+    }
   };
 
   const requestRemoveUser = (target) => {
@@ -322,10 +379,20 @@ export default function Users() {
     if (!confirmAction?.user) return;
     const target = confirmAction.user;
     if (confirmAction.type === 'delete') {
-      await deleteUserViaBackend(target.email);
+      const serverRes = await deleteUserViaBackend(target.email);
+      if (serverRes.handled && !serverRes.ok) {
+        setPageNotice({ type: 'error', text: serverRes.error || `Gagal menghapus akun ${target.email} di server.` });
+        setConfirmAction(null);
+        return;
+      }
       const latest = readUsers();
-      persist(latest.filter((item) => item.id !== target.id && item.email?.toLowerCase() !== target.email?.toLowerCase()));
-      writeAudit('HAPUS_AKUN', `Akun ${target.email} dihapus`, currentUser?.email);
+      persist(
+        latest.filter((item) => item.id !== target.id && item.email?.toLowerCase() !== target.email?.toLowerCase()),
+        { skipPushFlush: Boolean(serverRes.handled && serverRes.ok) },
+      );
+      if (!serverRes.handled) {
+        writeAudit('HAPUS_AKUN', `Akun ${target.email} dihapus`, currentUser?.email);
+      }
       setPageNotice({ type: 'ok', text: `Akun ${target.email} berhasil dihapus dari daftar akses.` });
     } else if (confirmAction.type === 'toggle') {
       const nextStatus = confirmAction.nextStatus || (target.status === 'Aktif' ? 'Nonaktif' : 'Aktif');
@@ -335,12 +402,36 @@ export default function Users() {
         setConfirmAction(null);
         return;
       }
-      persist(latest.map((item) => (item.id === target.id ? { ...item, status: nextStatus } : item)));
-      writeAudit(nextStatus === 'Aktif' ? 'AKTIFKAN_AKUN' : 'NONAKTIFKAN_AKUN', `Akun ${target.email} diubah menjadi ${nextStatus}`, currentUser?.email);
+      const updatedUser = { ...target, status: nextStatus };
+      const serverRes = await saveUserViaBackend(updatedUser);
+      if (serverRes.handled && !serverRes.ok) {
+        setPageNotice({ type: 'error', text: serverRes.error || `Gagal mengubah status akun ${target.email}.` });
+        setConfirmAction(null);
+        return;
+      }
+      if (serverRes.handled && serverRes.ok) {
+        syncActiveKpiFormUnits({ silent: true });
+        setUsers(readUsers());
+        notifyAdminUpdated();
+      } else {
+        persist(latest.map((item) => (item.id === target.id ? updatedUser : item)));
+        writeAudit(nextStatus === 'Aktif' ? 'AKTIFKAN_AKUN' : 'NONAKTIFKAN_AKUN', `Akun ${target.email} diubah menjadi ${nextStatus}`, currentUser?.email);
+      }
       setPageNotice({ type: 'ok', text: `Status akun ${target.email} diubah menjadi ${nextStatus}.` });
     } else if (confirmAction.type === 'reset') {
       localStorage.setItem('prp_users', JSON.stringify(readUsers()));
       const temporaryPassword = resetUserPassword(target, currentUser?.email);
+      const serverRes = await saveUserViaBackend({
+        ...target,
+        password: temporaryPassword,
+        mustChangePassword: true,
+        passwordUpdatedByAdmin: true,
+      });
+      if (serverRes.handled && !serverRes.ok) {
+        setPageNotice({ type: 'error', text: serverRes.error || `Gagal menyimpan reset kata sandi untuk ${target.email}.` });
+        setConfirmAction(null);
+        return;
+      }
       setUsers(readUsers());
       setResetResult({ email: target.email, temporaryPassword, copied: false });
       setPageNotice({ type: 'ok', text: `Kata sandi sementara dibuat untuk ${target.email}.` });
