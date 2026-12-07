@@ -1783,6 +1783,7 @@ function KPIEntryContent({
 }) {
   const isUnitMode = Boolean(unitForm && (unitUser?.role === 'kpi_only' || unitUser?.role === 'dual' || (unitUser?.role === 'spi' && !isSpiMode)));
   const isAdminUnitReview = Boolean(isAdminPrp && !isUnitMode && adminUnitContext?.email && !readOnly);
+  const showExcelFormulaColumn = Boolean(isAdminPrp);
   const adminUnitPics = useMemo(
     () => normalizePicCodes(adminUnitContext?.picCodes || highlightPicCodes || []),
     [adminUnitContext?.picCodes, highlightPicCodes],
@@ -3337,7 +3338,7 @@ function KPIEntryContent({
       const missingCount = requiredCount - filledCount;
       const detail = calculated.missingInputDetails.slice(0, 6).join(', ');
       const more = calculated.missingInputDetails.length > 6 ? ` (+${calculated.missingInputDetails.length - 6} indikator lainnya)` : '';
-      problems.push(`Masih ada ${missingCount} sel isian wajib [E] yang kosong${detail ? ` pada indikator: ${detail}${more}` : ''}.`);
+      problems.push(`Masih ada ${missingCount} ${showExcelFormulaColumn ? 'sel isian wajib [E]' : 'kolom isian wajib'} yang kosong${detail ? ` pada indikator: ${detail}${more}` : ''}.`);
     }
     if (isUnitMode && calculated.incompleteFormulaIndicators.length > 0) {
       problems.push(`Perhitungan rumus belum terdefinisi (pastikan pembagi tidak nol) pada indikator: ${calculated.incompleteFormulaIndicators.join(', ')}.`);
@@ -3345,7 +3346,7 @@ function KPIEntryContent({
     if (isUnitMode && calculated.missingEvidenceIndicators.length > 0) {
       const evDetail = calculated.missingEvidenceIndicators.slice(0, 8).join(', ');
       const evMore = calculated.missingEvidenceIndicators.length > 8 ? ` (+${calculated.missingEvidenceIndicators.length - 8} lainnya)` : '';
-      problems.push(`Bukti capaian wajib [L] belum dilampirkan pada indikator: ${evDetail}${evMore}.`);
+      problems.push(`${showExcelFormulaColumn ? 'Bukti capaian wajib [L]' : 'Bukti capaian wajib'} belum dilampirkan pada indikator: ${evDetail}${evMore}.`);
     }
 
     if (problems.length > 0) {
@@ -3481,12 +3482,14 @@ function KPIEntryContent({
       }[ch]));
     };
 
+    const sectionTitleColSpan = showExcelFormulaColumn ? 4 : 3;
+    const footerLabelColSpan = showExcelFormulaColumn ? 5 : 4;
     exportableSections.forEach((sec) => {
       if (isExcel) {
         html += `
           <tr style="background-color: #EDF3F6; font-weight: bold; color: #072534;">
             <td style="border:1px solid #CBD5E1; text-align:center; padding:8px;">${esc(sec.code)}</td>
-            <td colspan="4" style="border:1px solid #CBD5E1; padding:8px;">${esc(sec.title)}</td>
+            <td colspan="${sectionTitleColSpan}" style="border:1px solid #CBD5E1; padding:8px;">${esc(sec.title)}</td>
             <td style="border:1px solid #CBD5E1; text-align:center; padding:8px;">${esc(sec.weightDisplay)}</td>
             <td colspan="6" style="border:1px solid #CBD5E1; padding:8px;"></td>
           </tr>
@@ -3495,7 +3498,7 @@ function KPIEntryContent({
         html += `
           <tr class="cat-row">
             <td class="center">${esc(sec.code)}</td>
-            <td colspan="4">${esc(sec.title)}</td>
+            <td colspan="${sectionTitleColSpan}">${esc(sec.title)}</td>
             <td class="center">${esc(sec.weightDisplay)}</td>
             <td colspan="6"></td>
           </tr>
@@ -3546,7 +3549,10 @@ function KPIEntryContent({
                   ? `<td rowspan="${effIndikatorRowSpan}" style="border:1px solid #CBD5E1; vertical-align:middle; padding:7px; font-weight:600; color:#072534;">${esc(indikatorExportText)}</td>`
                   : ''
                 }
-                  <td rowspan="${subCount}" style="border:1px solid #CBD5E1; vertical-align:middle; padding:7px; color:#334155;">${esc(item.formula)}</td>
+                  ${showExcelFormulaColumn
+                  ? `<td rowspan="${subCount}" style="border:1px solid #CBD5E1; vertical-align:middle; padding:7px; color:#334155;">${esc(item.formula)}</td>`
+                  : ''
+                }
                   <td style="border:1px solid #CBD5E1; padding:7px; color:#334155;">${esc(sub.label)}</td>
                   <td style="border:1px solid #CBD5E1; text-align:right; padding:7px; font-weight:bold; color:#072534;">${esc(sub.raw || '')}</td>
                   <td rowspan="${subCount}" style="border:1px solid #CBD5E1; text-align:center; vertical-align:middle; font-weight:bold; color:#072534;">${esc(item.bobotDisplay)}</td>
@@ -3569,7 +3575,7 @@ function KPIEntryContent({
                   ? `<td rowspan="${effIndikatorRowSpan}" class="bold">${esc(indikatorExportText)}</td>`
                   : ''
                 }
-                  <td rowspan="${subCount}">${esc(item.formula)}</td>
+                  ${showExcelFormulaColumn ? `<td rowspan="${subCount}">${esc(item.formula)}</td>` : ''}
                   <td>${esc(sub.label)}</td>
                   <td class="right bold">${esc(sub.raw || '-')}</td>
                   <td rowspan="${subCount}" class="center bold">${esc(item.bobotDisplay)}</td>
@@ -3622,7 +3628,7 @@ function KPIEntryContent({
     if (isExcel) {
       html += `
         <tr style="background-color: #F7FAFB; font-weight: bold; color: #072534;">
-          <td colspan="5" style="border:1px solid #CBD5E1; text-align:right; padding:9px;">
+          <td colspan="${footerLabelColSpan}" style="border:1px solid #CBD5E1; text-align:right; padding:9px;">
             ${footerLabel}
           </td>
           <td style="border:1px solid #CBD5E1; text-align:center; padding:9px;">${isUnitMode ? '-' : '100'}</td>
@@ -3634,7 +3640,7 @@ function KPIEntryContent({
     } else {
       html += `
         <tr class="cat-row">
-          <td colspan="5" class="right">
+          <td colspan="${footerLabelColSpan}" class="right">
             ${footerLabel}
           </td>
           <td class="center">${isUnitMode ? '-' : '100'}</td>
@@ -3706,7 +3712,7 @@ function KPIEntryContent({
               <tr style="background-color: #F8FAFC; font-weight: bold; text-align: center; color: #0F172A;">
                 <th style="border:1px solid #CBD5E1; padding:10px; width:45px;">NO</th>
                 <th style="border:1px solid #CBD5E1; padding:10px; width:200px;">INDIKATOR KINERJA</th>
-                <th style="border:1px solid #CBD5E1; padding:10px; width:240px;">FORMULA</th>
+                ${showExcelFormulaColumn ? '<th style="border:1px solid #CBD5E1; padding:10px; width:240px;">FORMULA</th>' : ''}
                 <th style="border:1px solid #CBD5E1; padding:10px; width:240px;">Rumusan Mencapai Capaian</th>
                 <th style="border:1px solid #CBD5E1; padding:10px; width:125px;">ISIAN</th>
                 <th style="border:1px solid #CBD5E1; padding:10px; width:70px;">BOBOT</th>
@@ -3902,7 +3908,7 @@ function KPIEntryContent({
               <tr>
                 <th style="width: 24px;">NO</th>
                 <th style="width: 135px;">INDIKATOR KINERJA</th>
-                <th style="width: 165px;">FORMULA</th>
+                ${showExcelFormulaColumn ? '<th style="width: 165px;">FORMULA</th>' : ''}
                 <th style="width: 165px;">Rumusan Mencapai Capaian</th>
                 <th style="width: 72px;">ISIAN</th>
                 <th style="width: 38px;">BOBOT</th>
@@ -5051,7 +5057,7 @@ function KPIEntryContent({
           )}
 
           <HorizontalTableViewport panLabel={`Geser tabel Bagian ${sec.code}`}>
-            <table className="clean-editorial-table" style={{ minWidth: '1480px' }}>
+            <table className="clean-editorial-table" style={{ minWidth: showExcelFormulaColumn ? '1480px' : '1265px' }}>
               <colgroup>
                 <col style={{ width: '58px' }} />
                 <col style={{ width: '190px' }} />
@@ -5061,30 +5067,59 @@ function KPIEntryContent({
                 <col style={{ width: '68px' }} />
                 <col style={{ width: '94px' }} />
                 <col style={{ width: '80px' }} />
-                <col style={{ width: '215px' }} />
+                {showExcelFormulaColumn && <col style={{ width: '215px' }} />}
                 <col style={{ width: '136px' }} />
                 <col style={{ width: '275px' }} />
               </colgroup>
 
               <thead>
                 <tr>
-                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[A]</span>NO</th>
-                  <th><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[B]</span>INDIKATOR KINERJA</th>
-                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[C]</span>PENANGGUNG JAWAB (PIC)</th>
-                  <th><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[D]</span>RUMUSAN CAPAIAN</th>
+                  <th style={{ textAlign: 'center' }}>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[A]</span>}
+                    NO
+                  </th>
+                  <th>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[B]</span>}
+                    INDIKATOR KINERJA
+                  </th>
+                  <th style={{ textAlign: 'center' }}>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[C]</span>}
+                    PENANGGUNG JAWAB (PIC)
+                  </th>
+                  <th>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[D]</span>}
+                    RUMUSAN CAPAIAN
+                  </th>
                   <th style={{ textAlign: 'right', background: '#EDF3F6', color: '#072534' }}>
-                    <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[E]</span>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[E]</span>}
                     ISIAN
                   </th>
-                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[F]</span>BOBOT</th>
-                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[G]</span>TARGET</th>
-                  <th style={{ textAlign: 'center' }}><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[H]</span>SATUAN</th>
-                  <th><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[I]</span>FORMULA EXCEL</th>
+                  <th style={{ textAlign: 'center' }}>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[F]</span>}
+                    BOBOT
+                  </th>
+                  <th style={{ textAlign: 'center' }}>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[G]</span>}
+                    TARGET
+                  </th>
+                  <th style={{ textAlign: 'center' }}>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[H]</span>}
+                    SATUAN
+                  </th>
+                  {showExcelFormulaColumn && (
+                    <th>
+                      <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[I]</span>
+                      FORMULA EXCEL
+                    </th>
+                  )}
                   <th style={{ textAlign: 'right', background: '#EDF3F6', color: '#072534' }}>
-                    <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[J · K]</span>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[J · K]</span>}
                     CAPAIAN &amp; SKOR
                   </th>
-                  <th><span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[L]</span>BUKTI EVIDEN &amp; CATATAN</th>
+                  <th>
+                    {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[L]</span>}
+                    BUKTI EVIDEN &amp; CATATAN
+                  </th>
                 </tr>
               </thead>
 
@@ -5149,7 +5184,7 @@ function KPIEntryContent({
                                 }}
                               >
                                 <div>{effNoSpan > rowCount ? (item.excelNo || item.no) : item.no}</div>
-                                {itemStartRow && (
+                                {showExcelFormulaColumn && itemStartRow && (
                                   <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569', fontWeight: 700, marginTop: '2px' }}>
                                     Baris {itemStartRow}
                                   </div>
@@ -5289,7 +5324,7 @@ function KPIEntryContent({
                           }}
                         >
                           <div>{sub.label}</div>
-                          {cellCoordE && (
+                          {showExcelFormulaColumn && cellCoordE && (
                             <span style={{ fontSize: '0.6rem', fontFamily: 'JetBrains Mono, monospace', color: '#0E7480', fontWeight: 700 }}>
                               Sel [{cellCoordE}]
                             </span>
@@ -5304,7 +5339,7 @@ function KPIEntryContent({
                             name={sub.key}
                             type="text"
                             inputMode={sub.isTextInput ? 'text' : 'decimal'}
-                            aria-label={`${cellCoordE ? `[${cellCoordE}] ` : ''}${sec.code}.${item.no} ${sub.label}${isUnitMode && !canEditRow ? ' (hanya lihat)' : ''}`}
+                            aria-label={`${showExcelFormulaColumn && cellCoordE ? `[${cellCoordE}] ` : ''}${sec.code}.${item.no} ${sub.label}${isUnitMode && !canEditRow ? ' (hanya lihat)' : ''}`}
                             aria-invalid={Boolean(sub.isInvalid)}
                             className="clean-sheet-input"
                             value={sub.raw}
@@ -5366,7 +5401,7 @@ function KPIEntryContent({
                                 Maks. penalti
                               </div>
                             )}
-                            {itemStartRow && (
+                            {showExcelFormulaColumn && itemStartRow && (
                               <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
                                 [F{itemStartRow}]
                               </div>
@@ -5385,7 +5420,7 @@ function KPIEntryContent({
                             }}
                           >
                             <div>{item.subrowTargets[sIdx] || ''}</div>
-                            {subExcelRow && (
+                            {showExcelFormulaColumn && subExcelRow && (
                               <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
                                 [G{subExcelRow}]
                               </div>
@@ -5404,7 +5439,7 @@ function KPIEntryContent({
                               }}
                             >
                               <div>{item.calcType === 'compliance_audit_ratio' ? '0% (Nol temuan)' : item.targetDisplay}</div>
-                              {itemStartRow && (
+                              {showExcelFormulaColumn && itemStartRow && (
                                 <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569' }}>
                                   [G{itemStartRow}]
                                 </div>
@@ -5427,40 +5462,42 @@ function KPIEntryContent({
                               {item.satuan}
                             </td>
 
-                            <td
-                              rowSpan={rowCount}
-                              style={{
-                                color: '#334155',
-                                fontSize: '0.76rem',
-                                background: '#FFFFFF',
-                                overflow: 'hidden',
-                                maxWidth: '215px',
-                              }}
-                            >
-                              <div
+                            {showExcelFormulaColumn && (
+                              <td
+                                rowSpan={rowCount}
                                 style={{
-                                  fontFamily: 'JetBrains Mono, monospace',
-                                  fontSize: '0.69rem',
-                                  fontWeight: 700,
-                                  color: '#094E68',
-                                  marginBottom: '0.24rem',
-                                  lineHeight: 1.38,
-                                  overflowWrap: 'anywhere',
-                                  wordBreak: 'break-all',
-                                  maxWidth: '100%',
+                                  color: '#334155',
+                                  fontSize: '0.76rem',
+                                  background: '#FFFFFF',
+                                  overflow: 'hidden',
+                                  maxWidth: '215px',
                                 }}
                               >
-                                {itemExcelFormula}
-                              </div>
-                              <div style={{ fontSize: '0.72rem', color: '#475569', overflowWrap: 'anywhere' }}>
-                                {item.formula}
-                              </div>
-                              {item.calcType === 'custom' && (
-                                <small style={{ display: 'block', marginTop: '.3rem', color: '#475569' }}>
-                                  {describeKpiFormula(item.formulaExpr, item.subrows, cellDirectory.labels)}
-                                </small>
-                              )}
-                            </td>
+                                <div
+                                  style={{
+                                    fontFamily: 'JetBrains Mono, monospace',
+                                    fontSize: '0.69rem',
+                                    fontWeight: 700,
+                                    color: '#094E68',
+                                    marginBottom: '0.24rem',
+                                    lineHeight: 1.38,
+                                    overflowWrap: 'anywhere',
+                                    wordBreak: 'break-all',
+                                    maxWidth: '100%',
+                                  }}
+                                >
+                                  {itemExcelFormula}
+                                </div>
+                                <div style={{ fontSize: '0.72rem', color: '#475569', overflowWrap: 'anywhere' }}>
+                                  {item.formula}
+                                </div>
+                                {item.calcType === 'custom' && (
+                                  <small style={{ display: 'block', marginTop: '.3rem', color: '#475569' }}>
+                                    {describeKpiFormula(item.formulaExpr, item.subrows, cellDirectory.labels)}
+                                  </small>
+                                )}
+                              </td>
+                            )}
 
                             <td
                               rowSpan={rowCount}
@@ -5487,7 +5524,7 @@ function KPIEntryContent({
                                   {capMeta.label}
                                 </div>
                               )}
-                              {itemStartRow && (
+                              {showExcelFormulaColumn && itemStartRow && (
                                 <div style={{ fontSize: '0.58rem', fontFamily: 'JetBrains Mono, monospace', color: '#475569', marginTop: '2px' }}>
                                   [J{itemStartRow} · K{itemStartRow}]
                                 </div>

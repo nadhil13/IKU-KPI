@@ -20,7 +20,7 @@ const EXCEL_COORD_GUIDE = [
   { col: 'B', name: 'Indikator Kinerja', example: 'B3', desc: 'Pernyataan indikator KPI strategis atau operasional.' },
   { col: 'C', name: 'Penanggung Jawab (PIC)', example: 'C3 = PPA', desc: 'PIC Utama penginput data dan Co-PIC kolaborasi.' },
   { col: 'D', name: 'Rumusan Capaian', example: 'D3, D4', desc: 'Label komponen pembilang, penyebut, atau realisasi sub-baris.' },
-  { col: 'E', name: 'Isian Realisasi', example: 'E3, E4', desc: 'Sel angka realisasi yang diacu langsung oleh rumus (misal E3/E4*100).' },
+  { col: 'E', name: 'Isian Realisasi', example: 'E3, E4', desc: 'Sel angka realisasi yang diacu langsung oleh rumus (misal E3/E4*100).', userDesc: 'Angka realisasi kinerja yang diisi oleh PIC unit kerja untuk perhitungan capaian otomatis.' },
   { col: 'F', name: 'Bobot Poin', example: 'F3', desc: 'Bobot poin indikator terhadap total 100 poin institusi.' },
   { col: 'G', name: 'Target 100%', example: 'G3', desc: 'Standar target 100% capaian indikator.' },
   { col: 'H', name: 'Satuan', example: 'H3 = %', desc: 'Satuan pengukuran (%, Dokumen, Rasio, Hari, Miliar).' },
@@ -158,7 +158,7 @@ export default function UserManual() {
           </h2>
           <ul style={{ margin: 0, paddingLeft: '1.15rem', fontSize: '0.8rem', color: '#334155', lineHeight: 1.6 }}>
             <li>Memiliki 4 menu terurut pada bilah sisi: <strong>1. Dashboard KPI Unit</strong>, <strong>2. Inputan KPI</strong>, <strong>3. Profil Unit</strong>, dan <strong>4. Buku Panduan</strong>.</li>
-            <li>Isi angka realisasi pada kolom <strong>[E] Isian</strong> khusus indikator yang ditugaskan ke kode PIC Utama unit Anda.</li>
+            <li>Isi angka realisasi pada kolom <strong>{isAdmin ? '[E] Isian' : 'Isian'}</strong> khusus indikator yang ditugaskan ke kode PIC Utama unit Anda.</li>
             <li>Wajib melampirkan dokumen bukti dukung (PDF/PNG/JPG/WEBP maks. 5 MB atau tautan HTTPS cloud) sebelum menekan tombol <strong>Submit ke Sistem Pusat</strong>.</li>
             <li>Jika Admin mengirim catatan revisi bukti atau baris, notifikasi muncul seketika dan draf terbuka kembali untuk diperbaiki.</li>
           </ul>
@@ -264,8 +264,12 @@ export default function UserManual() {
       <section className="gov-table manual-section" aria-label="Referensi Koordinat Sel Excel Tabel Dinamis">
         <div className="gov-table-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
           <div>
-            <h2>Referensi Koordinat Kolom &amp; Baris Excel (A s.d. L)</h2>
-            <span>Struktur sel pada Desainer Tabel KPI dan Lembar Input disinkronkan dengan koordinat Excel (Baris 1 = Header Tabel, Baris 2 = Header Bagian A, Baris 3 = Indikator pertama E3)</span>
+            <h2>{isAdmin ? 'Referensi Koordinat Kolom & Baris Excel (A s.d. L)' : 'Panduan Struktur Kolom Lembar Evaluasi KPI'}</h2>
+            <span>
+              {isAdmin
+                ? 'Struktur sel pada Desainer Tabel KPI dan Lembar Input disinkronkan dengan koordinat Excel (Baris 1 = Header Tabel, Baris 2 = Header Bagian A, Baris 3 = Indikator pertama E3)'
+                : 'Ringkasan fungsi setiap kolom pada lembar input capaian KPI unit kerja dan pelaporan eviden'}
+            </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap', fontSize: '0.73rem', fontWeight: 800, color: '#094E68', fontFamily: 'var(--ent-mono)' }}>
             <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }}>
@@ -278,30 +282,34 @@ export default function UserManual() {
           </div>
         </div>
 
-        <HorizontalTableViewport panLabel="Geser tabel referensi koordinat kolom Excel">
-          <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', fontSize: '0.77rem' }}>
+        <HorizontalTableViewport panLabel={isAdmin ? 'Geser tabel referensi koordinat kolom Excel' : 'Geser tabel panduan struktur kolom lembar evaluasi KPI'}>
+          <table style={{ width: '100%', minWidth: isAdmin ? '640px' : '520px', borderCollapse: 'collapse', fontSize: '0.77rem' }}>
             <thead>
               <tr style={{ background: '#EDF3F6', borderBottom: '1px solid #64748B', textAlign: 'left', color: '#072534' }}>
-                <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', width: '90px' }}>KOLOM</th>
+                <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', width: isAdmin ? '90px' : '64px' }}>{isAdmin ? 'KOLOM' : 'NO'}</th>
                 <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', width: '210px' }}>NAMA KOLOM TABEL</th>
-                <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', width: '160px' }}>CONTOH KOORDINAT</th>
-                <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem' }}>FUNGSI DALAM RUMUS &amp; LAPORAN</th>
+                {isAdmin && (
+                  <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', width: '160px' }}>CONTOH KOORDINAT</th>
+                )}
+                <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem' }}>{isAdmin ? 'FUNGSI DALAM RUMUS & LAPORAN' : 'FUNGSI KOLOM'}</th>
               </tr>
             </thead>
             <tbody>
-              {EXCEL_COORD_GUIDE.map((row) => (
+              {EXCEL_COORD_GUIDE.filter((row) => isAdmin || row.col !== 'I').map((row, idx) => (
                 <tr key={row.col} style={{ borderTop: '1px solid #D8E4EA', background: '#FFFFFF' }}>
                   <td style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontWeight: 800, color: '#094E68' }}>
-                    [{row.col}]
+                    {isAdmin ? `[${row.col}]` : `${idx + 1}`}
                   </td>
                   <td style={{ padding: '0.65rem 0.9rem', fontWeight: 700, color: '#072534' }}>
                     {row.name}
                   </td>
-                  <td style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.73rem', color: '#0E7480', fontWeight: 700 }}>
-                    {row.example}
-                  </td>
+                  {isAdmin && (
+                    <td style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.73rem', color: '#0E7480', fontWeight: 700 }}>
+                      {row.example}
+                    </td>
+                  )}
                   <td style={{ padding: '0.65rem 0.9rem', color: '#334155', lineHeight: 1.45 }}>
-                    {row.desc}
+                    {isAdmin ? row.desc : (row.userDesc || row.desc)}
                   </td>
                 </tr>
               ))}
