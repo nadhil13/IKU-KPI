@@ -18,6 +18,8 @@ import crypto from 'node:crypto';
 const REMOTE_REV_KEY = 'performa:itpln:state_rev:v1';
 const REMOTE_STATE_KEY = 'performa:itpln:state_snapshot:v1';
 const REMOTE_BLOB_PREFIX = 'performa:itpln:evblob:v1:';
+const REMOTE_WRITE_LOCK_KEY = 'performa:itpln:write_lock:v1';
+const REMOTE_SESSION_HB_PREFIX = 'performa:itpln:sess_hb:v1:';
 const TURSO_META_TABLE = '_performa_remote_meta';
 const TURSO_SNAP_TABLE = '_performa_remote_snapshots';
 const TURSO_BLOB_TABLE = '_performa_remote_blobs';
@@ -27,6 +29,28 @@ let lastSyncedAt = null;
 let lastSyncError = '';
 let tursoSchemaReady = false;
 let hydrateInFlight = null;
+let localMutationTail = Promise.resolve();
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function acquireLocalMutationSlot() {
+  let releaseLocal = () => {};
+  const nextGate = new Promise((resolve) => {
+    releaseLocal = resolve;
+  });
+  const prevGate = localMutationTail;
+  localMutationTail = prevGate.then(() => nextGate);
+  await prevGate;
+  let released = false;
+  return () => {
+    if (!released) {
+      released = true;
+      releaseLocal();
+    }
+  };
+}
 
 function resolveKvConfig() {
   const url = String(
@@ -90,6 +114,10 @@ export function resetRemoteSyncCache() {
   lastSyncError = '';
   tursoSchemaReady = false;
   hydrateInFlight = null;
+}
+
+export function invalidateRemoteSyncCache() {
+  lastSyncedRev = '';
 }
 
 async function kvCommand(cfg, args) {
@@ -232,6 +260,146 @@ async function writeRemoteRevAndSnapshot(cfg, rev, snapshot) {
   ]);
 }
 
+export async function acquireRemoteWriteLock({ ttlMs = 15000, waitTimeoutMs = 9000 } = {}) {
+  const releaseLocal = await acquireLocalMutationSlot();
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg) {
+    return { acquired: true, remote: false, token: '', release: releaseLocal };
+  }
+
+  const lockToken = `lock_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+  const deadline = Date.now() + Math.max(1000, Number(waitTimeoutMs) || 9000);
+  const safeTtlMs = Math.max(3000, Number(ttlMs) || 15000);
+
+  if (cfg.provider === 'remote-kv-synced') {
+    let lastErr = '';
+    while (Date.now() <= deadline) {
+      try {
+        const res = await kvCommand(cfg, ['SET', REMOTE_WRITE_LOCK_KEY, lockToken, 'NX', 'PX', String(safeTtlMs)]);
+        if (res === 'OK' || res === true) {
+          let released = false;
+          const release = async () => {
+            if (released) return;
+            released = true;
+            try {
+              const luaRelease = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
+              await kvCommand(cfg, ['EVAL', luaRelease, '1', REMOTE_WRITE_LOCK_KEY, lockToken]);
+            } catch {
+              try {
+                const holder = await kvCommand(cfg, ['GET', REMOTE_WRITE_LOCK_KEY]);
+                if (holder === lockToken) {
+                  await kvCommand(cfg, ['DEL', REMOTE_WRITE_LOCK_KEY]);
+                }
+              } catch {
+                // Abaikan kegagalan pelepasan lock (TTL akan kadaluarsa otomatis)
+              }
+            } finally {
+              releaseLocal();
+            }
+          };
+          return { acquired: true, remote: true, token: lockToken, release };
+        }
+      } catch (err) {
+        lastErr = err?.message || 'Gagal menghubungi Remote KV untuk kunci transaksi.';
+      }
+      await sleepMs(40 + Math.floor(Math.random() * 55));
+    }
+    releaseLocal();
+    lastSyncError = lastErr || 'Waktu tunggu kunci tulis penyimpanan pusat habis.';
+    return { acquired: false, remote: true, error: lastSyncError, release: async () => {} };
+  }
+
+  // Provider Turso / LibSQL
+  let lastErr = '';
+  try {
+    await ensureTursoTables(cfg);
+  } catch (err) {
+    releaseLocal();
+    lastSyncError = err?.message || 'Gagal menyiapkan tabel remote Turso.';
+    return { acquired: false, remote: true, error: lastSyncError, release: async () => {} };
+  }
+
+  while (Date.now() <= deadline) {
+    const nowMs = Date.now();
+    const lockVal = `${lockToken}:${nowMs + safeTtlMs}`;
+    try {
+      const results = await tursoPipeline(cfg, [
+        {
+          sql: `DELETE FROM ${TURSO_META_TABLE} WHERE k = 'write_lock' AND CAST(substr(v, instr(v, ':') + 1) AS INTEGER) < ?`,
+          args: [nowMs],
+        },
+        {
+          sql: `INSERT OR IGNORE INTO ${TURSO_META_TABLE} (k, v, updated_at) VALUES ('write_lock', ?, ?)`,
+          args: [lockVal, new Date(nowMs).toISOString()],
+        },
+        {
+          sql: `SELECT v FROM ${TURSO_META_TABLE} WHERE k = 'write_lock' LIMIT 1`,
+        },
+      ]);
+      const currentHolder = String(tursoFirstCell(results[2]) || '');
+      if (currentHolder.startsWith(`${lockToken}:`)) {
+        let released = false;
+        const release = async () => {
+          if (released) return;
+          released = true;
+          try {
+            await tursoPipeline(cfg, [
+              {
+                sql: `DELETE FROM ${TURSO_META_TABLE} WHERE k = 'write_lock' AND v = ?`,
+                args: [lockVal],
+              },
+            ]);
+          } catch {
+            // Lease TTL akan membersihkan lock secara otomatis
+          } finally {
+            releaseLocal();
+          }
+        };
+        return { acquired: true, remote: true, token: lockToken, release };
+      }
+    } catch (err) {
+      lastErr = err?.message || 'Gagal memperoleh kunci transaksi Turso.';
+    }
+    await sleepMs(50 + Math.floor(Math.random() * 60));
+  }
+  releaseLocal();
+  lastSyncError = lastErr || 'Waktu tunggu kunci tulis Turso habis.';
+  return { acquired: false, remote: true, error: lastSyncError, release: async () => {} };
+}
+
+export async function touchRemoteSessionHeartbeat(jti, ttlSec = 75) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !jti || cfg.provider !== 'remote-kv-synced') return false;
+  try {
+    await kvCommand(cfg, ['SET', `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`, String(Math.floor(Date.now() / 1000)), 'EX', String(Math.max(30, Number(ttlSec) || 75))]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isRemoteSessionHeartbeatAlive(jti) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !jti || cfg.provider !== 'remote-kv-synced') return null;
+  try {
+    const val = await kvCommand(cfg, ['GET', `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`]);
+    return Boolean(val);
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteRemoteSessionHeartbeat(jti) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !jti || cfg.provider !== 'remote-kv-synced') return false;
+  try {
+    await kvCommand(cfg, ['DEL', `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function exportOperationalSnapshot(db) {
   return {
     schemaVersion: 1,
@@ -282,11 +450,13 @@ export function importOperationalSnapshot(db, snapshot) {
     }
 
     const insSess = db.prepare(`
-      INSERT INTO sessions (jti, email, role, ip, user_agent, created_at, expires_at, revoked_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO sessions (jti, email, role, ip, user_agent, created_at, expires_at, revoked_at, last_seen_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const s of snapshot.sessions || []) {
-      insSess.run(s.jti, s.email, s.role, s.ip ?? '', s.user_agent ?? '', s.created_at, s.expires_at, s.revoked_at ?? null);
+      const fallbackSeen = Math.floor(Date.parse(s.created_at || '') / 1000) || Math.floor(Date.now() / 1000);
+      const lastSeen = Number(s.last_seen_at) > 0 ? Number(s.last_seen_at) : fallbackSeen;
+      insSess.run(s.jti, s.email, s.role, s.ip ?? '', s.user_agent ?? '', s.created_at, s.expires_at, s.revoked_at ?? null, lastSeen);
     }
 
     const insKv = db.prepare(`
@@ -361,11 +531,18 @@ export function importOperationalSnapshot(db, snapshot) {
   }
 }
 
-export async function syncFromRemoteIfNeeded(db) {
+export async function syncFromRemoteIfNeeded(db, { force = false } = {}) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !db) return { synced: false, enabled: false };
   if (hydrateInFlight) {
-    return hydrateInFlight;
+    if (!force) {
+      return hydrateInFlight;
+    }
+    try {
+      await hydrateInFlight;
+    } catch {
+      // Lanjutkan sinkronisasi segar di bawah kunci transaksi
+    }
   }
   hydrateInFlight = (async () => {
     try {
@@ -411,6 +588,7 @@ export async function flushDatabaseToRemote(db) {
     lastSyncError = '';
     return { flushed: true, enabled: true, rev: nextRev };
   } catch (err) {
+    lastSyncedRev = '';
     lastSyncError = err?.message || 'Gagal menulis state ke remote persistence.';
     return { flushed: false, enabled: true, error: lastSyncError };
   }

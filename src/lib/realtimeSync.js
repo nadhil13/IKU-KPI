@@ -1064,6 +1064,110 @@ export function flushPendingStorePushNow({ keepalive = false } = {}) {
   return flushPendingStorePush({ keepalive });
 }
 
+export function cancelPendingStorePush(keys = []) {
+  clearTimeout(pushDebounceTimer);
+  pushDebounceTimer = null;
+  clearTimeout(pushRetryTimer);
+  pushRetryTimer = null;
+  if (Array.isArray(keys) && keys.length > 0) {
+    keys.forEach((k) => pendingStoreKeys.delete(k));
+  } else {
+    pendingStoreKeys.clear();
+  }
+  notifyRealtimeStatus({ syncPending: pendingStoreKeys.size > 0 });
+}
+
+export async function dispatchEmailAuditViaBackend(emailRecord) {
+  const token = getAccessToken();
+  if (!token || !emailRecord || typeof fetch !== 'function') {
+    return { ok: true, skipped: true };
+  }
+  try {
+    const res = await fetch(apiUrl('/api/v1/notifications/email'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Client-Id': clientId,
+        'X-Tab-Isolated': '1',
+      },
+      body: JSON.stringify(emailRecord),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return { ok: false, status: res.status, error: `Respons audit email tidak valid (HTTP ${res.status}).` };
+    }
+    const data = await res.json();
+    return { ok: Boolean(res.ok && data?.ok), status: res.status, ...data };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Gagal menghubungi server untuk log email.' };
+  }
+}
+
+export async function saveSpiInspectionViaBackend({
+  formId,
+  period = '2026',
+  indicatorId,
+  verificationStatus,
+  auditNote = '',
+} = {}) {
+  const token = getAccessToken();
+  if (!token || typeof fetch !== 'function') {
+    return { handled: false, ok: false, error: 'Sesi backend tidak aktif.' };
+  }
+  try {
+    const res = await fetch(apiUrl('/api/v1/spi/inspection'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Client-Id': clientId,
+        'X-Tab-Isolated': '1',
+      },
+      body: JSON.stringify({
+        formId,
+        period,
+        indicatorId,
+        verificationStatus,
+        auditNote,
+      }),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return { handled: true, ok: false, status: res.status, error: `Respons server tidak valid (HTTP ${res.status}).` };
+    }
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      return { handled: true, ok: false, status: res.status, error: data?.error || 'Gagal menyimpan status pemeriksaan SPI.' };
+    }
+    if (data.spiAudit && typeof data.spiAudit === 'object') {
+      applyRemoteStoresToLocal({ prp_spi_audit_v1: data.spiAudit }, null, data.audit || null, { sourceRole: 'spi' });
+      broadcastStateUpdatedToTabs({ prp_spi_audit_v1: data.spiAudit });
+    }
+    return { handled: true, ok: true, spiAudit: data.spiAudit, record: data.record };
+  } catch (err) {
+    return { handled: true, ok: false, error: err?.message || 'Gagal menghubungi server untuk menyimpan status pemeriksaan SPI.' };
+  }
+}
+
+export async function pingSessionHeartbeatViaBackend() {
+  const token = getAccessToken();
+  if (!token || typeof fetch !== 'function') return false;
+  try {
+    const res = await fetch(apiUrl('/api/v1/auth/sessions/heartbeat'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Tab-Isolated': '1',
+      },
+      cache: 'no-store',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 function sanitizeUnitNotificationsForPush(list, user) {
   if (!Array.isArray(list) || !user || user.role === 'superadmin_prp') return list;
   const emailLower = String(user.email || '').trim().toLowerCase();
@@ -1101,14 +1205,14 @@ function sanitizeUnitOutboxForPush(list, user) {
 async function runSingleFlush({ keepalive = false } = {}) {
   if (pendingStoreKeys.size === 0) {
     notifyRealtimeStatus({ syncPending: false });
-    return 'done';
+    return { outcome: 'noop', ok: true, updatedKeys: [] };
   }
   const user = getCurrentUserFromStorage();
   const token = getAccessToken();
   if (!user || !token) {
     pendingStoreKeys.clear();
     notifyRealtimeStatus({ syncPending: false });
-    return 'done';
+    return { outcome: 'noop', ok: true, offline: true, updatedKeys: [] };
   }
 
   const startedGen = pushGeneration;
@@ -1147,7 +1251,7 @@ async function runSingleFlush({ keepalive = false } = {}) {
   if (Object.keys(storesPayload).length === 0) {
     keysToPush.forEach((k) => inFlightPushKeys.delete(k));
     notifyRealtimeStatus({ syncPending: false });
-    return 'done';
+    return { outcome: 'noop', ok: true, updatedKeys: [] };
   }
 
   try {
@@ -1166,11 +1270,16 @@ async function runSingleFlush({ keepalive = false } = {}) {
     if (res.status === 401) {
       setAccessToken('');
       notifyRealtimeStatus({ connected: false, mode: 'local-bus', syncPending: false });
-      return 'done';
+      return { outcome: 'unauthorized', ok: false, status: 401, error: 'Sesi login telah berakhir. Silakan masuk kembali.' };
     }
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
+      if (!data?.ok) {
+        const errMsg = data?.error || 'Server gagal mengonfirmasi penyimpanan data.';
+        notifyRealtimeStatus({ syncPending: true, lastSyncError: errMsg });
+        return { outcome: 'rejected', ok: false, status: res.status, error: errMsg };
+      }
       pushRetryAttempts = 0;
       clearTimeout(pushRetryTimer);
       pushRetryTimer = null;
@@ -1189,14 +1298,14 @@ async function runSingleFlush({ keepalive = false } = {}) {
         lastSyncError: '',
         lastSyncAt: data.at || data.serverTime || new Date().toISOString(),
       });
-      return 'ok';
+      return {
+        outcome: 'ok',
+        ok: true,
+        status: res.status,
+        updatedKeys: Array.isArray(data.updatedKeys) ? data.updatedKeys : Object.keys(storesPayload),
+      };
     }
-    if (res.status >= 500 || res.status === 429) {
-      Object.keys(storesPayload).forEach((k) => pendingStoreKeys.add(k));
-      notifyRealtimeStatus({ syncPending: true, lastSyncError: `Server merespons ${res.status}` });
-      return 'retry';
-    }
-    let errMsg = `Sinkronisasi ditolak server (HTTP ${res.status}).`;
+    let errMsg = `Server merespons HTTP ${res.status}.`;
     if (contentType.includes('application/json')) {
       try {
         const errJson = await res.json();
@@ -1205,16 +1314,22 @@ async function runSingleFlush({ keepalive = false } = {}) {
         // Abaikan
       }
     }
+    if (res.status >= 500 || res.status === 429) {
+      Object.keys(storesPayload).forEach((k) => pendingStoreKeys.add(k));
+      notifyRealtimeStatus({ syncPending: true, lastSyncError: errMsg });
+      return { outcome: 'retry', ok: false, status: res.status, error: errMsg };
+    }
     notifyRealtimeStatus({ syncPending: pendingStoreKeys.size > 0, lastSyncError: errMsg });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('prp-sync-error', { detail: { status: res.status, message: errMsg, keys: Object.keys(storesPayload) } }));
     }
-    return 'done';
+    return { outcome: 'rejected', ok: false, status: res.status, error: errMsg };
   } catch {
     // Masukkan kembali ke antrean untuk dicoba ulang dengan backoff bertahap saat koneksi pulih
     Object.keys(storesPayload).forEach((k) => pendingStoreKeys.add(k));
-    notifyRealtimeStatus({ syncPending: true, lastSyncError: 'Menunggu koneksi server pulih' });
-    return 'retry';
+    const netErr = 'Koneksi ke server pusat terputus saat menyimpan perubahan.';
+    notifyRealtimeStatus({ syncPending: true, lastSyncError: netErr });
+    return { outcome: 'retry', ok: false, status: 0, error: netErr };
   } finally {
     keysToPush.forEach((k) => inFlightPushKeys.delete(k));
   }
@@ -1235,36 +1350,36 @@ function scheduleBackedOffPushRetry() {
 
 async function flushPendingStorePush({ keepalive = false } = {}) {
   if (pushInFlightPromise) {
-    let prevResult = 'done';
+    let prevResult = { outcome: 'noop', ok: true };
     try {
       prevResult = await pushInFlightPromise;
     } catch {
-      prevResult = 'retry';
+      prevResult = { outcome: 'retry', ok: false, error: 'Gagal menyelesaikan sinkronisasi sebelumnya.' };
     }
-    if (prevResult === 'retry') {
+    if (prevResult?.outcome === 'retry') {
       scheduleBackedOffPushRetry();
-      return undefined;
+      return prevResult;
     }
     if (pendingStoreKeys.size > 0) {
       return flushPendingStorePush({ keepalive });
     }
-    return undefined;
+    return prevResult || { outcome: 'noop', ok: true };
   }
   pushInFlightPromise = runSingleFlush({ keepalive });
-  let result = 'done';
+  let result = { outcome: 'noop', ok: true };
   try {
     result = await pushInFlightPromise;
   } finally {
     pushInFlightPromise = null;
   }
-  if (result === 'retry') {
+  if (result?.outcome === 'retry') {
     scheduleBackedOffPushRetry();
-    return undefined;
+    return result;
   }
   if (pendingStoreKeys.size > 0) {
     return flushPendingStorePush({ keepalive });
   }
-  return undefined;
+  return result;
 }
 
 const SUPERADMIN_ONLY_SET = new Set([
@@ -1828,6 +1943,12 @@ export function connectRealtimeEngine() {
     syncFromDigest();
   }, 25000);
 
+  const sessionHeartbeatTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (!getAccessToken()) return;
+    pingSessionHeartbeatViaBackend().catch(() => undefined);
+  }, 30000);
+
   bootstrapFromBackend().then((backendActive) => {
     if (disposed) return;
     checkForAppUpdate().catch(() => undefined);
@@ -1835,6 +1956,7 @@ export function connectRealtimeEngine() {
       notifyRealtimeStatus({ connected: Boolean(backendActive), mode: 'local-bus' });
       return;
     }
+    pingSessionHeartbeatViaBackend().catch(() => undefined);
     syncFromDigest();
     openSseStream();
   });
@@ -1846,6 +1968,7 @@ export function connectRealtimeEngine() {
       activeEngineCleanup = null;
     }
     clearInterval(digestTimer);
+    clearInterval(sessionHeartbeatTimer);
     if (reconnectTimer) clearTimeout(reconnectTimer);
     window.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('pagehide', handlePageHide);

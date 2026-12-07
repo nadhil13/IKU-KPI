@@ -13,7 +13,9 @@ import {
 
 export default async function handler(req, res) {
   const db = getDatabase();
-  if (isRemotePersistenceEnabled()) {
+  const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || 'GET');
+  // Mutasi disinkronkan di dalam kunci tulis terdistribusi oleh handleApiRequest agar anti lost-update
+  if (!isMutation && isRemotePersistenceEnabled()) {
     await syncFromRemoteIfNeeded(db);
     req._remotePreSynced = true;
   }

@@ -6,6 +6,8 @@ import {
   normalizeKpiSections,
   validateKpiSections,
   computeKpiItem,
+  computeKpiMaxPositiveScore,
+  clampInstitutionTotalScore,
   publishKpiSections,
   canUserEditKpiItem,
   getUserPicCodes,
@@ -236,6 +238,55 @@ export const readKpiWorkflow = () => {
 
 const NOTIF_KEY = 'prp_notifications_v1';
 const EMAIL_OUTBOX_KEY = 'prp_email_outbox_v1';
+const deferredEmailQueue = [];
+
+export function takePendingDeferredEmails() {
+  return deferredEmailQueue.splice(0, deferredEmailQueue.length);
+}
+
+export function clearPendingDeferredEmails() {
+  deferredEmailQueue.length = 0;
+}
+
+export function captureWorkflowMutationSnapshot() {
+  try {
+    const useScoped = shouldUseTabScopedStorage();
+    return {
+      useScoped,
+      workflowRaw: useScoped
+        ? sessionStorage.getItem(`${SCOPED_SESSION_PREFIX}${KEY}`)
+        : (typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null),
+      notifRaw: typeof localStorage !== 'undefined' ? localStorage.getItem(NOTIF_KEY) : null,
+      outboxRaw: typeof localStorage !== 'undefined' ? localStorage.getItem(EMAIL_OUTBOX_KEY) : null,
+      auditRaw: typeof localStorage !== 'undefined' ? localStorage.getItem('prp_audit') : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function restoreWorkflowMutationSnapshot(snapshot) {
+  if (!snapshot) return;
+  try {
+    if (snapshot.useScoped && typeof sessionStorage !== 'undefined') {
+      if (snapshot.workflowRaw === null) sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}${KEY}`);
+      else sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${KEY}`, snapshot.workflowRaw);
+    } else if (typeof localStorage !== 'undefined') {
+      if (snapshot.workflowRaw === null) localStorage.removeItem(KEY);
+      else localStorage.setItem(KEY, snapshot.workflowRaw);
+    }
+    if (typeof localStorage !== 'undefined') {
+      if (snapshot.notifRaw === null) localStorage.removeItem(NOTIF_KEY);
+      else localStorage.setItem(NOTIF_KEY, snapshot.notifRaw);
+      if (snapshot.outboxRaw === null) localStorage.removeItem(EMAIL_OUTBOX_KEY);
+      else localStorage.setItem(EMAIL_OUTBOX_KEY, snapshot.outboxRaw);
+      if (snapshot.auditRaw === null) localStorage.removeItem('prp_audit');
+      else localStorage.setItem('prp_audit', snapshot.auditRaw);
+    }
+  } catch {
+    // Abaikan kesalahan pemulihan storage
+  }
+}
 
 function resolveUnitKpiEntryPath(email, period, extraQuery = '') {
   const isSpi = String(email || '').trim().toLowerCase() === 'spi@itpln.ac.id';
@@ -259,6 +310,7 @@ function dispatchWorkflowNotification({
   meta = {},
   actor = null,
   sendEmail = false,
+  deferEmailDispatch = false,
   emailRecipients = [],
   emailSubject = '',
   emailBody = '',
@@ -295,7 +347,9 @@ function dispatchWorkflowNotification({
         sentAt: now,
       };
       localStorage.setItem(EMAIL_OUTBOX_KEY, JSON.stringify([emailRecord, ...(Array.isArray(outbox) ? outbox : [])].slice(0, 250)));
-      if (typeof fetch === 'function') {
+      if (deferEmailDispatch) {
+        deferredEmailQueue.push(emailRecord);
+      } else if (typeof fetch === 'function') {
         const token = readActiveAccessToken();
         if (token) {
           fetch(apiUrl('/api/v1/notifications/email'), {
@@ -1831,7 +1885,13 @@ export function saveUnitKpiByAdmin(formId, targetEmail, actor, {
     }
   });
   const sectionScores = [...sectionBuckets.values()];
-  const totalScore = Math.min(100, Math.max(-25, sectionScores.reduce((sum, s) => sum + s.score, 0)));
+  const maxPositiveScore = computeKpiMaxPositiveScore(form.sections);
+  const totalScore = Number(
+    clampInstitutionTotalScore(
+      sectionScores.reduce((sum, s) => sum + s.score, 0),
+      maxPositiveScore,
+    ).toFixed(2),
+  );
 
   const now = new Date().toISOString();
   const evList = readUnitEvidence(form.id, normalizedEmail, state);
@@ -2487,6 +2547,7 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
       contributorsByItem: {},
       sectionScores: [],
       totalScore: 0,
+      maxPositiveScore: 100,
       filledIndicatorCount: 0,
       totalIndicatorCount: 0,
       unitStatuses: [],
@@ -2661,7 +2722,13 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
     return { code: section.code, title: section.title, score: sectionScore, isPenaltySection: Boolean(section.isPenaltySection) };
   });
 
-  const totalScore = Math.min(100, Math.max(-25, sectionScores.reduce((sum, s) => sum + s.score, 0)));
+  const maxPositiveScore = computeKpiMaxPositiveScore(form.sections);
+  const totalScore = Number(
+    clampInstitutionTotalScore(
+      sectionScores.reduce((sum, s) => sum + s.score, 0),
+      maxPositiveScore,
+    ).toFixed(2),
+  );
 
   const unitStatuses = (form.units || []).map((unit) => {
     const key = submissionKey(form.id, unit.email);
@@ -2694,6 +2761,7 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
     contributorsByItem,
     sectionScores,
     totalScore,
+    maxPositiveScore,
     filledIndicatorCount,
     totalIndicatorCount,
     unitStatuses,
@@ -2881,7 +2949,7 @@ export function submitUnitKpi(formId, user, values, options = {}) {
   return record;
 }
 
-export function reviewUnitKpi(formId, email, status, note = '', actor) {
+export function reviewUnitKpi(formId, email, status, note = '', actor, { deferEmailDispatch = false } = {}) {
   maintenance();
   reviewer(actor);
   const state = readKpiWorkflow();
@@ -2981,6 +3049,7 @@ export function reviewUnitKpi(formId, email, status, note = '', actor) {
       meta: { formId, period: form?.period || '2026', email, unit: record.unit, status, note: note.trim() },
       actor,
       sendEmail: true,
+      deferEmailDispatch,
       emailRecipients: [email],
       emailSubject: `[PORTAL KPI ITPLN] Status Evaluasi KPI Unit ${record.unit || email}: ${statusLabel}`,
       emailBody: `Yth. Bapak/Ibu PIC ${record.unit || email},\n\nStatus pengajuan evaluasi KPI Anda pada Periode ${form?.period || '2026'} telah diperbarui oleh Admin menjadi: ${statusLabel}.\n${note.trim() ? `Catatan Admin: "${note.trim()}"\n` : ''}\nSilakan masuk ke Portal KPI ITPLN untuk melihat rinciannya.`,
@@ -2995,7 +3064,7 @@ export function reviewUnitKpi(formId, email, status, note = '', actor) {
  * mengembalikannya ke NEEDS_REVISION, memulihkan draf agar unit dapat mengunggah perbaikan,
  * serta langsung menyembunyikan kembali data unit tersebut dari akun SPI.
  */
-export function unapproveUnitKpi(formId, email, note = '', actor) {
+export function unapproveUnitKpi(formId, email, note = '', actor, { deferEmailDispatch = false } = {}) {
   maintenance();
   reviewer(actor);
   const state = readKpiWorkflow();
@@ -3080,6 +3149,7 @@ export function unapproveUnitKpi(formId, email, note = '', actor) {
       },
       actor,
       sendEmail: true,
+      deferEmailDispatch,
       emailRecipients: [normalizedEmail],
       emailSubject: `[BATAL SAHKAN KPI ITPLN] Perbaikan Pengajuan Unit ${record.unit || normalizedEmail}`,
       emailBody: `Yth. Bapak/Ibu PIC ${record.unit || normalizedEmail},\n\nAdmin telah membatalkan status sah pada pengajuan KPI Periode ${form?.period || '2026'} untuk perbaikan dokumen:\nCatatan Admin: "${effectiveNote}"\n\nSilakan masuk ke Portal KPI ITPLN untuk mengunggah perbaikan sebelum data diteruskan ke SPI.`,
@@ -3358,6 +3428,67 @@ export function readSpiAuditForForm(formId, state = readKpiWorkflow()) {
     updatedByName: record?.updatedByName || null,
     updatedAt: record?.updatedAt || null,
   };
+}
+
+/**
+ * Menyimpan Status Pemeriksaan SPI independen (BELUM_DIPERIKSA / SESUAI_BUKTI / PERLU_KLARIFIKASI / TEMUAN_AUDIT)
+ * khusus ke prp_spi_audit_v1 (tidak pernah menyentuh angka capaian, skor, maupun status pengesahan unit).
+ * Hanya untuk mode luring (offline fallback); pada sesi server gunakan saveSpiInspectionViaBackend().
+ */
+export function updateSpiInspectionStatusLocally(formId, period, indicatorId, { verificationStatus, auditNote = '' } = {}, actor = null) {
+  maintenance();
+  if (!actor || actor.role !== 'spi') {
+    throw new Error('Hanya akun Auditor SPI yang berwenang menetapkan Status Pemeriksaan SPI.');
+  }
+  const cleanStatus = String(verificationStatus || '').trim().toUpperCase();
+  if (!['BELUM_DIPERIKSA', 'SESUAI_BUKTI', 'PERLU_KLARIFIKASI', 'TEMUAN_AUDIT'].includes(cleanStatus)) {
+    throw new Error('Status pemeriksaan SPI tidak valid.');
+  }
+  const cleanId = String(indicatorId || '').trim();
+  if (!cleanId) throw new Error('Indikator target pemeriksaan wajib dipilih.');
+  const now = new Date().toISOString();
+  const state = readKpiWorkflow();
+  const current = readSpiAuditForForm(formId, state);
+  const nextRecord = {
+    ...current,
+    period: String(period || current.period || '2026'),
+    items: {
+      ...(current.items || {}),
+      [cleanId]: {
+        ...(current.items?.[cleanId] || {}),
+        indicatorId: cleanId,
+        verificationStatus: cleanStatus,
+        auditNote: String(auditNote ?? '').trim().slice(0, 500),
+        evidenceChecked: cleanStatus !== 'BELUM_DIPERIKSA',
+        updatedBy: actor.email?.toLowerCase() || 'spi@itpln.ac.id',
+        updatedByName: actor.name || 'SPI ITPLN',
+        updatedAt: now,
+      },
+    },
+    updatedBy: actor.email?.toLowerCase() || 'spi@itpln.ac.id',
+    updatedByName: actor.name || 'SPI ITPLN',
+    updatedAt: now,
+  };
+  const store = readSpiAuditStore();
+  const nextRecordsMap = {
+    ...(store.records || {}),
+    [nextRecord.formId]: nextRecord,
+  };
+  const nextStore = {
+    records: nextRecordsMap,
+    byForm: nextRecordsMap,
+    updatedAt: now,
+  };
+  try {
+    writeScopedStore(SPI_AUDIT_KEY, JSON.stringify(nextStore));
+  } catch {
+    // Abaikan kuota storage lokal
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(SPI_AUDIT_EVENT));
+    window.dispatchEvent(new Event(EVENT));
+  }
+  return nextRecord;
 }
 
 function writeSpiAuditRecord(nextRecord, actor, auditDetail) {

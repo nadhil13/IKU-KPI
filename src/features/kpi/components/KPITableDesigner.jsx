@@ -25,6 +25,7 @@ import {
   formatPresetExcelFormula, toExcelFormulaExpr, remapFormulasOnStructureChange,
 } from '../kpiSchema';
 import { compileFormula, describeKpiFormula, validateKpiFormula } from '../formulaEngine';
+import { downloadKpiExcelViaBackend } from '../../../lib/reportClient';
 import {
   distributeKpiForm,
   syncActiveKpiFormSections,
@@ -800,84 +801,131 @@ export default function KPITableDesigner() {
     referencedCells.has(excelRef) || referencedCells.has(legacyRef) ? 'is-ref' : '',
   ].join(' ');
 
-  const handleExportDesignerExcel = () => {
-    const escText = (val) => {
-      const raw = String(val ?? '');
-      const trimmed = raw.trimStart();
-      const isSignedNum = /^-?\d+([.,]\d+)?%?$/.test(trimmed);
-      const safe = !isSignedNum && /^[=+\-@]/.test(trimmed) ? `'${raw}` : raw;
-      return safe.replace(/[&<>'"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
-    };
-    const escPlain = (val) => String(val ?? '').replace(/[&<>'"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
-    let rowsHtml = '';
+  const handleExportDesignerExcel = async () => {
+    const designerRows = [];
     normalized.forEach((sec) => {
-      rowsHtml += `<tr style="background:#EDF3F6;font-weight:bold;color:#072534;">
-        <td style="border:1px solid #CBD5E1;text-align:center;padding:6px;">${escPlain(sec.code)}</td>
-        <td colspan="4" style="border:1px solid #CBD5E1;padding:6px;">${escText(sec.title)}</td>
-        <td style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escPlain(sec.totalWeight)}</td>
-        <td colspan="5" style="border:1px solid #CBD5E1;padding:6px;">${sec.isPenaltySection ? 'Bagian Penalti' : ''}</td>
-      </tr>`;
       sec.items.forEach((item) => {
-        const span = item.subrows.length;
-        const noSpan = item.excelNoRowSpan || span;
-        const indSpan = item.indikatorRowSpan || span;
         const itemMeta = excelRowMap.itemRowInfo.get(item.id);
         const picMeta = resolveItemPicRoles(item);
-        const picText = picMeta.primaryPic
-          ? (picMeta.coPics.length ? `Utama: ${picMeta.primaryPic} | Co-PIC: ${picMeta.coPics.join(', ')}` : picMeta.primaryPic)
-          : (item.picDisplay || '-');
         const res = results.get(item.id);
-        const capStr = res?.ratioPercent == null ? '' : `${formatIndonesianNumber(res.ratioPercent, 2)}%`;
-        const skorStr = res?.weightedScore == null ? '' : formatIndonesianNumber(res.weightedScore, 2);
-        const formulaStr = isDateType(item.calcType)
-          ? CALC_TYPES[item.calcType].label
-          : `=${stripEq(visibleExpr(item, itemMeta, directory.legacyToExcel))}`;
-        item.subrows.forEach((sub, sIdx) => {
-          const simVal = simValues[sub.key] ?? '';
-          if (sIdx === 0) {
-            rowsHtml += `<tr>
-              ${!item.hideExcelNo ? `<td rowspan="${noSpan}" style="border:1px solid #CBD5E1;text-align:center;">${escText(item.no)}</td>` : ''}
-              ${!item.hideIndikatorCell ? `<td rowspan="${indSpan}" style="border:1px solid #CBD5E1;padding:6px;">${escText(item.indikator)}</td>` : ''}
-              <td rowspan="${span}" style="border:1px solid #CBD5E1;padding:6px;">${escText(picText)}</td>
-              <td style="border:1px solid #CBD5E1;padding:6px;">${escText(sub.label)}</td>
-              <td style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escText(simVal)}</td>
-              <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escPlain(item.bobot)}</td>
-              <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escPlain(item.targetNum)}</td>
-              <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:center;padding:6px;">${escText(item.satuan)}</td>
-              <td rowspan="${span}" style="border:1px solid #CBD5E1;padding:6px;font-family:Consolas,monospace;mso-number-format:'\\@';">${escPlain(formulaStr)}</td>
-              <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;font-weight:bold;">${escPlain(capStr)}</td>
-              <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;font-weight:bold;">${escPlain(skorStr)}</td>
-            </tr>`;
-          } else {
-            rowsHtml += `<tr>
-              <td style="border:1px solid #CBD5E1;padding:6px;">${escText(sub.label)}</td>
-              <td style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escText(simVal)}</td>
-            </tr>`;
-          }
+        const realisasiSummary = item.subrows
+          .map((sub, idx) => {
+            const coord = `E${itemMeta?.subRows?.[idx] ?? ((itemMeta?.startRow || 3) + idx)}`;
+            return `[${coord}] ${simValues[sub.key] ?? '-'} (${sub.label})`;
+          })
+          .join(' | ');
+        designerRows.push({
+          excelCoord: `E${itemMeta?.startRow || 3}`,
+          sectionCode: sec.code,
+          sectionTitle: sec.title,
+          code: `${sec.code}.${item.no}`,
+          indikator: item.indikator,
+          primaryPic: picMeta.primaryPic,
+          picLabel: picMeta.displayLabel,
+          bobot: item.bobot,
+          targetNum: item.targetNum,
+          targetLabel: `${item.targetDisplay || formatIndonesianNumber(item.targetNum, 2)}${item.satuan && item.satuan !== '-' ? ` ${item.satuan}` : ''}`,
+          realisasiSummary,
+          ratioPercent: res?.ratioPercent ?? null,
+          weightedScore: res?.weightedScore ?? 0,
+          note: isDateType(item.calcType)
+            ? CALC_TYPES[item.calcType].label
+            : `=${stripEq(visibleExpr(item, itemMeta, directory.legacyToExcel))}`,
+          evidences: [],
         });
       });
     });
-    const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-      <head><meta charset="UTF-8" /></head>
-      <body style="font-family:Calibri,Arial,sans-serif;font-size:10pt;">
-        <table style="border-collapse:collapse;width:100%;">
-          <thead>
-            <tr style="background:#F8FAFC;font-weight:bold;text-align:center;">
-              ${COLUMNS.map((c) => `<th style="border:1px solid #CBD5E1;padding:8px;">${escText(c)}</th>`).join('')}
-            </tr>
-          </thead>
-          <tbody>${rowsHtml}</tbody>
-        </table>
-      </body></html>`;
-    const blob = new Blob(['\ufeff', html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `Template_Desainer_KPI_Excel_A_K_${periodString || '2026'}.xls`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+
+    const fallbackHtmlExcel = () => {
+      const escText = (val) => {
+        const raw = String(val ?? '');
+        const trimmed = raw.trimStart();
+        const isSignedNum = /^-?\d+([.,]\d+)?%?$/.test(trimmed);
+        const safe = !isSignedNum && /^[=+\-@]/.test(trimmed) ? `'${raw}` : raw;
+        return safe.replace(/[&<>'"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
+      };
+      const escPlain = (val) => String(val ?? '').replace(/[&<>'"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
+      let rowsHtml = '';
+      normalized.forEach((sec) => {
+        rowsHtml += `<tr style="background:#EDF3F6;font-weight:bold;color:#072534;">
+          <td style="border:1px solid #CBD5E1;text-align:center;padding:6px;">${escPlain(sec.code)}</td>
+          <td colspan="4" style="border:1px solid #CBD5E1;padding:6px;">${escText(sec.title)}</td>
+          <td style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escPlain(sec.totalWeight)}</td>
+          <td colspan="5" style="border:1px solid #CBD5E1;padding:6px;">${sec.isPenaltySection ? 'Bagian Penalti' : ''}</td>
+        </tr>`;
+        sec.items.forEach((item) => {
+          const span = item.subrows.length;
+          const noSpan = item.excelNoRowSpan || span;
+          const indSpan = item.indikatorRowSpan || span;
+          const itemMeta = excelRowMap.itemRowInfo.get(item.id);
+          const picMeta = resolveItemPicRoles(item);
+          const picText = picMeta.primaryPic
+            ? (picMeta.coPics.length ? `Utama: ${picMeta.primaryPic} | Co-PIC: ${picMeta.coPics.join(', ')}` : picMeta.primaryPic)
+            : (item.picDisplay || '-');
+          const res = results.get(item.id);
+          const capStr = res?.ratioPercent == null ? '' : `${formatIndonesianNumber(res.ratioPercent, 2)}%`;
+          const skorStr = res?.weightedScore == null ? '' : formatIndonesianNumber(res.weightedScore, 2);
+          const formulaStr = isDateType(item.calcType)
+            ? CALC_TYPES[item.calcType].label
+            : `=${stripEq(visibleExpr(item, itemMeta, directory.legacyToExcel))}`;
+          item.subrows.forEach((sub, sIdx) => {
+            const simVal = simValues[sub.key] ?? '';
+            if (sIdx === 0) {
+              rowsHtml += `<tr>
+                ${!item.hideExcelNo ? `<td rowspan="${noSpan}" style="border:1px solid #CBD5E1;text-align:center;">${escText(item.no)}</td>` : ''}
+                ${!item.hideIndikatorCell ? `<td rowspan="${indSpan}" style="border:1px solid #CBD5E1;padding:6px;">${escText(item.indikator)}</td>` : ''}
+                <td rowspan="${span}" style="border:1px solid #CBD5E1;padding:6px;">${escText(picText)}</td>
+                <td style="border:1px solid #CBD5E1;padding:6px;">${escText(sub.label)}</td>
+                <td style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escText(simVal)}</td>
+                <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escPlain(item.bobot)}</td>
+                <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escPlain(item.targetNum)}</td>
+                <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:center;padding:6px;">${escText(item.satuan)}</td>
+                <td rowspan="${span}" style="border:1px solid #CBD5E1;padding:6px;font-family:Consolas,monospace;mso-number-format:'\\@';">${escPlain(formulaStr)}</td>
+                <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;font-weight:bold;">${escPlain(capStr)}</td>
+                <td rowspan="${span}" style="border:1px solid #CBD5E1;text-align:right;padding:6px;font-weight:bold;">${escPlain(skorStr)}</td>
+              </tr>`;
+            } else {
+              rowsHtml += `<tr>
+                <td style="border:1px solid #CBD5E1;padding:6px;">${escText(sub.label)}</td>
+                <td style="border:1px solid #CBD5E1;text-align:right;padding:6px;">${escText(simVal)}</td>
+              </tr>`;
+            }
+          });
+        });
+      });
+      const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+        <head><meta charset="UTF-8" /></head>
+        <body style="font-family:Calibri,Arial,sans-serif;font-size:10pt;">
+          <table style="border-collapse:collapse;width:100%;">
+            <thead>
+              <tr style="background:#F8FAFC;font-weight:bold;text-align:center;">
+                ${COLUMNS.map((c) => `<th style="border:1px solid #CBD5E1;padding:8px;">${escText(c)}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </body></html>`;
+      const blob = new Blob(['\ufeff', html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Template_Desainer_KPI_Excel_A_K_${periodString || '2026'}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+    };
+
+    const res = await downloadKpiExcelViaBackend({
+      period: periodString || '2026',
+      scopeLabel: 'Template-Desainer-KPI',
+      title: `Template Desainer Tabel & Rumus KPI Periode ${periodString || '2026'}`,
+      approvalStatus: 'Rancangan Desainer Admin',
+      rows: designerRows,
+    }, fallbackHtmlExcel);
+    if (res?.ok) {
+      notify(`Template Excel KPI (.xlsx) periode ${periodString || '2026'} berhasil diunduh.`);
+    }
   };
 
   const handleSaveValidationRules = () => {

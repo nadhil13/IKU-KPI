@@ -223,8 +223,23 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
   const generatedBy = reportPayload.generatedBy || 'Sistem PERFORMA ITPLN';
   const generatedAt = reportPayload.generatedAt || new Date().toLocaleString('id-ID');
   const totalScore = reportPayload.totalScore !== undefined ? fmtNum(reportPayload.totalScore, 2) : '-';
-  const approvalStatus = reportPayload.approvalStatus || 'Tercatat Sistem';
+  const approvalStatus = reportPayload.approvalStatus || 'Belum Mengirim';
   const rows = Array.isArray(reportPayload.rows) ? reportPayload.rows : [];
+  const maxPositiveScore = Number(reportPayload.maxPositiveScore) > 0
+    ? Number(reportPayload.maxPositiveScore)
+    : (() => {
+        const s = rows.reduce((acc, r) => acc + (Number(r?.bobot) > 0 ? Number(r.bobot) : 0), 0);
+        return s > 0 ? Number(s.toFixed(2)) : 100;
+      })();
+  const filledIndicatorCount = Number.isFinite(Number(reportPayload.filledIndicatorCount))
+    ? Number(reportPayload.filledIndicatorCount)
+    : rows.filter((r) => r.ratioPercent !== null && r.ratioPercent !== undefined && Number.isFinite(Number(r.ratioPercent))).length;
+  const totalIndicatorCount = Number.isFinite(Number(reportPayload.totalIndicatorCount))
+    ? Number(reportPayload.totalIndicatorCount)
+    : rows.length;
+  const avgRatioText = reportPayload.avgRatioPercent !== undefined && reportPayload.avgRatioPercent !== null && Number.isFinite(Number(reportPayload.avgRatioPercent))
+    ? ` | Rata-rata Capaian: ${fmtNum(reportPayload.avgRatioPercent, 2)}%`
+    : '';
 
   // Definisi kolom tabel A4 Landscape (total = 785.89 pt)
   const cols = [
@@ -236,7 +251,7 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
     { key: 'target', label: 'Target (100%)', w: 64, chars: 12 },
     { key: 'realisasi', label: 'Isian Realisasi', w: 94, chars: 17 },
     { key: 'capaian', label: 'Capaian (%)', w: 56, chars: 10 },
-    { key: 'evaluasi', label: 'Status Evaluasi', w: 80, chars: 14 },
+    { key: 'evaluasi', label: 'Status Evaluasi', w: 80, chars: 18 },
     { key: 'skor', label: 'Skor', w: 38, chars: 7 },
     { key: 'eviden', label: 'Bukti Eviden (Klik)', w: 109.89, chars: 21 },
   ];
@@ -263,8 +278,8 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
     cursorY = PAGE_H - 76;
 
     if (isFirstPage) {
-      // Strip ringkasan metadata laporan (dibungkus rapi agar tidak meluber dari lebar A4 Landscape)
-      const summaryLine = `Cakupan: ${scopeLabel} | Status: ${approvalStatus} | Total Skor KPI: ${totalScore} | Standar Target: 100% (< 100% Ditandai Evaluasi) | Oleh: ${generatedBy}`;
+      // Strip ringkasan metadata laporan (mencantumkan konteks dashboard lengkap: skor/maksimum, indikator terisi, rata-rata capaian)
+      const summaryLine = `Cakupan: ${scopeLabel} | Status: ${approvalStatus} | Skor KPI: ${totalScore} / ${fmtNum(maxPositiveScore, 0)} Poin | Indikator Terisi: ${filledIndicatorCount}/${totalIndicatorCount}${avgRatioText} | Standar Target: 100% | Oleh: ${generatedBy}`;
       const summaryLines = wrapText(summaryLine, 142, 2);
       const summaryBoxH = summaryLines.length > 1 ? 32 : 24;
       currentOps.push('0.969 0.980 0.984 rg');
@@ -330,11 +345,15 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
         : null;
       const hasRatio = ratioNum !== null && Number.isFinite(ratioNum);
       const needsEval = hasRatio && ratioNum < 100;
-      const evalText = !hasRatio
+      const evalBaseText = !hasRatio
         ? 'Belum Diisi'
         : needsEval
           ? 'Perlu Evaluasi (<100%)'
           : 'Tercapai (>=100%)';
+      const evalLines = wrapText(evalBaseText, cols[8].chars, 2);
+      if (row.spiStatusLabel && row.spiStatusCode && row.spiStatusCode !== 'MENUNGGU_ADMIN') {
+        evalLines.push(...wrapText(`SPI: ${row.spiStatusLabel}`, cols[8].chars, 2));
+      }
 
       const evList = Array.isArray(row.evidences) ? row.evidences : [];
       const resolveEvClickUrl = (ev) => {
@@ -382,7 +401,7 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
         target: wrapText(row.targetLabel || fmtNum(row.targetNum, 2), cols[5].chars, 2),
         realisasi: wrapText(row.realisasiSummary || '-', cols[6].chars, 3),
         capaian: [hasRatio ? `${fmtNum(ratioNum, 2)}%` : '-'],
-        evaluasi: wrapText(evalText, cols[8].chars, 2),
+        evaluasi: evalLines,
         skor: [fmtNum(row.weightedScore, 2)],
         eviden: evidenEntries.map((entry) => entry.text),
       };

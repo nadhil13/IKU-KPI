@@ -43,8 +43,6 @@ import {
   saveKpiRevisionComment,
   buildValidKpiPdfDataUrl,
   ensureValidPdfDataUrl,
-  MAX_EVIDENCE_FILE_BYTES,
-  ALLOWED_EVIDENCE_MIME_TYPES,
 } from '../kpiWorkflowStore';
 import { describeKpiFormula } from '../formulaEngine';
 
@@ -52,7 +50,7 @@ import {
   formatIndonesianNumber,
   computeKpiItem, subscribeKpiConfig, readPublishedKpiConfig, normalizeKpiSections,
   canUserEditKpiItem, getUserPicCodes, formatPicDisplay, normalizePicCodes, readKpiValidationRules, createId,
-  getKpiAchievementMeta, resolveItemPicRoles, isUserCoPicOnKpiItem, clampInstitutionTotalScore,
+  getKpiAchievementMeta, resolveItemPicRoles, isUserCoPicOnKpiItem, clampInstitutionTotalScore, computeKpiMaxPositiveScore,
   buildKpiCellDirectory, computeKpiExcelRowMap, formatPresetExcelFormula, toExcelFormulaExpr,
 } from '../kpiSchema';
 import {
@@ -67,7 +65,7 @@ import {
   downloadProtectedEvidenceFile,
   hasEvidenceBinary,
   isServerStoredEvidence,
-  normalizeEvidenceMimeType,
+  validateEvidenceFileSelection,
 } from '../../../lib/evidenceClient';
 import { flushPendingStorePushNow } from '../../../lib/realtimeSync';
 
@@ -306,7 +304,7 @@ export default function KPIDataEntrySheet(props) {
   );
 }
 
-export function EvidencePreviewModal({ evidence, onClose, adminActions = null }) {
+export function EvidencePreviewModal({ evidence, onClose, adminActions = null, spiActions = null }) {
   const modalBoxRef = useRef(null);
   const evidenceSyncKey = evidence
     ? `${evidence.id || ''}:${evidence.status || ''}:${evidence.label || ''}:${evidence.url || ''}:${evidence.fileName || ''}:${evidence.fileId || ''}`
@@ -451,23 +449,16 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
     const file = event.target.files?.[0];
     if (!file) return;
     setActionError('');
-    const mime = normalizeEvidenceMimeType(file.name, file.type);
-    const extMatch = String(file.name || '').match(/(\.[a-z0-9]{1,8})$/i);
-    if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
+    const check = validateEvidenceFileSelection(file);
+    if (!check.valid) {
       setReplacementFile(null);
-      setActionError(`Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`);
-      event.target.value = '';
-      return;
-    }
-    if (file.size > MAX_EVIDENCE_FILE_BYTES) {
-      setReplacementFile(null);
-      setActionError('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Google Drive.');
+      setActionError(check.error);
       event.target.value = '';
       return;
     }
     setReplacementFile({
       fileName: file.name,
-      mimeType: mime,
+      mimeType: check.mimeType,
       fileSize: file.size,
       rawFile: file,
       dataUrl: '',
@@ -716,6 +707,79 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null })
           )}
         </div>
 
+        {spiActions && (
+          <div style={{ padding: '0.9rem 1.25rem', background: '#F7FAFB', borderTop: '1px solid #D8E4EA', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+            {actionError && (
+              <div role="alert" style={{ padding: '0.5rem 0.75rem', borderRadius: '6px', background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#7F1D1D', fontSize: '0.75rem', fontWeight: 700 }}>
+                {actionError}
+              </div>
+            )}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.55rem' }}>
+              <div>
+                <strong style={{ fontSize: '0.78rem', color: '#072534', fontFamily: 'Outfit, sans-serif', display: 'block' }}>
+                  Status Pemeriksaan SPI · Indikator {spiActions.indicatorCode || evidence.indicatorId}
+                </strong>
+                <span style={{ fontSize: '0.72rem', color: '#475569' }}>
+                  Status saat ini: <strong style={{ color: '#094E68' }}>{spiActions.currentStatusLabel || 'Belum Diperiksa'}</strong> (tidak mengubah nilai/status unit)
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="clean-btn clean-btn-primary"
+                  style={{ minHeight: '44px', background: '#14532D', borderColor: '#14532D' }}
+                  disabled={Boolean(spiActions.saving)}
+                  onClick={async () => {
+                    setActionError('');
+                    try {
+                      await spiActions.onSetStatus('SESUAI_BUKTI');
+                    } catch (err) {
+                      setActionError(err?.message || 'Gagal memperbarui status pemeriksaan SPI.');
+                    }
+                  }}
+                >
+                  <CheckCircle2 size={14} />
+                  <span>{spiActions.saving ? 'Menyimpan...' : 'Tandai Sesuai Bukti'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="clean-btn"
+                  style={{ minHeight: '44px', background: '#FFFBEB', borderColor: '#F59E0B', color: '#92400E' }}
+                  disabled={Boolean(spiActions.saving)}
+                  onClick={async () => {
+                    setActionError('');
+                    try {
+                      await spiActions.onSetStatus('PERLU_KLARIFIKASI');
+                    } catch (err) {
+                      setActionError(err?.message || 'Gagal memperbarui status pemeriksaan SPI.');
+                    }
+                  }}
+                >
+                  <MessageSquareWarning size={14} />
+                  <span>Perlu Klarifikasi</span>
+                </button>
+                <button
+                  type="button"
+                  className="clean-btn"
+                  style={{ minHeight: '44px', background: '#FEF2F2', borderColor: '#FCA5A5', color: '#7F1D1D' }}
+                  disabled={Boolean(spiActions.saving)}
+                  onClick={async () => {
+                    setActionError('');
+                    try {
+                      await spiActions.onSetStatus('TEMUAN_AUDIT');
+                    } catch (err) {
+                      setActionError(err?.message || 'Gagal memperbarui status pemeriksaan SPI.');
+                    }
+                  }}
+                >
+                  <AlertTriangle size={14} />
+                  <span>Temuan Audit</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {adminActions && (
           <div style={{ padding: '0.95rem 1.25rem', background: '#FFFFFF', borderTop: '1px solid #D8E4EA', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
             {actionError && (
@@ -893,6 +957,7 @@ function RowEvidenceAndNotesCell({
   onRemoveEvidence,
   onPreviewEvidence,
   onSaveItemRevision,
+  onFileRejectError,
 }) {
   const [composerMode, setComposerMode] = useState(null);
   const [label, setLabel] = useState('');
@@ -900,6 +965,7 @@ function RowEvidenceAndNotesCell({
   const [selectedFile, setSelectedFile] = useState(null);
   const [savingEvidence, setSavingEvidence] = useState(false);
   const [rowError, setRowError] = useState('');
+  const [lastRejectedFileError, setLastRejectedFileError] = useState('');
   const [revComposerOpen, setRevComposerOpen] = useState(false);
   const [revText, setRevText] = useState(itemRevision?.comment || '');
   const [revColumn, setRevColumn] = useState(itemRevision?.targetColumn || 'Semua Kolom Baris');
@@ -922,23 +988,19 @@ function RowEvidenceAndNotesCell({
     const file = event.target.files?.[0];
     if (!file) return;
     setRowError('');
-    const mime = normalizeEvidenceMimeType(file.name, file.type);
-    const extMatch = String(file.name || '').match(/(\.[a-z0-9]{1,8})$/i);
-    if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
+    setLastRejectedFileError('');
+    const check = validateEvidenceFileSelection(file);
+    if (!check.valid) {
       setSelectedFile(null);
-      setRowError(`Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`);
-      event.target.value = '';
-      return;
-    }
-    if (file.size > MAX_EVIDENCE_FILE_BYTES) {
-      setSelectedFile(null);
-      setRowError('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Drive.');
+      setRowError(check.error);
+      setLastRejectedFileError(check.error);
+      onFileRejectError?.(check.error);
       event.target.value = '';
       return;
     }
     setSelectedFile({
       fileName: file.name,
-      mimeType: mime,
+      mimeType: check.mimeType,
       fileSize: file.size,
       rawFile: file,
       dataUrl: '',
@@ -949,14 +1011,17 @@ function RowEvidenceAndNotesCell({
   };
 
   const handleSaveEvidence = async () => {
+    if (composerMode === 'file' && !selectedFile) {
+      const specificError = lastRejectedFileError || 'Pilih dokumen PDF atau gambar terlebih dahulu.';
+      setRowError(specificError);
+      if (lastRejectedFileError) onFileRejectError?.(lastRejectedFileError);
+      return;
+    }
     setRowError('');
+    setLastRejectedFileError('');
     setSavingEvidence(true);
     try {
       if (composerMode === 'file') {
-        if (!selectedFile) {
-          setRowError('Pilih dokumen PDF atau gambar terlebih dahulu.');
-          return;
-        }
         await onAddEvidence({
           indicatorId: item.id,
           kind: 'file',
@@ -1331,17 +1396,12 @@ function RowEvidenceAndNotesCell({
                           const f = event.target.files?.[0];
                           if (!f) return;
                           setRowError('');
-                          const mime = normalizeEvidenceMimeType(f.name, f.type);
-                          const extMatch = String(f.name || '').match(/(\.[a-z0-9]{1,8})$/i);
-                          if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
+                          const check = validateEvidenceFileSelection(f);
+                          if (!check.valid) {
                             setActiveEvPanel((prev) => (prev ? { ...prev, file: null } : prev));
-                            setRowError(`Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`);
-                            event.target.value = '';
-                            return;
-                          }
-                          if (f.size > MAX_EVIDENCE_FILE_BYTES) {
-                            setActiveEvPanel((prev) => (prev ? { ...prev, file: null } : prev));
-                            setRowError('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Drive.');
+                            setRowError(check.error);
+                            setLastRejectedFileError(check.error);
+                            onFileRejectError?.(check.error);
                             event.target.value = '';
                             return;
                           }
@@ -1349,7 +1409,7 @@ function RowEvidenceAndNotesCell({
                             ...prev,
                             file: {
                               fileName: f.name,
-                              mimeType: mime,
+                              mimeType: check.mimeType,
                               fileSize: f.size,
                               rawFile: f,
                               dataUrl: '',
@@ -1423,6 +1483,7 @@ function RowEvidenceAndNotesCell({
                 className="clean-mini-btn"
                 onClick={() => {
                   setRowError('');
+                  setLastRejectedFileError('');
                   setComposerMode('file');
                 }}
               >
@@ -1434,6 +1495,7 @@ function RowEvidenceAndNotesCell({
                 className="clean-mini-btn"
                 onClick={() => {
                   setRowError('');
+                  setLastRejectedFileError('');
                   setComposerMode('link');
                 }}
               >
@@ -1472,6 +1534,7 @@ function RowEvidenceAndNotesCell({
                   onClick={() => {
                     setComposerMode(null);
                     setRowError('');
+                    setLastRejectedFileError('');
                     setSelectedFile(null);
                   }}
                 >
@@ -2471,7 +2534,8 @@ function KPIEntryContent({
       };
     });
 
-    const netTotalScore = clampInstitutionTotalScore(positiveScoreABC + penaltyScoreD);
+    const maxPositiveScore = computeKpiMaxPositiveScore(governedSections);
+    const netTotalScore = clampInstitutionTotalScore(positiveScoreABC + penaltyScoreD, maxPositiveScore);
     const activeTotalInputs = isUnitMode ? picTotalInputs : orderedKeys.length;
     const activeFilledInputs = isUnitMode ? picFilledInputs : totalFilledInputs;
     const completionRatio = activeTotalInputs > 0 ? activeFilledInputs / activeTotalInputs : 0;
@@ -2485,6 +2549,7 @@ function KPIEntryContent({
       totalIndicatorsCount,
       positiveScoreABC,
       penaltyScoreD,
+      maxPositiveScore,
       netTotalScore,
       completionRatio,
       picFilledInputs,
@@ -2493,7 +2558,7 @@ function KPIEntryContent({
       picCompletedIndicators,
       picTotalIndicators,
       coPicTotalIndicators,
-      picNetScore: Math.min(100, Math.max(-25, picScoreTotal)),
+      picNetScore: clampInstitutionTotalScore(picScoreTotal, maxPositiveScore),
       missingEvidenceIndicators,
       incompleteFormulaIndicators,
       missingInputDetails,
@@ -2529,7 +2594,7 @@ function KPIEntryContent({
       const payload = {
         totalBobot: isUnitMode
           ? sourceSections.reduce((sum, sec) => sum + Math.max(0, Number(sec.totalWeight) || 0), 0)
-          : 100,
+          : calculated.maxPositiveScore,
         totalScore: isUnitMode ? calculated.picNetScore : calculated.netTotalScore,
         positiveScoreABC: calculated.positiveScoreABC,
         penaltyScoreD: calculated.penaltyScoreD,
@@ -3668,10 +3733,10 @@ function KPIEntryContent({
       const link = document.createElement('a');
       link.href = url;
       link.download = isUnitMode
-        ? `Laporan_KPI_Unit_${(userPicCodes.join('_') || 'PIC')}_ITPLN_${periodTag}.xls`
+        ? `Laporan_KPI_Unit_${(userPicCodes.join('_') || 'PIC')}_ITPLN_${periodTag}.xlsx`
         : isSpiMode
-          ? `Laporan_Audit_SPI_KPI_ITPLN_${periodTag}.xls`
-          : `Laporan_KPI_Lengkap_A_B_C_D_ITPLN_${periodTag}.xls`;
+          ? `Laporan_Audit_SPI_KPI_ITPLN_${periodTag}.xlsx`
+          : `Laporan_KPI_Lengkap_A_B_C_D_ITPLN_${periodTag}.xlsx`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -3681,10 +3746,10 @@ function KPIEntryContent({
     const payload = resolveExportPayload(periodTag, `Laporan Evaluasi KPI ITPLN Periode ${periodTag}`);
     const res = await downloadKpiExcelViaBackend(payload, clientExcelFallback);
     if (!res?.ok) {
-      showToast(res?.error || 'Gagal mengunduh berkas Excel KPI.');
+      showToast(res?.error || 'Gagal mengunduh berkas Excel KPI (.xlsx).');
       return;
     }
-    showToast('Berkas Excel KPI (.xls) berhasil diunduh.');
+    showToast('Berkas Excel KPI (.xlsx) berhasil diunduh.');
   };
 
   const handleExportPDF = async () => {
@@ -3828,7 +3893,7 @@ function KPIEntryContent({
   ${sectionSummaryHtml}
             <div class="summary-box">
               <div class="summary-label">${isUnitMode ? 'Total Skor Unit PIC' : 'Skor Akhir KPI Bersih'}</div>
-              <div class="summary-val">${formatIndonesianNumber(isUnitMode ? calculated.picNetScore : calculated.netTotalScore, 2)}${isUnitMode ? ' Poin' : ' / 100'}</div>
+              <div class="summary-val">${formatIndonesianNumber(isUnitMode ? calculated.picNetScore : calculated.netTotalScore, 2)}${isUnitMode ? ' Poin' : ` / ${formatIndonesianNumber(calculated.maxPositiveScore, 0)}`}</div>
             </div>
           </div>
 
@@ -4757,7 +4822,7 @@ function KPIEntryContent({
 
           <button type="button" onClick={handleExportExcel} className="clean-btn">
             <FileSpreadsheet size={14} />
-            <span>{isUnitMode ? 'Export Excel Unit (.xls)' : 'Export Excel (.xls)'}</span>
+            <span>{isUnitMode ? 'Export Excel Unit (.xlsx)' : 'Export Excel (.xlsx)'}</span>
           </button>
 
           <button type="button" onClick={handleExportPDF} className="clean-btn clean-btn-primary">
@@ -5481,6 +5546,7 @@ function KPIEntryContent({
                               }}
                             >
                               <RowEvidenceAndNotesCell
+                                key={item.id}
                                 sectionCode={sec.code}
                                 item={item}
                                 canEditRow={canEditRow}
@@ -5502,6 +5568,7 @@ function KPIEntryContent({
                                 onReviewEvidence={isAdminUnitReview ? handleReviewRowEvidence : null}
                                 onRemoveEvidence={handleRemoveRowEvidence}
                                 onPreviewEvidence={setPreviewEvidence}
+                                onFileRejectError={(msg) => showToast(msg)}
                               />
                             </td>
                           </>
@@ -5607,7 +5674,7 @@ function KPIEntryContent({
                 fontSize: '0.9rem',
               }}
             >
-              {`Skor Institusi Terpusat: ${formatIndonesianNumber(calculated.netTotalScore, 2)} / 100 Poin`}
+              {`Skor Institusi Terpusat: ${formatIndonesianNumber(calculated.netTotalScore, 2)} / ${formatIndonesianNumber(calculated.maxPositiveScore, 0)} Poin`}
             </span>
           )}
         </div>

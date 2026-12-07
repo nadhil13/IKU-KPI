@@ -276,7 +276,9 @@ export default function AdminPRPDashboard() {
       .filter((r) => !r.isPenaltySection)
       .reduce((acc, r) => acc + r.targetNum, 0);
 
-    const institutionScore = Number(clampInstitutionTotalScore(positiveScore + penaltyScore).toFixed(2));
+    const institutionScore = Number(
+      clampInstitutionTotalScore(positiveScore + penaltyScore, totalWeightPositive || 100).toFixed(2),
+    );
     const avgRatioPercent = filledRows.length
       ? filledRows.reduce((acc, r) => acc + r.ratioPercent, 0) / filledRows.length
       : null;

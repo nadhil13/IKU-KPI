@@ -539,7 +539,8 @@ export function getDatabase(customPath = null) {
       user_agent TEXT,
       created_at TEXT NOT NULL,
       expires_at INTEGER NOT NULL,
-      revoked_at TEXT
+      revoked_at TEXT,
+      last_seen_at INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS kv_store (
@@ -630,6 +631,11 @@ export function getDatabase(customPath = null) {
   }
   try {
     db.exec('ALTER TABLE users ADD COLUMN password_updated_at INTEGER NOT NULL DEFAULT 0');
+  } catch {
+    // Kolom sudah tersedia pada basis data eksisting
+  }
+  try {
+    db.exec('ALTER TABLE sessions ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0');
   } catch {
     // Kolom sudah tersedia pada basis data eksisting
   }
@@ -1205,6 +1211,8 @@ export function recordUserLoginTimestamp(email, loginIso = new Date().toISOStrin
   return rowToUser(db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail));
 }
 
+export const LIVE_SESSION_TTL_SECONDS = 75;
+
 export function createSessionRecord({ jti, email, role, ip, userAgent, expiresAt }) {
   const db = getDatabase();
   const nowSec = Math.floor(Date.now() / 1000);
@@ -1214,20 +1222,46 @@ export function createSessionRecord({ jti, email, role, ip, userAgent, expiresAt
     // Abaikan pembersihan sesi kedaluwarsa bila terkunci sesaat
   }
   db.prepare(`
-    INSERT OR REPLACE INTO sessions (jti, email, role, ip, user_agent, created_at, expires_at, revoked_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
-  `).run(jti, email.toLowerCase(), role, ip || '', userAgent || '', new Date().toISOString(), expiresAt);
+    INSERT OR REPLACE INTO sessions (jti, email, role, ip, user_agent, created_at, expires_at, revoked_at, last_seen_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+  `).run(jti, email.toLowerCase(), role, ip || '', userAgent || '', new Date().toISOString(), expiresAt, nowSec);
 }
 
-export function listActiveSessionsForEmail(email, excludeJti = null) {
+export function touchSessionActivity(jti, seenAtSec = Math.floor(Date.now() / 1000)) {
+  if (!jti) return false;
+  const db = getDatabase();
+  try {
+    const info = db
+      .prepare('UPDATE sessions SET last_seen_at = ? WHERE jti = ? AND revoked_at IS NULL')
+      .run(Number(seenAtSec) || Math.floor(Date.now() / 1000), String(jti));
+    return Number(info?.changes) > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function listActiveSessionsForEmail(email, excludeJti = null, { liveOnly = false, activeSseJtis = null, liveTtlSec = LIVE_SESSION_TTL_SECONDS } = {}) {
   if (!email) return [];
   const cleanEmail = String(email).trim().toLowerCase();
   const nowSec = Math.floor(Date.now() / 1000);
   const db = getDatabase();
   const rows = db
-    .prepare('SELECT jti, email, role, ip, user_agent AS userAgent, created_at AS createdAt, expires_at AS expiresAt FROM sessions WHERE email = ? AND revoked_at IS NULL AND expires_at >= ? ORDER BY created_at DESC')
+    .prepare('SELECT jti, email, role, ip, user_agent AS userAgent, created_at AS createdAt, expires_at AS expiresAt, last_seen_at AS lastSeenAt FROM sessions WHERE email = ? AND revoked_at IS NULL AND expires_at >= ? ORDER BY created_at DESC')
     .all(cleanEmail, nowSec);
-  return excludeJti ? rows.filter((r) => r.jti !== excludeJti) : rows;
+  const filteredByExclude = excludeJti ? rows.filter((r) => r.jti !== excludeJti) : rows;
+  if (!liveOnly) {
+    return filteredByExclude;
+  }
+  const cutoffSec = nowSec - Math.max(15, Number(liveTtlSec) || LIVE_SESSION_TTL_SECONDS);
+  return filteredByExclude.filter((row) => {
+    if (activeSseJtis && typeof activeSseJtis.has === 'function' && activeSseJtis.has(row.jti)) {
+      return true;
+    }
+    const lastSeen = Number(row.lastSeenAt) > 0
+      ? Number(row.lastSeenAt)
+      : Math.floor(Date.parse(String(row.createdAt || '')) / 1000);
+    return Number.isFinite(lastSeen) && lastSeen >= cutoffSec;
+  });
 }
 
 export function revokeOtherSessionsForEmail(email, keepJti) {

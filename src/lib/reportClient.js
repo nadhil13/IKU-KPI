@@ -132,7 +132,7 @@ export async function downloadKpiExcelViaBackend(reportPayload = {}, fallbackExc
   const label = reportPayload?.scopeLabel || reportPayload?.unitLabel || reportPayload?.unit || reportPayload?.scope || 'Rekap';
   const periodSlug = sanitizeFileSlug(reportPayload?.period || '2025-2026');
   const scopeSlug = sanitizeFileSlug(label);
-  const defaultFilename = `Rekap-KPI-ITPLN-${scopeSlug}-${periodSlug}.xls`;
+  const defaultFilename = `Rekap-KPI-ITPLN-${scopeSlug}-${periodSlug}.xlsx`;
   const slimPayload = buildSlimReportPayload(reportPayload);
 
   try {
@@ -146,11 +146,11 @@ export async function downloadKpiExcelViaBackend(reportPayload = {}, fallbackExc
       body: JSON.stringify(slimPayload),
     });
     const contentType = res.headers.get('content-type') || '';
-    if (res.ok && (contentType.includes('ms-excel') || contentType.includes('spreadsheet'))) {
+    if (res.ok && (contentType.includes('spreadsheet') || contentType.includes('ms-excel') || contentType.includes('openxmlformats'))) {
       const serverFilename = parseContentDispositionFilename(res.headers.get('content-disposition'));
       const filename = serverFilename || defaultFilename;
-      const xlsBlob = await res.blob();
-      triggerBlobDownload(xlsBlob, filename);
+      const xlsxBlob = await res.blob();
+      triggerBlobDownload(xlsxBlob, filename);
       return { ok: true, mode: 'backend-excel', filename };
     }
   } catch {
@@ -161,7 +161,7 @@ export async function downloadKpiExcelViaBackend(reportPayload = {}, fallbackExc
     fallbackExcelFn();
     return { ok: true, mode: 'client-excel', filename: defaultFilename };
   }
-  return { ok: false, error: 'Gagal mengunduh berkas Excel dari server.' };
+  return { ok: false, error: 'Gagal mengunduh berkas Excel (.xlsx) dari server.' };
 }
 
 function normalizeVerifyArgs(rawUrl, kindOrOpts, fileName) {

@@ -22,6 +22,7 @@ import {
   clampInstitutionTotalScore,
   computeKpiExcelRowMap,
   computeKpiItem,
+  computeKpiMaxPositiveScore,
   formatIndonesianNumber,
   getKpiAchievementMeta,
   normalizeKpiSections,
@@ -38,12 +39,14 @@ import {
   readKpiWorkflow,
   readSpiAuditForForm,
   subscribeKpiWorkflow,
+  updateSpiInspectionStatusLocally,
 } from '../kpiWorkflowStore';
 import {
   downloadKpiExcelViaBackend,
   downloadKpiPdfViaBackend,
   verifyEvidenceLinkLocally,
 } from '../../../lib/reportClient';
+import { getAccessToken, saveSpiInspectionViaBackend } from '../../../lib/realtimeSync';
 import { downloadProtectedEvidenceFile, hasEvidenceBinary } from '../../../lib/evidenceClient';
 import KPIDataEntrySheet, { EvidencePreviewModal } from './KPIDataEntrySheet';
 
@@ -139,6 +142,9 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
   const handleClosePreview = useCallback(() => setPreviewEvidence(null), []);
   const [actionNotice, setActionNotice] = useState('');
   const [actionError, setActionError] = useState('');
+  const [savingSpiIndicatorId, setSavingSpiIndicatorId] = useState('');
+  const [editingSpiNoteRowId, setEditingSpiNoteRowId] = useState('');
+  const [spiNoteDraft, setSpiNoteDraft] = useState('');
 
   const localPeriod = onPeriodChange
     ? String(period || '2026')
@@ -298,17 +304,21 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       .reduce((acc, r) => acc + (r.weightedScore || 0), 0);
     const filledRows = rows.filter((r) => r.isFilled && r.ratioPercent !== null);
     const belowTargetCount = filledRows.filter((r) => !r.isPenaltySection && r.ratioPercent < 100).length;
-    const institutionScore = clampInstitutionTotalScore(Number((positiveScore + penaltyScore).toFixed(2)));
+    const maxPositiveScore = computeKpiMaxPositiveScore(sections);
+    const institutionScore = clampInstitutionTotalScore(Number((positiveScore + penaltyScore).toFixed(2)), maxPositiveScore);
     const avgRatio = filledRows.length
       ? filledRows.reduce((acc, r) => acc + r.ratioPercent, 0) / filledRows.length
       : null;
+    const inspectedCount = filledRows.filter((r) => r.spiStatusMeta?.code && r.spiStatusMeta.code !== 'BELUM_DIPERIKSA' && r.spiStatusMeta.code !== 'MENUNGGU_ADMIN').length;
 
     return {
       rows,
       institutionScore,
+      maxPositiveScore,
       positiveScore,
       penaltyScore,
       filledCount: filledRows.length,
+      inspectedCount,
       belowTargetCount,
       avgRatio,
       avgMeta: avgRatio !== null ? getKpiAchievementMeta(avgRatio) : null,
@@ -345,6 +355,49 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     setPeriodOverride(nextPeriod);
     if (typeof onPeriodChange === 'function') {
       onPeriodChange(nextPeriod);
+    }
+  };
+
+  const handleUpdateSpiInspection = async (row, nextStatus, nextNote = row?.spiAuditNote || '') => {
+    if (!row || !periodForm) return false;
+    if (currentUser?.role !== 'spi') {
+      setActionError('Hanya akun Auditor SPI yang berwenang menetapkan Status Pemeriksaan SPI.');
+      return false;
+    }
+    setActionError('');
+    setActionNotice('');
+    setSavingSpiIndicatorId(row.id);
+    try {
+      const statusLabel = SPI_STATUS_META[nextStatus]?.label || nextStatus;
+      if (getAccessToken()) {
+        const res = await saveSpiInspectionViaBackend({
+          formId: periodForm.id,
+          period: periodForm.period || localPeriod,
+          indicatorId: row.id,
+          verificationStatus: nextStatus,
+          auditNote: nextNote,
+        });
+        if (!res?.ok) {
+          throw new Error(res?.error || 'Gagal menyimpan Status Pemeriksaan SPI ke server.');
+        }
+      } else {
+        updateSpiInspectionStatusLocally(
+          periodForm.id,
+          periodForm.period || localPeriod,
+          row.id,
+          { verificationStatus: nextStatus, auditNote: nextNote },
+          currentUser,
+        );
+      }
+      setTick((t) => t + 1);
+      setEditingSpiNoteRowId('');
+      setActionNotice(`Status pemeriksaan SPI indikator ${row.code} ditetapkan menjadi "${statusLabel}".`);
+      return true;
+    } catch (err) {
+      setActionError(err?.message || 'Gagal memperbarui Status Pemeriksaan SPI.');
+      return false;
+    } finally {
+      setSavingSpiIndicatorId('');
     }
   };
 
@@ -393,7 +446,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
 </head>
 <body>
   <h2>REKAPITULASI CAPAIAN &amp; EVIDEN TERVALIDASI (SPI) - PORTAL KPI ITPLN</h2>
-  <p><strong>Periode Evaluasi:</strong> ${escapeHtml(localPeriod)} | <strong>Skor Tervalidasi:</strong> ${escapeHtml(formatIndonesianNumber(kpiRows.institutionScore, 2))} | <strong>Cakupan:</strong> Khusus Data Disahkan Admin</p>
+  <p><strong>Periode Evaluasi:</strong> ${escapeHtml(localPeriod)} | <strong>Skor Tervalidasi:</strong> ${escapeHtml(formatIndonesianNumber(kpiRows.institutionScore, 2))} / ${escapeHtml(formatIndonesianNumber(kpiRows.maxPositiveScore, 0))} Poin | <strong>Indikator Terisi:</strong> ${kpiRows.filledCount}/${kpiRows.rows.length} | <strong>Cakupan:</strong> Khusus Data Disahkan Admin</p>
   <table>
     <thead>
       <tr>
@@ -422,7 +475,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Rekapitulasi-SPI-KPI-ITPLN-${localPeriod}.xls`;
+      a.download = `Rekapitulasi-SPI-KPI-ITPLN-${localPeriod}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -474,7 +527,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
 </head>
 <body>
   <h2 style="margin:0 0 4px;">LAPORAN REKAPITULASI CAPAIAN &amp; EVIDEN TERVALIDASI (SPI) - PORTAL KPI ITPLN</h2>
-  <p style="margin:0 0 10px;"><strong>Periode Evaluasi:</strong> ${escapeHtml(localPeriod)} | <strong>Skor Tervalidasi:</strong> ${escapeHtml(formatIndonesianNumber(kpiRows.institutionScore, 2))} | <strong>Cakupan:</strong> Khusus Data Disahkan Admin</p>
+  <p style="margin:0 0 10px;"><strong>Periode Evaluasi:</strong> ${escapeHtml(localPeriod)} | <strong>Skor Tervalidasi:</strong> ${escapeHtml(formatIndonesianNumber(kpiRows.institutionScore, 2))} / ${escapeHtml(formatIndonesianNumber(kpiRows.maxPositiveScore, 0))} Poin | <strong>Indikator Terisi:</strong> ${kpiRows.filledCount}/${kpiRows.rows.length} | <strong>Cakupan:</strong> Khusus Data Disahkan Admin</p>
   <table>
     <thead>
       <tr>
@@ -648,6 +701,13 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                   {renbangValidation.validatedUnits}/{renbangValidation.totalUnits} UNIT DISAHKAN ({renbangValidation.progressPercent}%)
                 </strong>
               </span>
+              <span>·</span>
+              <span>
+                Pemeriksaan SPI:{' '}
+                <strong style={{ color: '#094E68', fontWeight: 800 }}>
+                  {kpiRows.inspectedCount}/{kpiRows.filledCount} INDIKATOR DIPERIKSA
+                </strong>
+              </span>
             </div>
           </div>
         </div>
@@ -655,7 +715,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
           <button type="button" className="ent-btn ent-btn-primary" style={{ minHeight: '44px' }} onClick={handleExportExcel}>
             <FileSpreadsheet size={15} />
-            <span>Ekspor Excel (.xls)</span>
+            <span>Ekspor Excel (.xlsx)</span>
           </button>
           <button type="button" className="ent-btn" style={{ minHeight: '44px' }} onClick={handleExportPdf}>
             <Printer size={15} />
@@ -758,6 +818,9 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           </span>
           <div style={{ fontFamily: 'Outfit, sans-serif', fontSize: '1.85rem', fontWeight: 800, color: '#072534', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}>
             {formatIndonesianNumber(kpiRows.institutionScore, 2)}
+            <span style={{ fontSize: '0.88rem', fontWeight: 600, color: '#475569', marginLeft: '0.28rem' }}>
+              / {formatIndonesianNumber(kpiRows.maxPositiveScore, 0)} poin
+            </span>
           </div>
           <span style={{ fontSize: '0.73rem', color: '#475569' }}>
             Positif {formatIndonesianNumber(kpiRows.positiveScore, 2)} · Penalti {formatIndonesianNumber(kpiRows.penaltyScore, 2)}
@@ -1027,27 +1090,132 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                       >
                         {row.isFilled ? formatIndonesianNumber(row.weightedScore, 2) : '-'}
                       </td>
-                      <td style={{ padding: '0.75rem 0.8rem', minWidth: '140px' }}>
-                        <span
-                          data-spi-status={row.spiStatusMeta.code}
-                          style={{
-                            display: 'inline-block',
-                            padding: '0.24rem 0.55rem',
-                            borderRadius: '4px',
-                            border: `1px solid ${row.spiStatusMeta.border}`,
-                            background: row.spiStatusMeta.bg,
-                            color: row.spiStatusMeta.color,
-                            fontSize: '0.67rem',
-                            fontWeight: 800,
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {row.spiStatusMeta.label}
-                        </span>
-                        {row.spiAuditNote && (
-                          <div style={{ marginTop: '0.25rem', fontSize: '0.69rem', color: '#475569', lineHeight: 1.4 }}>
-                            {row.spiAuditNote}
+                      <td style={{ padding: '0.75rem 0.8rem', minWidth: '175px' }}>
+                        {row.isFilled && currentUser?.role === 'spi' ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                            <select
+                              name={`spi_inspection_status_${row.id}`}
+                              aria-label={`Status pemeriksaan SPI untuk ${row.code} ${row.indikator}`}
+                              data-spi-status={row.spiStatusMeta.code}
+                              disabled={savingSpiIndicatorId === row.id}
+                              value={row.spiStatusMeta.code}
+                              onChange={(e) => handleUpdateSpiInspection(row, e.target.value, row.spiAuditNote)}
+                              style={{
+                                minHeight: '36px',
+                                padding: '0.25rem 0.5rem',
+                                borderRadius: '5px',
+                                border: `1px solid ${row.spiStatusMeta.border}`,
+                                background: row.spiStatusMeta.bg,
+                                color: row.spiStatusMeta.color,
+                                fontSize: '0.7rem',
+                                fontWeight: 800,
+                                cursor: savingSpiIndicatorId === row.id ? 'wait' : 'pointer',
+                                width: '100%',
+                              }}
+                            >
+                              <option value="BELUM_DIPERIKSA">Belum Diperiksa</option>
+                              <option value="SESUAI_BUKTI">Sesuai Bukti</option>
+                              <option value="PERLU_KLARIFIKASI">Perlu Klarifikasi</option>
+                              <option value="TEMUAN_AUDIT">Temuan Audit</option>
+                            </select>
+                            {editingSpiNoteRowId === row.id ? (
+                              <div
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setEditingSpiNoteRowId('');
+                                  }
+                                }}
+                                style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}
+                              >
+                                <textarea
+                                  name={`spi_note_${row.id}`}
+                                  aria-label={`Catatan pemeriksaan SPI ${row.code}`}
+                                  rows={2}
+                                  value={spiNoteDraft}
+                                  onChange={(e) => setSpiNoteDraft(e.target.value)}
+                                  placeholder="Catatan pemeriksaan SPI (opsional)..."
+                                  style={{
+                                    width: '100%',
+                                    padding: '0.35rem 0.45rem',
+                                    borderRadius: '4px',
+                                    border: '1px solid #94B8C7',
+                                    fontSize: '0.69rem',
+                                    fontFamily: 'inherit',
+                                    color: '#072534',
+                                    boxSizing: 'border-box',
+                                  }}
+                                />
+                                <div style={{ display: 'flex', gap: '0.3rem' }}>
+                                  <button
+                                    type="button"
+                                    className="ent-btn ent-btn-primary"
+                                    style={{ minHeight: '32px', padding: '0.2rem 0.55rem', fontSize: '0.67rem' }}
+                                    disabled={savingSpiIndicatorId === row.id}
+                                    onClick={() => handleUpdateSpiInspection(
+                                      row,
+                                      row.spiStatusMeta.code === 'BELUM_DIPERIKSA' ? 'SESUAI_BUKTI' : row.spiStatusMeta.code,
+                                      spiNoteDraft,
+                                    )}
+                                  >
+                                    Simpan
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="ent-btn"
+                                    style={{ minHeight: '32px', padding: '0.2rem 0.5rem', fontSize: '0.67rem' }}
+                                    onClick={() => setEditingSpiNoteRowId('')}
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                {row.spiAuditNote && (
+                                  <div style={{ fontSize: '0.69rem', color: '#334155', lineHeight: 1.4 }}>
+                                    {row.spiAuditNote}
+                                  </div>
+                                )}
+                                <button
+                                  type="button"
+                                  className="ent-btn"
+                                  style={{ minHeight: '30px', padding: '0.18rem 0.45rem', fontSize: '0.66rem', alignSelf: 'flex-start' }}
+                                  onClick={() => {
+                                    setSpiNoteDraft(row.spiAuditNote || '');
+                                    setEditingSpiNoteRowId(row.id);
+                                  }}
+                                >
+                                  {row.spiAuditNote ? 'Ubah Catatan SPI' : '+ Catatan SPI'}
+                                </button>
+                              </>
+                            )}
                           </div>
+                        ) : (
+                          <>
+                            <span
+                              data-spi-status={row.spiStatusMeta.code}
+                              style={{
+                                display: 'inline-block',
+                                padding: '0.24rem 0.55rem',
+                                borderRadius: '4px',
+                                border: `1px solid ${row.spiStatusMeta.border}`,
+                                background: row.spiStatusMeta.bg,
+                                color: row.spiStatusMeta.color,
+                                fontSize: '0.67rem',
+                                fontWeight: 800,
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {row.spiStatusMeta.label}
+                            </span>
+                            {row.spiAuditNote && (
+                              <div style={{ marginTop: '0.25rem', fontSize: '0.69rem', color: '#475569', lineHeight: 1.4 }}>
+                                {row.spiAuditNote}
+                              </div>
+                            )}
+                          </>
                         )}
                       </td>
                       <td style={{ padding: '0.75rem 0.8rem', minWidth: '250px' }}>
@@ -1133,13 +1301,27 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         </div>
       )}
 
-      {previewEvidence && (
-        <EvidencePreviewModal
-          evidence={previewEvidence}
-          onClose={handleClosePreview}
-          adminActions={null}
-        />
-      )}
+      {previewEvidence && (() => {
+        const matchedSpiRow = kpiRows.rows.find((r) => r.id === previewEvidence.indicatorId) || null;
+        return (
+          <EvidencePreviewModal
+            evidence={previewEvidence}
+            onClose={handleClosePreview}
+            adminActions={null}
+            spiActions={currentUser?.role === 'spi' && matchedSpiRow?.isFilled ? {
+              indicatorCode: matchedSpiRow.code,
+              currentStatusLabel: matchedSpiRow.spiStatusMeta?.label || 'Belum Diperiksa',
+              saving: savingSpiIndicatorId === matchedSpiRow.id,
+              onSetStatus: async (nextStatus) => {
+                const ok = await handleUpdateSpiInspection(matchedSpiRow, nextStatus, matchedSpiRow.spiAuditNote);
+                if (!ok) {
+                  throw new Error('Gagal memperbarui status pemeriksaan SPI.');
+                }
+              },
+            } : null}
+          />
+        );
+      })()}
     </section>
   );
 }

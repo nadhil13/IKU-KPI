@@ -3,7 +3,7 @@
  * unit kerja KPI, Satuan Pengawasan Internal (SPI), dan Admin.
  */
 import crypto from 'node:crypto';
-import { doesBroadcastMatchUser, INTERNAL_KV_KEYS } from './database.js';
+import { doesBroadcastMatchUser, INTERNAL_KV_KEYS, touchSessionActivity } from './database.js';
 import { getAppVersionInfo } from './appVersion.js';
 import { filterKpiWorkflowForCaller } from '../modules/kpi/kpiAccessPolicy.js';
 
@@ -29,6 +29,9 @@ function ensureHeartbeat() {
 
     for (const [clientId, client] of clients.entries()) {
       try {
+        if (client.jti) {
+          touchSessionActivity(client.jti);
+        }
         if (versionChanged) {
           sendSseEvent(client, 'app:version', {
             ...currentVersion,
@@ -77,6 +80,9 @@ export function registerSseClient(req, res, user, ip) {
     connectedAt: new Date().toISOString(),
   };
   clients.set(clientId, client);
+  if (client.jti) {
+    touchSessionActivity(client.jti);
+  }
   ensureHeartbeat();
 
   const appVersion = getAppVersionInfo();
@@ -265,6 +271,18 @@ export function publishAuditLogEvent(auditEntries = []) {
     { audit: auditEntries, at: new Date().toISOString() },
     (client) => Boolean(client.user && ['superadmin_prp', 'spi'].includes(client.user.role)),
   );
+}
+
+export function getActiveSseJtisForEmail(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const active = new Set();
+  if (!cleanEmail) return active;
+  for (const client of clients.values()) {
+    if (String(client.user?.email || '').trim().toLowerCase() === cleanEmail && client.jti) {
+      active.add(client.jti);
+    }
+  }
+  return active;
 }
 
 export function getRealtimeStats() {

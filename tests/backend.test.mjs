@@ -3,7 +3,43 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
+
+function unzipXlsxEntries(buf) {
+  assert.ok(Buffer.isBuffer(buf) && buf.length > 30, 'Buffer .xlsx harus valid');
+  assert.equal(buf.readUInt32LE(0), 0x04034b50, 'Berkas .xlsx wajib dimulai dengan signature ZIP PK\\x03\\x04');
+  // Temukan End of Central Directory (0x06054b50)
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  assert.ok(eocdOffset >= 0, 'ZIP EOCD header harus ditemukan pada berkas .xlsx');
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  let cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  const files = new Map();
+  for (let idx = 0; idx < totalEntries; idx += 1) {
+    assert.equal(buf.readUInt32LE(cdOffset), 0x02014b50);
+    const method = buf.readUInt16LE(cdOffset + 10);
+    const compSize = buf.readUInt32LE(cdOffset + 20);
+    const nameLen = buf.readUInt16LE(cdOffset + 28);
+    const extraLen = buf.readUInt16LE(cdOffset + 30);
+    const commentLen = buf.readUInt16LE(cdOffset + 32);
+    const localOffset = buf.readUInt32LE(cdOffset + 42);
+    const name = buf.subarray(cdOffset + 46, cdOffset + 46 + nameLen).toString('utf8');
+    const localNameLen = buf.readUInt16LE(localOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const compData = buf.subarray(dataStart, dataStart + compSize);
+    const rawData = method === 8 ? zlib.inflateRawSync(compData) : compData;
+    files.set(name, rawData.toString('utf8'));
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+  }
+  return files;
+}
 
 const DEFAULT_TEST_UPLOADS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-backend-test-uploads-'));
 process.env.PERFORMA_UPLOADS_DIR = DEFAULT_TEST_UPLOADS_DIR;
@@ -1264,9 +1300,14 @@ test('Deteksi Login Sesi Ganda Realtime, Pemutusan Sesi Lain (revoke-others), Ek
 
   const excelSpiRes = await invokeApi('GET', '/api/v1/reports/kpi/excel?period=2026', { token: spiToken });
   assert.equal(excelSpiRes.status, 200);
-  assert.match(excelSpiRes.headers['content-type'] || '', /application\/vnd\.ms-excel/);
-  assert.ok(excelSpiRes.raw.includes('https://drive.itpln.ac.id/sk-ppa-2026'));
-  assert.equal(excelSpiRes.raw.includes('https://drive.itpln.ac.id/uptime-bpti-2026'), false);
+  assert.match(excelSpiRes.headers['content-type'] || '', /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/);
+  assert.match(excelSpiRes.headers['content-disposition'] || '', /\.xlsx"/);
+  const spiXlsxFiles = unzipXlsxEntries(excelSpiRes.buffer);
+  const spiXlsxCombined = [...spiXlsxFiles.values()].join('\n');
+  assert.ok(spiXlsxFiles.has('xl/worksheets/sheet1.xml'));
+  assert.ok(spiXlsxFiles.has('xl/worksheets/sheet2.xml'));
+  assert.ok(spiXlsxCombined.includes('https://drive.itpln.ac.id/sk-ppa-2026'));
+  assert.equal(spiXlsxCombined.includes('https://drive.itpln.ac.id/uptime-bpti-2026'), false);
 
   // 5. Endpoint Verifikasi Tautan & Berkas Eviden (/api/v1/evidence/verify-link)
   const badHttpVerify = await invokeApi('POST', '/api/v1/evidence/verify-link', {
@@ -1294,9 +1335,12 @@ test('Deteksi Login Sesi Ganda Realtime, Pemutusan Sesi Lain (revoke-others), Ek
     body: { period: '2026', confirmedOnly: true, scopeLabel: 'Final Terkonfirmasi' },
   });
   assert.equal(confirmedExcelAdmin.status, 200);
-  assert.ok(confirmedExcelAdmin.raw.includes('https://drive.itpln.ac.id/sk-ppa-2026'));
-  assert.equal(confirmedExcelAdmin.raw.includes('https://drive.itpln.ac.id/uptime-bpti-2026'), false);
-  assert.equal(confirmedExcelAdmin.raw.includes("'-"), false);
+  assert.match(confirmedExcelAdmin.headers['content-type'] || '', /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/);
+  const confirmedXlsxFiles = unzipXlsxEntries(confirmedExcelAdmin.buffer);
+  const confirmedXlsxAll = [...confirmedXlsxFiles.values()].join('\n');
+  assert.ok(confirmedXlsxAll.includes('https://drive.itpln.ac.id/sk-ppa-2026'));
+  assert.equal(confirmedXlsxAll.includes('https://drive.itpln.ac.id/uptime-bpti-2026'), false);
+  assert.equal(confirmedXlsxAll.includes("'-"), false);
 
   const tempLogin = await invokeApi('POST', '/api/v1/auth/login', {
     body: { email: 'bag@itpln.ac.id', password: 'password' },
@@ -1748,11 +1792,17 @@ test('Keamanan & Penyimpanan Berkas Privat Terstruktur (<periode>/<UNIT>/<INDIKA
       headers: { host: 'localhost:8000' },
     });
     assert.equal(adminExcelRes.status, 200);
-    assert.ok(adminExcelRes.raw.includes('[GAMBAR] Foto Rapat Maba'));
-    assert.ok(adminExcelRes.raw.includes('[PDF] SK Maba 2026'));
-    assert.ok(adminExcelRes.raw.includes('[TAUTAN] Drive Rekap Maba'));
-    assert.ok(adminExcelRes.raw.includes('2026/PPA/A_1a'));
-    assert.ok(adminExcelRes.raw.includes(pdfPngUriMatch[1].replace(/&/g, '&amp;')));
+    assert.match(adminExcelRes.headers['content-type'] || '', /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/);
+    const adminXlsxFiles = unzipXlsxEntries(adminExcelRes.buffer);
+    const adminSheet1 = adminXlsxFiles.get('xl/worksheets/sheet1.xml') || '';
+    const adminSheet2 = adminXlsxFiles.get('xl/worksheets/sheet2.xml') || '';
+    const adminRelsAll = `${adminXlsxFiles.get('xl/worksheets/_rels/sheet1.xml.rels') || ''}\n${adminXlsxFiles.get('xl/worksheets/_rels/sheet2.xml.rels') || ''}`;
+    assert.ok(adminSheet2.includes('Foto Rapat Maba'));
+    assert.ok(adminSheet2.includes('SK Maba 2026'));
+    assert.ok(adminSheet2.includes('Drive Rekap Maba'));
+    assert.ok(adminSheet2.includes('uploads/2026/PPA/A_1a'));
+    assert.ok(adminSheet1.includes('<f>SUM('), 'Sheet 1 wajib memuat rumus Excel SUM asli');
+    assert.ok(adminRelsAll.includes(pdfPngUriMatch[1].replace(/&/g, '&amp;')));
 
     // 8. Klik langsung tautan bertanda tangan TANPA Bearer token (simulasi klik dari Adobe Acrobat / Microsoft Excel) -> HARUS 200 OK & biner identik!
     const clickSignedPng = await invokeApi('GET', pdfPngUriMatch[1]);
@@ -2739,5 +2789,325 @@ test('Audit Keamanan Anti-Jebol (Batch 3): Zero leak VAPID/Push/Outbox/Notif, bl
     closeDatabase();
     getDatabase(':memory:');
     try { fs.rmSync(tmpSecUploads, { recursive: true, force: true }); } catch { /* Abaikan lock sementara */ }
+  }
+});
+
+test('Regresi Batch 4 (#1 Kritis, #3 SPI, #4-#6 .xlsx/Konteks/Skor 102, #9 Sesi Ganda Basi)', async () => {
+  const http = await import('node:http');
+  const { resetRemoteSyncCache } = await import('../backend/src/services/remotePersistence.js');
+  const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-b4-a-'));
+  const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-b4-b-'));
+  const dbPathA = path.join(tmpDirA, 'performa_a.sqlite');
+  const dbPathB = path.join(tmpDirB, 'performa_b.sqlite');
+
+  // Mock Upstash Redis ketat mendukung SET NX PX, SET EX, GET, DEL, EVAL + injeksi kegagalan flush
+  const kvStore = new Map();
+  let failStateSet = false;
+  let lockAcquireCount = 0;
+
+  const isExpired = (entry) => entry && entry.expAt > 0 && Date.now() > entry.expAt;
+  const kvGet = (k) => {
+    const e = kvStore.get(k);
+    if (!e || isExpired(e)) {
+      kvStore.delete(k);
+      return null;
+    }
+    return e.val;
+  };
+
+  const kvServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      try {
+        const cmd = JSON.parse(raw || '[]');
+        const op = String(cmd[0] || '').toUpperCase();
+        if (op === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ result: kvGet(cmd[1]) }));
+          return;
+        }
+        if (op === 'DEL') {
+          const existed = kvStore.delete(cmd[1]) ? 1 : 0;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ result: existed }));
+          return;
+        }
+        if (op === 'EVAL') {
+          const key = cmd[3];
+          const expected = cmd[4];
+          const cur = kvGet(key);
+          const deleted = cur === expected && kvStore.delete(key) ? 1 : 0;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ result: deleted }));
+          return;
+        }
+        if (op === 'SET') {
+          const key = cmd[1];
+          const val = cmd[2];
+          if (failStateSet && key.includes('state_snapshot')) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Simulated Redis write outage' }));
+            return;
+          }
+          const flags = cmd.slice(3).map((x) => String(x).toUpperCase());
+          const hasNx = flags.includes('NX');
+          if (hasNx && kvGet(key) !== null) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ result: null }));
+            return;
+          }
+          let expAt = 0;
+          const pxIdx = flags.indexOf('PX');
+          const exIdx = flags.indexOf('EX');
+          if (pxIdx >= 0) expAt = Date.now() + Number(cmd[3 + pxIdx + 1] || 0);
+          else if (exIdx >= 0) expAt = Date.now() + Number(cmd[3 + exIdx + 1] || 0) * 1000;
+          if (hasNx && key.includes('write_lock')) lockAcquireCount += 1;
+          kvStore.set(key, { val, expAt });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ result: 'OK' }));
+          return;
+        }
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: `Unsupported ${op}` }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+    });
+  });
+
+  await new Promise((resolve) => kvServer.listen(0, '127.0.0.1', resolve));
+  const kvPort = kvServer.address().port;
+  const prevEnv = {
+    KV_REST_API_URL: process.env.KV_REST_API_URL,
+    KV_REST_API_TOKEN: process.env.KV_REST_API_TOKEN,
+  };
+
+  try {
+    process.env.KV_REST_API_URL = `http://127.0.0.1:${kvPort}`;
+    process.env.KV_REST_API_TOKEN = 'b4-test-secret';
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(dbPathA);
+
+    const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'admin@itpln.ac.id', password: 'password' },
+    });
+    const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    });
+    const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'spi@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.equal(baktLogin.status, 200);
+    assert.equal(spiLogin.status, 200);
+    const adminToken = adminLogin.json.accessToken;
+    const baktToken = baktLogin.json.accessToken;
+    const spiToken = spiLogin.json.accessToken;
+
+    // 1. Cek #6 konsistensi istilah "Belum Mengirim" (bukan "Draft Unit") untuk unit kosong di ekspor .xlsx & .pdf
+    const bagLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'bag@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(bagLogin.status, 200);
+    const emptyUnitXlsx = await invokeApi('GET', '/api/v1/reports/kpi/excel?period=2026', { token: bagLogin.json.accessToken });
+    assert.equal(emptyUnitXlsx.status, 200);
+    const emptyUnitEntries = unzipXlsxEntries(emptyUnitXlsx.buffer);
+    const emptySheet1 = emptyUnitEntries.get('xl/worksheets/sheet1.xml') || '';
+    assert.ok(emptySheet1.includes('Belum Mengirim'), 'Ekspor unit kosong harus menulis "Belum Mengirim"');
+    assert.equal(emptySheet1.includes('Draft Unit'), false, 'Istilah "Draft Unit" tidak boleh muncul saat unit belum mengisi');
+
+    // 2. Uji #1 KRITIS: Kunci Final bersamaan dengan POST /api/v1/notifications/email di bawah Redis write lock -> ZERO lost update!
+    const adminBoot0 = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+    const baseWf = adminBoot0.json.stores.prp_kpi_distribution_v1;
+    const form0 = baseWf.forms[0];
+    // Tambah 1 indikator uji bobot 2 (total bobot positif menjadi 102 untuk menguji #5 & #6!)
+    const extraItem = {
+      id: 'A_UJI_B4',
+      no: '99',
+      indikator: 'Indikator Uji Batch 4 (Bobot 2)',
+      primaryPic: 'BAKT',
+      pics: ['BAKT'],
+      picDisplay: 'BAKT',
+      bobot: 2,
+      bobotDisplay: '2',
+      targetNum: 10,
+      targetDisplay: '10',
+      satuan: 'Dokumen',
+      calcType: 'single_target',
+      subrows: [{ key: 'b4_uji_real', label: 'Realisasi Uji B4' }],
+    };
+    const sectionsWith102 = form0.sections.map((sec) =>
+      sec.code === 'A' ? { ...sec, totalWeight: (Number(sec.totalWeight) || 0) + 2, items: [...(sec.items || []), extraItem] } : sec,
+    );
+    const baktKey = `${form0.id}:bakt@itpln.ac.id`;
+    const wfLocked = {
+      ...baseWf,
+      forms: [{ ...form0, renbangExplicitlyLocked: false, sections: sectionsWith102 }],
+      submissions: {
+        ...(baseWf.submissions || {}),
+        [baktKey]: {
+          formId: form0.id,
+          email: 'bakt@itpln.ac.id',
+          unit: 'Biro Akuntansi (BAKT)',
+          picCodes: ['BAKT'],
+          status: 'LOCKED',
+          values: { b4_uji_real: '10' },
+          notes: { A_UJI_B4: 'Tercapai 100% uji Batch 4' },
+          submittedAt: new Date().toISOString(),
+          reviewedAt: new Date().toISOString(),
+          reviewedBy: 'admin@itpln.ac.id',
+        },
+      },
+    };
+
+    const [lockPushRes, emailPushRes] = await Promise.all([
+      invokeApi('POST', '/api/v1/sync/push', {
+        token: adminToken,
+        body: { stores: { prp_kpi_distribution_v1: wfLocked } },
+      }),
+      invokeApi('POST', '/api/v1/notifications/email', {
+        token: adminToken,
+        body: {
+          id: 'mail-lock-b4',
+          toEmails: ['bakt@itpln.ac.id'],
+          subject: '[PORTAL KPI ITPLN] Status Evaluasi KPI Unit BAKT: Dikunci Permanen (Locked)',
+          body: 'Unit BAKT dikunci final.',
+        },
+      }),
+    ]);
+    assert.equal(lockPushRes.status, 200);
+    assert.equal(emailPushRes.status, 200);
+    assert.ok(lockAcquireCount >= 2, 'Setiap mutasi harus memperoleh Redis distributed write lock');
+
+    // Simulasi gangguan tulis Redis -> server WAJIB menolak 503 (TIDAK boleh mengembalikan 200 OK semu!)
+    failStateSet = true;
+    const failedLockRes = await invokeApi('POST', '/api/v1/notifications/email', {
+      token: adminToken,
+      body: { toEmails: ['bakt@itpln.ac.id'], subject: 'Harus gagal 503', body: 'Redis sedang down' },
+    });
+    assert.equal(failedLockRes.status, 503, 'Kegagalan flush Redis wajib mengembalikan 503 bukan 200 OK semu');
+    assert.equal(failedLockRes.json.ok, false);
+    failStateSet = false;
+
+    // 3. Pindah ke Kontainer B (fresh SQLite) -> pastikan LOCKED + KPI_WORKFLOW_PRP + EMAIL_AUDIT_DISPATCH SEMUA bertahan!
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(dbPathB);
+
+    const adminBootB = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+    assert.equal(adminBootB.status, 200);
+    assert.equal(adminBootB.json.stores.prp_kpi_distribution_v1.submissions[baktKey]?.status, 'LOCKED');
+    const auditActionsB = (adminBootB.json.audit || []).map((e) => e.action);
+    assert.ok(auditActionsB.includes('KPI_WORKFLOW_PRP'), 'Audit KPI_WORKFLOW_PRP untuk Kunci Final wajib bertahan');
+    assert.ok(auditActionsB.includes('EMAIL_AUDIT_DISPATCH'), 'Audit EMAIL_AUDIT_DISPATCH wajib bertahan');
+
+    // 4. Uji #3: SPI menandai Status Pemeriksaan SPI via POST /api/v1/spi/inspection
+    // - Non-SPI (Admin & BAKT) ditolak 403
+    const adminTrySpi = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: adminToken,
+      body: { formId: form0.id, period: '2026', indicatorId: 'A_UJI_B4', verificationStatus: 'SESUAI_BUKTI' },
+    });
+    assert.equal(adminTrySpi.status, 403);
+    const baktTrySpi = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: baktToken,
+      body: { formId: form0.id, period: '2026', indicatorId: 'A_UJI_B4', verificationStatus: 'SESUAI_BUKTI' },
+    });
+    assert.equal(baktTrySpi.status, 403);
+
+    // - SPI menandai indikator yang BELUM disahkan Admin -> ditolak 403
+    const spiUnapproved = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: spiToken,
+      body: { formId: form0.id, period: '2026', indicatorId: 'A_1a', verificationStatus: 'SESUAI_BUKTI' },
+    });
+    assert.equal(spiUnapproved.status, 403);
+
+    // - SPI menandai indikator A_UJI_B4 (sudah LOCKED) sebagai SESUAI_BUKTI + catatan -> 200 OK
+    const spiInspectOk = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: spiToken,
+      body: {
+        formId: form0.id,
+        period: '2026',
+        indicatorId: 'A_UJI_B4',
+        verificationStatus: 'SESUAI_BUKTI',
+        auditNote: 'Dokumen uji terverifikasi lengkap oleh SPI',
+      },
+    });
+    assert.equal(spiInspectOk.status, 200);
+    assert.equal(spiInspectOk.json.record.items.A_UJI_B4.verificationStatus, 'SESUAI_BUKTI');
+
+    // - Endpoint legacy POST /api/v1/spi/audit tetap 403 Read-Only
+    const legacySpiAudit = await invokeApi('POST', '/api/v1/spi/audit', {
+      token: spiToken,
+      body: { formId: form0.id, items: { A_UJI_B4: { verificationStatus: 'TEMUAN_AUDIT' } } },
+    });
+    assert.equal(legacySpiAudit.status, 403);
+
+    // 5. Uji #4, #5, #6: Ekspor .xlsx & .pdf SPI membawa konteks lengkap (102 poin, indikator terisi, rumus SUM, & Sesuai Bukti!)
+    const spiXlsxRes = await invokeApi('GET', '/api/v1/reports/kpi/excel?period=2026', { token: spiToken });
+    assert.equal(spiXlsxRes.status, 200);
+    assert.match(spiXlsxRes.headers['content-type'] || '', /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/);
+    const spiXlsxMap = unzipXlsxEntries(spiXlsxRes.buffer);
+    const spiSheet1 = spiXlsxMap.get('xl/worksheets/sheet1.xml') || '';
+    assert.ok(spiSheet1.includes('/ 102 Poin'), 'Ekspor .xlsx wajib mencantumkan skor maksimum dinamis 102 Poin');
+    assert.ok(spiSheet1.includes('Indikator Terisi: 1/'), 'Ekspor .xlsx wajib mencantumkan jumlah indikator terisi');
+    assert.ok(spiSheet1.includes('Sesuai Bukti'), 'Status Pemeriksaan SPI yang diperbarui harus tercetak pada .xlsx');
+    assert.ok(spiSheet1.includes('<f>SUMIF(') && spiSheet1.includes('<f>SUM('), 'Sheet 1 wajib memiliki rumus Excel asli');
+
+    const spiPdfRes = await invokeApi('GET', '/api/v1/reports/kpi/pdf?period=2026', { token: spiToken });
+    assert.equal(spiPdfRes.status, 200);
+    assert.ok(spiPdfRes.raw.includes('/ 102 Poin'), 'Ekspor PDF wajib mencantumkan skor maksimum dinamis 102 Poin');
+    assert.ok(spiPdfRes.raw.includes('Indikator Terisi: 1/'), 'Ekspor PDF wajib mencantumkan jumlah indikator terisi');
+    assert.ok(spiPdfRes.raw.includes('SPI: Sesuai Bukti'), 'Status Pemeriksaan SPI harus tercetak pada PDF');
+
+    // 6. Uji #9: Peringatan sesi ganda basi hilang setelah sesi lama melewati TTL (75 dtk), sementara sesi aktif dengan heartbeat tetap terdeteksi
+    const hbRes = await invokeApi('POST', '/api/v1/auth/sessions/heartbeat', { token: spiToken });
+    assert.equal(hbRes.status, 200);
+
+    // Simulasikan sesi 1 SPI sudah basi (last_seen_at 5 menit lalu & heartbeat Redis sudah habis)
+    const dbB = getDatabase();
+    const fiveMinAgo = Math.floor(Date.now() / 1000) - 300;
+    dbB.prepare("UPDATE sessions SET last_seen_at = ? WHERE email = 'spi@itpln.ac.id'").run(fiveMinAgo);
+    for (const key of [...kvStore.keys()]) {
+      if (key.includes('sess_hb')) kvStore.delete(key);
+    }
+    const { flushDatabaseToRemote } = await import('../backend/src/services/remotePersistence.js');
+    await flushDatabaseToRemote(dbB);
+
+    const spiSession2Login = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'spi@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(spiSession2Login.status, 200);
+    assert.equal(
+      spiSession2Login.json.concurrentSessions?.detected,
+      false,
+      'Sesi 1 yang sudah ditutup & melewati TTL tidak boleh memicu peringatan sesi ganda basi pada Sesi 2',
+    );
+
+    // Sementara login Sesi 3 secara bersamaan (Sesi 2 baru saja aktif < 75 dtk) WAJIB mendeteksi sesi ganda!
+    const spiSession3Login = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'spi@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(spiSession3Login.status, 200);
+    assert.equal(
+      spiSession3Login.json.concurrentSessions?.detected,
+      true,
+      'Dua sesi aktif bersamaan (< 75 dtk) tetap harus memicu deteksi sesi ganda realtime',
+    );
+
+    assert.equal(verifyAuditChain().valid, true);
+  } finally {
+    if (prevEnv.KV_REST_API_URL === undefined) delete process.env.KV_REST_API_URL;
+    else process.env.KV_REST_API_URL = prevEnv.KV_REST_API_URL;
+    if (prevEnv.KV_REST_API_TOKEN === undefined) delete process.env.KV_REST_API_TOKEN;
+    else process.env.KV_REST_API_TOKEN = prevEnv.KV_REST_API_TOKEN;
+    resetRemoteSyncCache();
+    kvServer.close();
+    closeDatabase();
+    getDatabase(':memory:');
+    try { fs.rmSync(tmpDirA, { recursive: true, force: true }); } catch { /* Abaikan lock Windows */ }
+    try { fs.rmSync(tmpDirB, { recursive: true, force: true }); } catch { /* Abaikan lock Windows */ }
   }
 });

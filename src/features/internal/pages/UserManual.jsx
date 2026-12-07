@@ -211,7 +211,7 @@ export default function UserManual() {
           <ul style={{ margin: 0, paddingLeft: '1.15rem', fontSize: '0.8rem', color: '#334155', lineHeight: 1.6 }}>
             <li>Memiliki 4 menu terurut pada bilah sisi: <strong>1. Dashboard Rekapitulasi Capaian &amp; Eviden Seluruh Unit</strong>, <strong>2. Input Mandiri KPI SPI</strong>, <strong>3. Profil Unit</strong>, dan <strong>4. Buku Panduan</strong>.</li>
             <li>Data capaian dan berkas eviden unit lain <strong>disembunyikan sepenuhnya</strong> sebelum disahkan oleh Admin.</li>
-            <li>Setelah disahkan Admin, SPI dapat melakukan pratinjau eviden, mengunduh berkas, serta mengekspor rekapitulasi ke format <strong>Excel (.xls)</strong> dan <strong>PDF (.pdf)</strong>.</li>
+            <li>Setelah disahkan Admin, SPI dapat melakukan pratinjau eviden, menandai Status Pemeriksaan SPI, mengunduh berkas, serta mengekspor rekapitulasi ke format <strong>Excel (.xlsx)</strong> dan <strong>PDF (.pdf)</strong>.</li>
             <li>Melalui <strong>Input Mandiri KPI SPI</strong>, SPI melaporkan target indikator kinerja unit SPI sendiri.</li>
           </ul>
         </article>
@@ -269,7 +269,7 @@ export default function UserManual() {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap', fontSize: '0.73rem', fontWeight: 800, color: '#094E68', fontFamily: 'var(--ent-mono)' }}>
             <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }}>
-              <FileSpreadsheet size={14} aria-hidden="true" /> FORMAT EKSPOR: EXCEL (.XLS)
+              <FileSpreadsheet size={14} aria-hidden="true" /> FORMAT EKSPOR: EXCEL (.XLSX)
             </strong>
             <span aria-hidden="true" style={{ color: '#64748B' }}>·</span>
             <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }}>

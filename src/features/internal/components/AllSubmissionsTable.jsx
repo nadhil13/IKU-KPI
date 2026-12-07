@@ -17,9 +17,9 @@ import { readMergedUsers } from '../../auth/authAccounts';
 import { readSystemConfig } from '../adminStore';
 
 const STATUS = {
-  EMPTY: 'Belum mengirim',
+  EMPTY: 'Belum Mengirim',
   COPIC_ONLY: 'Co-PIC Kolaborasi',
-  DRAFT: 'Draft',
+  DRAFT: 'Belum Mengirim (Draft)',
   SUBMITTED: 'Menunggu review',
   NEEDS_REVISION: 'Perlu revisi',
   APPROVED: 'Disahkan Admin',

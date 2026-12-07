@@ -1446,3 +1446,55 @@ test('Regresi Batch 3 (F1 & F5): penolakan MIME berkas .txt/.html/.svg/.exe & st
   assert.equal(stripped.dataUrl, '', 'R10: dataUrl base64 wajib dihapus dari cache lokal untuk berkas server-file');
   assert.equal(stripped.storageMode, 'server-file');
 });
+
+test('Regresi Batch 4 (#2 pesan file .txt & >5MB spesifik, #3 status pemeriksaan SPI lokal, #6 skor maksimum dinamis 102)', async () => {
+  const { validateEvidenceFileSelection } = await import('../src/lib/evidenceClient.js');
+  const { computeKpiMaxPositiveScore, clampInstitutionTotalScore } = await import(schemaUrl);
+
+  // #2: Berkas .txt ditolak dengan pesan spesifik menyebut format tidak didukung (.txt)
+  const txtCheck = validateEvidenceFileSelection({ name: 'catatan.txt', type: 'text/plain', size: 128 });
+  assert.equal(txtCheck.valid, false);
+  assert.equal(txtCheck.reason, 'unsupported_format');
+  assert.match(txtCheck.error, /Format berkas tidak didukung \(\.txt\)/i);
+
+  // #2: Berkas PDF 5,12 MB ditolak dengan pesan spesifik menyebut ukuran & batas 5 MB
+  const bigPdfBytes = Math.round(5.12 * 1024 * 1024);
+  const oversizeCheck = validateEvidenceFileSelection({ name: 'lampiran-besar.pdf', type: 'application/pdf', size: bigPdfBytes });
+  assert.equal(oversizeCheck.valid, false);
+  assert.equal(oversizeCheck.reason, 'oversize');
+  assert.match(oversizeCheck.error, /5,12 MB/);
+  assert.match(oversizeCheck.error, /melebihi batas maksimum 5 MB/i);
+
+  // #2: Berkas PDF valid 1,2 MB lolos
+  const okPdf = validateEvidenceFileSelection({ name: 'sk-valid.pdf', type: 'application/pdf', size: 1200000 });
+  assert.equal(okPdf.valid, true);
+  assert.equal(okPdf.mimeType, 'application/pdf');
+
+  // #6: Skor maksimum dinamis 102 ketika indikator baru berbobot 2 ditambahkan
+  const extraSections = [
+    ...KPI_SECTIONS_CONFIG.map((sec, idx) => (idx === 0
+      ? { ...sec, items: [...sec.items, { id: 'A_EXTRA_2', no: '99', indikator: 'Uji Bobot 2', bobot: 2, targetNum: 10 }] }
+      : sec)),
+  ];
+  assert.equal(computeKpiMaxPositiveScore(KPI_SECTIONS_CONFIG), 100);
+  assert.equal(computeKpiMaxPositiveScore(extraSections), 102);
+  assert.equal(clampInstitutionTotalScore(101.5, 102), 101.5);
+
+  // #3: Pembaruan Status Pemeriksaan SPI lokal hanya diizinkan untuk role spi
+  memory.clear();
+  const spiActor = { email: 'spi@itpln.ac.id', name: 'SPI ITPLN', role: 'spi' };
+  const adminActor = { email: 'admin@itpln.ac.id', name: 'Admin', role: 'superadmin_prp' };
+  assert.throws(
+    () => store.updateSpiInspectionStatusLocally('form_kpi_2026', '2026', 'A_1b', { verificationStatus: 'SESUAI_BUKTI' }, adminActor),
+    /Hanya akun Auditor SPI/i,
+  );
+  const spiRec = store.updateSpiInspectionStatusLocally(
+    'form_kpi_2026',
+    '2026',
+    'A_1b',
+    { verificationStatus: 'SESUAI_BUKTI', auditNote: 'Cocok dengan dokumen SK' },
+    spiActor,
+  );
+  assert.equal(spiRec.items.A_1b.verificationStatus, 'SESUAI_BUKTI');
+  assert.equal(store.readSpiAuditForForm('form_kpi_2026').items.A_1b.auditNote, 'Cocok dengan dokumen SK');
+});

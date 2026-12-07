@@ -282,9 +282,31 @@ export function parseIndonesianNumber(input) {
   return Number.isFinite(num) ? num : null;
 }
 
-export function clampInstitutionTotalScore(rawTotal) {
+export function computeKpiMaxPositiveScore(sections = []) {
+  if (!Array.isArray(sections) || sections.length === 0) return 100;
+  let total = 0;
+  for (const sec of sections) {
+    if (!sec || sec.isPenaltySection) continue;
+    const items = Array.isArray(sec.items) ? sec.items : [];
+    const itemSum = items.reduce((sum, it) => {
+      const b = Number(it?.bobot);
+      return Number.isFinite(b) && b > 0 ? sum + b : sum;
+    }, 0);
+    if (itemSum > 0) {
+      total += itemSum;
+    } else {
+      const secW = Number(sec.totalWeight);
+      if (Number.isFinite(secW) && secW > 0) total += secW;
+    }
+  }
+  const rounded = Number(total.toFixed(2));
+  return rounded > 0 ? rounded : 100;
+}
+
+export function clampInstitutionTotalScore(rawTotal, maxPositive = 100) {
   const n = Number(rawTotal) || 0;
-  return Math.min(100, Math.max(-25, n));
+  const upper = Math.max(100, Number(maxPositive) || 100);
+  return Math.min(upper, Math.max(-25, n));
 }
 
 const MONTH_MAP = {

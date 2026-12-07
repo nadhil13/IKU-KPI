@@ -43,7 +43,7 @@ export default function Documents({ embedded = false }) {
         cta: isEmbedded ? 'Buka & Ekspor Laporan' : 'Masuk & Ekspor Laporan',
         icon: FileSpreadsheet,
         type: 'INSTRUMEN KPI',
-        scope: 'PDF A4 & Excel (.xls)',
+        scope: 'PDF A4 & Excel (.xlsx)',
         edition: 'Standar Target 100%',
       },
       {

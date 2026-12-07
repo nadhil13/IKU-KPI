@@ -35,19 +35,27 @@ import {
   listKpiPeriodsWithStatus,
   getFormForPeriod,
   doesFormMatchPeriod,
-  MAX_EVIDENCE_FILE_BYTES,
-  ALLOWED_EVIDENCE_MIME_TYPES,
+  captureWorkflowMutationSnapshot,
+  restoreWorkflowMutationSnapshot,
+  takePendingDeferredEmails,
+  clearPendingDeferredEmails,
 } from '../kpiWorkflowStore';
-import { computeKpiItem, formatIndonesianNumber, getKpiAchievementMeta, resolveItemPicRoles } from '../kpiSchema';
+import { computeKpiItem, computeKpiMaxPositiveScore, formatIndonesianNumber, getKpiAchievementMeta, resolveItemPicRoles } from '../kpiSchema';
 import { downloadKpiExcelViaBackend, downloadKpiPdfViaBackend } from '../../../lib/reportClient';
-import { uploadEvidenceFileToServer, downloadProtectedEvidenceFile, hasEvidenceBinary, normalizeEvidenceMimeType } from '../../../lib/evidenceClient';
-import { fetchAuditFromBackend, flushPendingStorePushNow } from '../../../lib/realtimeSync';
+import { uploadEvidenceFileToServer, downloadProtectedEvidenceFile, hasEvidenceBinary, validateEvidenceFileSelection } from '../../../lib/evidenceClient';
+import {
+  cancelPendingStorePush,
+  dispatchEmailAuditViaBackend,
+  fetchAuditFromBackend,
+  flushPendingStorePushNow,
+  getAccessToken,
+} from '../../../lib/realtimeSync';
 import { readAudit } from '../../internal/adminStore';
 import { readMergedUsers } from '../../auth/authAccounts';
 
 const labels = {
-  EMPTY: 'Belum mengirim',
-  DRAFT: 'Sedang dikerjakan (Draft)',
+  EMPTY: 'Belum Mengirim',
+  DRAFT: 'Belum Mengirim (Draft)',
   SUBMITTED: 'Menunggu review Admin',
   APPROVED: 'Disahkan Admin',
   NEEDS_REVISION: 'Perlu revisi / buka kembali',
@@ -121,6 +129,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
   const [complete, setComplete] = useState(false);
   const [pendingUnlock, setPendingUnlock] = useState(null);
   const [pendingResetUnit, setPendingResetUnit] = useState(null);
+  const [savingTransition, setSavingTransition] = useState(false);
   const [error, setError] = useState('');
   const [isMobileView, setIsMobileView] = useState(
     () => typeof window !== 'undefined' && window.innerWidth <= 768
@@ -298,6 +307,54 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       setComplete(false);
     } catch (err) {
       setError(err.message);
+    }
+  };
+
+  // Jalur tulis transaksional untuk status kritis (Sahkan / Kunci Final / Revisi / Tolak / Batal Sahkan / Validasi Final):
+  // Status baru dan email audit hanya dikonfirmasi SETELAH penyimpanan persisten di server mengembalikan 200 OK.
+  const runTransactionalWorkflowAction = async (mutationFn, successMessage) => {
+    setError('');
+    setSavedNotice('');
+    if (!currentUser) {
+      setError('Silakan masuk kembali.');
+      return false;
+    }
+    if (savingTransition) return false;
+    setSavingTransition(true);
+    clearPendingDeferredEmails();
+    const snapshot = captureWorkflowMutationSnapshot();
+    try {
+      await mutationFn();
+      if (getAccessToken()) {
+        const pushRes = await flushPendingStorePushNow();
+        if (!pushRes?.ok) {
+          clearPendingDeferredEmails();
+          cancelPendingStorePush(['prp_kpi_distribution_v1', 'prp_notifications_v1', 'prp_email_outbox_v1']);
+          restoreWorkflowMutationSnapshot(snapshot);
+          setState(readKpiWorkflow());
+          setError(
+            `Gagal menyimpan perubahan secara persisten di server pusat: ${pushRes?.error || 'Koneksi atau penyimpanan jarak jauh gagal.'} Status belum berubah; silakan coba ulang.`,
+          );
+          return false;
+        }
+      }
+      const pendingEmails = takePendingDeferredEmails();
+      for (const emailRec of pendingEmails) {
+        await dispatchEmailAuditViaBackend(emailRec).catch(() => undefined);
+      }
+      setState(readKpiWorkflow());
+      setComplete(false);
+      if (successMessage) setSavedNotice(successMessage);
+      return true;
+    } catch (err) {
+      clearPendingDeferredEmails();
+      cancelPendingStorePush(['prp_kpi_distribution_v1', 'prp_notifications_v1', 'prp_email_outbox_v1']);
+      restoreWorkflowMutationSnapshot(snapshot);
+      setState(readKpiWorkflow());
+      setError(err?.message || 'Gagal memperbarui status pengajuan KPI.');
+      return false;
+    } finally {
+      setSavingTransition(false);
     }
   };
 
@@ -492,9 +549,10 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     const fallbackExcel = () => {
       const rowsHtml = buildInboxExportRowsHtml(latestForm, activeBoard, true);
       const safePeriodExcel = escapeHtml(latestForm.period || '2026');
+      const maxBoardScore = activeBoard.maxPositiveScore ?? computeKpiMaxPositiveScore(latestForm.sections);
       const html = `<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body style="font-family:Calibri,Arial,sans-serif;font-size:10pt;color:#072534;">
         <h3>REKAPITULASI KPI ITPLN PERIODE ${safePeriodExcel} (${isConf ? 'FINAL TERKONFIRMASI' : 'KONSOLIDASI LIVE'})</h3>
-        <p><strong>Skor Institusi:</strong> ${formatIndonesianNumber(activeBoard.totalScore, 2)} / 100 Poin</p>
+        <p><strong>Skor Institusi:</strong> ${formatIndonesianNumber(activeBoard.totalScore, 2)} / ${formatIndonesianNumber(maxBoardScore, 0)} Poin | <strong>Indikator Terisi:</strong> ${activeBoard.filledIndicatorCount}/${activeBoard.totalIndicatorCount}</p>
         <table style="border-collapse:collapse;width:100%;">
           <thead><tr style="background:#094E68;color:#FFFFFF;font-weight:bold;">
             <th style="border:1px solid #CBD5E1;padding:6px;">NO</th>
@@ -516,7 +574,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Rekap-KPI-ITPLN-${scopeLabel}-${latestForm.period}.xls`;
+      a.download = `Rekap-KPI-ITPLN-${scopeLabel}-${latestForm.period}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -555,11 +613,12 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       }
       const rowsHtml = buildInboxExportRowsHtml(latestForm, activeBoard, false);
       const safePeriodHtml = escapeHtml(latestForm.period || '2026', false);
+      const maxBoardScorePdf = activeBoard.maxPositiveScore ?? computeKpiMaxPositiveScore(latestForm.sections);
       printWin.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title>Laporan KPI ITPLN Periode ${safePeriodHtml}</title>
         <style>@page{size:A4 landscape;margin:8mm;}body{font-family:Inter,Arial,sans-serif;font-size:8pt;color:#072534;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #CBD5E1;padding:4px 5px;}th{background:#EDF3F6;}</style>
       </head><body>
         <h2 style="margin:0 0 4px;">LAPORAN EVALUASI KPI ITPLN PERIODE ${safePeriodHtml}</h2>
-        <p style="margin:0 0 10px;"><strong>Cakupan:</strong> ${isConf ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live'} · <strong>Skor Institusi:</strong> ${formatIndonesianNumber(activeBoard.totalScore, 2)} / 100 Poin</p>
+        <p style="margin:0 0 10px;"><strong>Cakupan:</strong> ${isConf ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live'} · <strong>Skor Institusi:</strong> ${formatIndonesianNumber(activeBoard.totalScore, 2)} / ${formatIndonesianNumber(maxBoardScorePdf, 0)} Poin · <strong>Indikator Terisi:</strong> ${activeBoard.filledIndicatorCount}/${activeBoard.totalIndicatorCount}</p>
         <table><thead><tr><th>NO</th><th>INDIKATOR</th><th>PIC</th><th>RUMUSAN</th><th>ISIAN</th><th>BOBOT</th><th>TARGET</th><th>SATUAN</th><th>CAPAIAN</th><th>SKOR</th><th>BUKTI &amp; KETERANGAN</th></tr></thead><tbody>${rowsHtml}</tbody></table>
         <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
       </body></html>`);
@@ -740,7 +799,9 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               </div>
               <div style={{ fontSize: '1.35rem', fontWeight: 800, fontFamily: 'Outfit, sans-serif', color: '#072534', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}>
                 {`${formatIndonesianNumber(activeBoard.totalScore, 2)} `}
-                <span style={{ fontSize: '0.82rem', color: '#475569', fontWeight: 600 }}>/ 100 Poin</span>
+                <span style={{ fontSize: '0.82rem', color: '#475569', fontWeight: 600 }}>
+                  / {formatIndonesianNumber(activeBoard.maxPositiveScore ?? computeKpiMaxPositiveScore(latestForm.sections), 0)} Poin
+                </span>
               </div>
             </div>
 
@@ -824,35 +885,39 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                       {!renbangStatus.isValidated100 ? (
                         <button
                           type="button"
-                          onClick={() => mutate(() => {
-                            setRenbangFinalValidation(latestForm.id, true, currentUser, {
-                              approveAllSubmitted: true,
-                              note: 'Validasi Final 100% disahkan oleh Admin',
-                            });
-                            setState(readKpiWorkflow());
-                            setSavedNotice('Pengesahan Final 100% berhasil ditetapkan oleh Admin untuk periode aktif.');
-                          })}
+                          disabled={savingTransition}
+                          onClick={() => runTransactionalWorkflowAction(
+                            () => {
+                              setRenbangFinalValidation(latestForm.id, true, currentUser, {
+                                approveAllSubmitted: true,
+                                note: 'Validasi Final 100% disahkan oleh Admin',
+                              });
+                            },
+                            'Pengesahan Final 100% berhasil disimpan ke server pusat untuk periode aktif.',
+                          )}
                           className="ent-btn ent-btn-teal"
                           style={{ minHeight: '44px' }}
                         >
                           <CheckCircle2 size={15} />
-                          <span>Sahkan Seluruh Pengajuan Terkirim</span>
+                          <span>{savingTransition ? 'Menyimpan ke Server...' : 'Sahkan Seluruh Pengajuan Terkirim'}</span>
                         </button>
                       ) : (
                         <button
                           type="button"
-                          onClick={() => mutate(() => {
-                            setRenbangFinalValidation(latestForm.id, false, currentUser, {
-                              note: 'Status pengesahan final periode dibatalkan oleh Admin',
-                            });
-                            setState(readKpiWorkflow());
-                            setSavedNotice('Pengesahan Final periode dibatalkan untuk penyesuaian kembali.');
-                          })}
+                          disabled={savingTransition}
+                          onClick={() => runTransactionalWorkflowAction(
+                            () => {
+                              setRenbangFinalValidation(latestForm.id, false, currentUser, {
+                                note: 'Status pengesahan final periode dibatalkan oleh Admin',
+                              });
+                            },
+                            'Pengesahan Final periode berhasil dibatalkan dan disimpan ke server pusat.',
+                          )}
                           className="ent-btn"
                           style={{ minHeight: '44px', borderColor: '#B91C1C', color: '#B91C1C', background: '#FFFFFF' }}
                         >
                           <Undo2 size={15} />
-                          <span>Batal Sahkan Rekapitulasi Periode</span>
+                          <span>{savingTransition ? 'Menyimpan ke Server...' : 'Batal Sahkan Rekapitulasi Periode'}</span>
                         </button>
                       )}
                     </div>
@@ -1577,17 +1642,26 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             });
             return;
           }
-          mutate(() => {
-            if (adminUnitEdits) {
-              saveUnitKpiByAdmin(form.id, targetEmail, currentUser, {
-                values: adminUnitEdits.values,
-                notes: adminUnitEdits.notes,
-              });
-            }
-            reviewUnitKpi(form.id, targetEmail, status, note || 'Disahkan dan terverifikasi oleh Admin', currentUser);
-            setAdminUnitEdits(null);
-            setSavedNotice(`Status unit ${unitDisplayName} diperbarui ke ${labels[status] || status}.`);
-          });
+          runTransactionalWorkflowAction(
+            () => {
+              if (adminUnitEdits) {
+                saveUnitKpiByAdmin(form.id, targetEmail, currentUser, {
+                  values: adminUnitEdits.values,
+                  notes: adminUnitEdits.notes,
+                });
+              }
+              reviewUnitKpi(
+                form.id,
+                targetEmail,
+                status,
+                note || 'Disahkan dan terverifikasi oleh Admin',
+                currentUser,
+                { deferEmailDispatch: true },
+              );
+              setAdminUnitEdits(null);
+            },
+            `Status unit ${unitDisplayName} berhasil diperbarui dan tersimpan permanen sebagai ${labels[status] || status}.`,
+          );
         };
 
         const detailDialog = (
@@ -1761,7 +1835,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                       ) : (
                         (KPI_TRANSITIONS[record.status] || []).filter((s) => s !== 'SUBMITTED').map((status) => {
                           const isUnapproveBtn = (record.status === 'APPROVED' || record.status === 'LOCKED') && status === 'NEEDS_REVISION';
-                          const isDisabled = (status === 'APPROVED' && !complete)
+                          const isDisabled = savingTransition
+                            || (status === 'APPROVED' && !complete)
                             || (!isUnapproveBtn && status !== 'APPROVED' && status !== 'LOCKED' && !note.trim());
                           return (
                             <button
@@ -1954,19 +2029,10 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                 onChange={(event) => {
                                   const f = event.target.files?.[0];
                                   if (!f) return;
-                                  const mime = normalizeEvidenceMimeType(f.name, f.type);
-                                  const extMatch = String(f.name || '').match(/(\.[a-z0-9]{1,8})$/i);
-                                  if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
-                                    const msg = `Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`;
-                                    setError(msg);
-                                    setNewUnitEv((prev) => (prev ? { ...prev, file: null, fileError: msg } : prev));
-                                    event.target.value = '';
-                                    return;
-                                  }
-                                  if (f.size > MAX_EVIDENCE_FILE_BYTES) {
-                                    const msg = 'Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Google Drive.';
-                                    setError(msg);
-                                    setNewUnitEv((prev) => (prev ? { ...prev, file: null, fileError: msg } : prev));
+                                  const check = validateEvidenceFileSelection(f);
+                                  if (!check.valid) {
+                                    setError(check.error);
+                                    setNewUnitEv((prev) => (prev ? { ...prev, file: null, fileError: check.error } : prev));
                                     event.target.value = '';
                                     return;
                                   }
@@ -1977,7 +2043,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                     label: prev.label.trim() ? prev.label : f.name.replace(/\.[^.]+$/, ''),
                                     file: {
                                       fileName: f.name,
-                                      mimeType: mime,
+                                      mimeType: check.mimeType,
                                       fileSize: f.size,
                                       rawFile: f,
                                       dataUrl: '',
@@ -2004,6 +2070,9 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                               className="ent-btn ent-btn-primary"
                               style={{ minHeight: '44px', fontSize: '0.72rem' }}
                               onClick={() => mutate(async () => {
+                                if (newUnitEv.kind === 'file' && !newUnitEv.file) {
+                                  throw new Error(newUnitEv.fileError || 'Pilih dokumen PDF atau gambar terlebih dahulu.');
+                                }
                                 let fileMeta = newUnitEv.kind === 'file' ? (newUnitEv.file || {}) : {};
                                 if (newUnitEv.kind === 'file' && (fileMeta.dataUrl || fileMeta.rawFile) && !fileMeta.fileId) {
                                   fileMeta = await uploadEvidenceFileToServer(fileMeta, {
@@ -2304,19 +2373,10 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                       onChange={(event) => {
                                         const f = event.target.files?.[0];
                                         if (!f) return;
-                                        const mime = normalizeEvidenceMimeType(f.name, f.type);
-                                        const extMatch = String(f.name || '').match(/(\.[a-z0-9]{1,8})$/i);
-                                        if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
-                                          const msg = `Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Drive.`;
-                                          setError(msg);
-                                          setEvActionPanel((prev) => (prev ? { ...prev, file: null, fileError: msg } : prev));
-                                          event.target.value = '';
-                                          return;
-                                        }
-                                        if (f.size > MAX_EVIDENCE_FILE_BYTES) {
-                                          const msg = 'Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Google Drive.';
-                                          setError(msg);
-                                          setEvActionPanel((prev) => (prev ? { ...prev, file: null, fileError: msg } : prev));
+                                        const check = validateEvidenceFileSelection(f);
+                                        if (!check.valid) {
+                                          setError(check.error);
+                                          setEvActionPanel((prev) => (prev ? { ...prev, file: null, fileError: check.error } : prev));
                                           event.target.value = '';
                                           return;
                                         }
@@ -2326,7 +2386,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                           fileError: '',
                                           file: {
                                             fileName: f.name,
-                                            mimeType: mime,
+                                            mimeType: check.mimeType,
                                             fileSize: f.size,
                                             rawFile: f,
                                             dataUrl: '',
@@ -2529,6 +2589,23 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
               <p style={{ margin: '0 0 0.85rem', fontSize: '0.84rem', lineHeight: 1.55, color: '#334155' }}>
                 {pendingUnlock.message || `Buka kembali submission yang sudah dikunci untuk ${pendingUnlock.email}?`}
               </p>
+              {error && (
+                <div
+                  role="alert"
+                  style={{
+                    marginBottom: '0.85rem',
+                    padding: '0.6rem 0.75rem',
+                    borderRadius: '6px',
+                    background: '#FEF2F2',
+                    border: '1px solid #FCA5A5',
+                    color: '#7F1D1D',
+                    fontSize: '0.76rem',
+                    fontWeight: 700,
+                  }}
+                >
+                  {error}
+                </div>
+              )}
               {pendingUnlock.isUnapprove && (
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginBottom: '1rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
                   Catatan Perbaikan untuk Unit
@@ -2543,39 +2620,51 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 </label>
               )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', flexWrap: 'wrap' }}>
-                <button type="button" className="ent-btn" style={{ minHeight: '44px' }} onClick={() => setPendingUnlock(null)}>
+                <button
+                  type="button"
+                  className="ent-btn"
+                  style={{ minHeight: '44px' }}
+                  disabled={savingTransition}
+                  onClick={() => setPendingUnlock(null)}
+                >
                   <X size={14} /> Batal
                 </button>
                 <button
                   type="button"
                   className="ent-btn ent-btn-primary"
+                  disabled={savingTransition}
                   style={{
                     minHeight: '44px',
                     ...(pendingUnlock.danger ? { background: '#991B1B', borderColor: '#991B1B', color: '#FFFFFF' } : null),
                   }}
-                  onClick={() => {
+                  onClick={async () => {
                     const target = pendingUnlock;
-                    setPendingUnlock(null);
-                    mutate(() => {
-                      if (target.pendingEdits) {
-                        saveUnitKpiByAdmin(target.formId, target.email, currentUser, {
-                          values: target.pendingEdits.values,
-                          notes: target.pendingEdits.notes,
-                        });
-                      }
-                      if (target.isUnapprove) {
-                        unapproveUnitKpi(target.formId, target.email, target.nextNote, currentUser);
-                        setSavedNotice(`Pengesahan unit ${target.email} dibatalkan dan ditarik dari SPI.`);
-                      } else {
-                        reviewUnitKpi(target.formId, target.email, target.status, target.nextNote, currentUser);
-                        setSavedNotice(`Status unit ${target.email} diperbarui ke ${labels[target.status] || target.status}.`);
-                      }
-                      setAdminUnitEdits(null);
-                    });
+                    const ok = await runTransactionalWorkflowAction(
+                      () => {
+                        if (target.pendingEdits) {
+                          saveUnitKpiByAdmin(target.formId, target.email, currentUser, {
+                            values: target.pendingEdits.values,
+                            notes: target.pendingEdits.notes,
+                          });
+                        }
+                        if (target.isUnapprove) {
+                          unapproveUnitKpi(target.formId, target.email, target.nextNote, currentUser, { deferEmailDispatch: true });
+                        } else {
+                          reviewUnitKpi(target.formId, target.email, target.status, target.nextNote, currentUser, { deferEmailDispatch: true });
+                        }
+                        setAdminUnitEdits(null);
+                      },
+                      target.isUnapprove
+                        ? `Pengesahan unit ${target.email} berhasil dibatalkan di server pusat dan ditarik dari SPI.`
+                        : `Status unit ${target.email} berhasil tersimpan permanen sebagai ${labels[target.status] || target.status}.`,
+                    );
+                    if (ok) {
+                      setPendingUnlock(null);
+                    }
                   }}
                 >
                   {pendingUnlock.isUnapprove ? <Undo2 size={14} /> : pendingUnlock.danger ? <X size={14} /> : <Check size={14} />}
-                  <span>{pendingUnlock.confirmLabel || 'Ya, Lanjutkan'}</span>
+                  <span>{savingTransition ? 'Menyimpan ke Server...' : (pendingUnlock.confirmLabel || 'Ya, Lanjutkan')}</span>
                 </button>
               </div>
             </div>

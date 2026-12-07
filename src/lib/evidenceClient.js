@@ -39,6 +39,46 @@ export function normalizeEvidenceMimeType(fileName = '', rawMime = '') {
   return mime;
 }
 
+export function validateEvidenceFileSelection(file) {
+  if (!file || typeof file !== 'object') {
+    return { valid: false, reason: 'missing', error: 'Pilih dokumen PDF atau gambar terlebih dahulu.' };
+  }
+  const fileName = String(file.name || '').trim();
+  const rawMime = String(file.type || '').trim();
+  const fileSize = Number(file.size) || 0;
+  const mime = normalizeEvidenceMimeType(fileName, rawMime);
+  const extMatch = fileName.match(/(\.[a-z0-9]{1,8})$/i);
+  if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(mime)) {
+    return {
+      valid: false,
+      reason: 'unsupported_format',
+      mimeType: mime,
+      error: `Format berkas tidak didukung${extMatch ? ` (${extMatch[1]})` : ''}. Gunakan PDF, PNG, JPG, WEBP, atau tautan Google Drive.`,
+    };
+  }
+  if (fileSize > MAX_EVIDENCE_FILE_BYTES) {
+    const mbLabel = (fileSize / (1024 * 1024)).toLocaleString('id-ID', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    return {
+      valid: false,
+      reason: 'oversize',
+      mimeType: mime,
+      fileSize,
+      error: `Ukuran berkas (${mbLabel} MB) melebihi batas maksimum 5 MB. Gunakan opsi Tautan Google Drive.`,
+    };
+  }
+  return {
+    valid: true,
+    reason: 'ok',
+    mimeType: mime,
+    fileName,
+    fileSize,
+    error: '',
+  };
+}
+
 export function isServerStoredEvidence(ev) {
   if (!ev || typeof ev !== 'object') return false;
   if (ev.fileId && String(ev.fileId).trim()) return true;

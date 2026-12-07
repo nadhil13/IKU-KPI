@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, Calendar, ChevronDown, ChevronUp, ClipboardCheck, Download, History, Plus, RotateCcw, Save, Settings2, Table2, Trash2 } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, Bell, Calendar, ChevronDown, ChevronUp, ClipboardCheck, Download, History, Lock, Plus, RotateCcw, Save, Settings2, Table2, Trash2, X } from 'lucide-react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -30,6 +31,7 @@ const CANONICAL_AUDIT_ACTIONS = [
   'EVIDENCE_FILE_UPLOADED',
   'KPI_UNIT_SYNC',
   'KPI_WORKFLOW_PRP',
+  'SPI_INSPECTION_UPDATED',
   'LAPORAN_PDF_DIUNDUH',
   'LAPORAN_EXCEL_DIUNDUH',
   'BROADCAST_DIKIRIM',
@@ -84,6 +86,10 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
   const deadlineVal = 'submissionDeadline' in draft ? draft.submissionDeadline : (period.submissionDeadline || '');
   const statusVal = 'status' in draft ? draft.status : (period.status || 'Draft');
   const inputOpenVal = 'inputOpen' in draft ? draft.inputOpen : (period.inputOpen !== false);
+  const isArchivedLocked = period.status === 'Archived' && statusVal === 'Archived';
+  const lockedInputStyle = isArchivedLocked
+    ? { background: '#F1F5F9', color: '#475569', cursor: 'not-allowed', opacity: 0.82 }
+    : undefined;
 
   const isDirty = (
     labelVal.trim() !== String(period.label || '').trim()
@@ -102,7 +108,7 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
       end: endVal,
       submissionDeadline: deadlineVal,
       status: statusVal,
-      inputOpen: inputOpenVal,
+      inputOpen: statusVal === 'Archived' ? false : inputOpenVal,
     });
     if (ok) {
       setDraft({});
@@ -110,15 +116,27 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
   };
 
   return (
-    <div className="gov-period-row">
+    <div
+      className="gov-period-row"
+      data-period-archived={isArchivedLocked ? 'true' : 'false'}
+      style={isArchivedLocked ? { background: '#F8FAFC' } : undefined}
+    >
       <div className="gov-period-cell">
         <span className="gov-period-field-label">Nama Periode</span>
         <input
           name={`period_label_${period.id}`}
           aria-label={`Nama periode ${period.label}`}
           value={labelVal}
+          disabled={isArchivedLocked}
+          readOnly={isArchivedLocked}
+          style={lockedInputStyle}
           onChange={(event) => setDraft((prev) => ({ ...prev, label: event.target.value }))}
         />
+        {isArchivedLocked && (
+          <small style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px', color: '#64748B', fontSize: '0.67rem', fontWeight: 700 }}>
+            <Lock size={11} /> Arsip terkunci (Read-Only). Ubah Status Siklus untuk membuka edit.
+          </small>
+        )}
       </div>
       <div className="gov-period-cell">
         <span className="gov-period-field-label">Tanggal Mulai</span>
@@ -127,6 +145,9 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
           aria-label={`Tanggal mulai ${period.label}`}
           type="date"
           value={startVal}
+          disabled={isArchivedLocked}
+          readOnly={isArchivedLocked}
+          style={lockedInputStyle}
           onChange={(event) => setDraft((prev) => ({ ...prev, start: event.target.value }))}
         />
       </div>
@@ -137,6 +158,9 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
           aria-label={`Tanggal akhir ${period.label}`}
           type="date"
           value={endVal}
+          disabled={isArchivedLocked}
+          readOnly={isArchivedLocked}
+          style={lockedInputStyle}
           onChange={(event) => setDraft((prev) => ({ ...prev, end: event.target.value }))}
         />
       </div>
@@ -147,14 +171,19 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
           aria-label={`Tenggat periode opsional ${period.label}`}
           type="datetime-local"
           value={deadlineVal}
+          disabled={isArchivedLocked}
+          readOnly={isArchivedLocked}
+          style={lockedInputStyle}
           onChange={(event) => setDraft((prev) => ({ ...prev, submissionDeadline: event.target.value }))}
         />
         <small style={{ display: 'block', marginTop: '4px', color: deadlineVal ? '#094E68' : '#475569', fontSize: '0.68rem', fontWeight: deadlineVal ? 600 : 400 }}>
-          {deadlineVal
-            ? `Tenggat periode aktif: ${formatDeadlineDisplay(deadlineVal)}`
-            : globalDeadline
-              ? `Mengikuti tenggat global: ${formatDeadlineDisplay(globalDeadline)}`
-              : 'Belum ada tenggat khusus (mengikuti tanggal akhir periode)'}
+          {isArchivedLocked
+            ? 'Periode arsip terkunci permanen untuk integritas historis.'
+            : deadlineVal
+              ? `Tenggat periode aktif: ${formatDeadlineDisplay(deadlineVal)}`
+              : globalDeadline
+                ? `Mengikuti tenggat global: ${formatDeadlineDisplay(globalDeadline)}`
+                : 'Belum ada tenggat khusus (mengikuti tanggal akhir periode)'}
         </small>
       </div>
       <div className="gov-period-cell">
@@ -163,7 +192,14 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
           name={`period_status_${period.id}`}
           aria-label={`Status periode ${period.label}`}
           value={statusVal}
-          onChange={(event) => setDraft((prev) => ({ ...prev, status: event.target.value }))}
+          onChange={(event) => {
+            const nextStatus = event.target.value;
+            setDraft((prev) => ({
+              ...prev,
+              status: nextStatus,
+              ...(nextStatus === 'Archived' ? { inputOpen: false } : {}),
+            }));
+          }}
         >
           <option>Active</option>
           <option>Draft</option>
@@ -173,12 +209,13 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
       <div className="gov-period-cell gov-period-check-cell">
         <span className="gov-period-field-label">Akses Unit &amp; Simpan</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <label>
+          <label style={isArchivedLocked ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}>
             <input
               type="checkbox"
               name={`period_open_${period.id}`}
               aria-label={`Buka akses input untuk ${period.label}`}
-              checked={inputOpenVal}
+              checked={statusVal === 'Archived' ? false : inputOpenVal}
+              disabled={isArchivedLocked || statusVal === 'Archived'}
               onChange={(event) => setDraft((prev) => ({ ...prev, inputOpen: event.target.checked }))}
             />
             <span>Input dibuka</span>
@@ -192,7 +229,11 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
               color: statusVal === 'Active' && inputOpenVal ? '#166534' : '#B91C1C',
             }}
           >
-            {statusVal === 'Active' && inputOpenVal ? 'AKTIF (TERBUKA)' : 'TIDAK AKTIF (TERTUTUP)'}
+            {isArchivedLocked
+              ? 'ARSIP (TERKUNCI)'
+              : statusVal === 'Active' && inputOpenVal
+                ? 'AKTIF (TERBUKA)'
+                : 'TIDAK AKTIF (TERTUTUP)'}
           </strong>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
@@ -264,6 +305,19 @@ export default function PRPGovernance() {
   const [usersTick, setUsersTick] = useState(0);
   const [serverAuditActions, setServerAuditActions] = useState([]);
   const [serverLoginSummary, setServerLoginSummary] = useState([]);
+  const [pendingDeletePeriod, setPendingDeletePeriod] = useState(null);
+
+  useEffect(() => {
+    if (!pendingDeletePeriod) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setPendingDeletePeriod(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDeletePeriod]);
 
   useEffect(() => {
     const RELEVANT_KEYS = new Set([
@@ -604,9 +658,17 @@ export default function PRPGovernance() {
   };
 
   const saveEditedPeriod = (id, updatedRow) => {
+    const existing = periods.find((p) => p.id === id);
+    if (existing?.status === 'Archived' && updatedRow.status === 'Archived') {
+      setFeedback('Periode berstatus Arsip terkunci dari pengubahan data. Ubah status ke Draft atau Active terlebih dahulu bila ingin mengubahnya.');
+      return false;
+    }
     const todayIso = new Date().toISOString().slice(0, 10);
     const defaultYearEnd = `${new Date().getFullYear()}-12-31`;
-    const normalizedRow = { ...updatedRow };
+    const normalizedRow = {
+      ...updatedRow,
+      inputOpen: updatedRow.status === 'Archived' ? false : Boolean(updatedRow.inputOpen),
+    };
     if (
       (normalizedRow.inputOpen === true || normalizedRow.status === 'Active')
       && normalizedRow.end
@@ -632,7 +694,7 @@ export default function PRPGovernance() {
     return savePeriods(nextList, detailParts.join(' · '), { notify: true });
   };
 
-  const deletePeriod = (id) => {
+  const requestDeletePeriod = (id) => {
     const target = periods.find((p) => p.id === id);
     if (!target) return;
     if (periods.length <= 1) {
@@ -643,10 +705,17 @@ export default function PRPGovernance() {
       setFeedback('Periode berstatus Active tidak dapat dihapus sebelum periode lain diaktifkan atau statusnya diubah ke Draft/Archived.');
       return;
     }
+    setPendingDeletePeriod(target);
+  };
+
+  const confirmDeletePeriod = () => {
+    const target = pendingDeletePeriod;
+    setPendingDeletePeriod(null);
+    if (!target) return;
     savePeriods(
-      periods.filter((p) => p.id !== id),
-      `Periode ${target.label || id} (${id}) dihapus oleh Admin`,
-      { notify: false, successMessage: `Periode "${target.label || id}" berhasil dihapus.` },
+      periods.filter((p) => p.id !== target.id),
+      `Periode ${target.label || target.id} (${target.id}) dihapus oleh Admin`,
+      { notify: false, successMessage: `Periode "${target.label || target.id}" berhasil dihapus.` },
     );
   };
 
@@ -1317,11 +1386,80 @@ export default function PRPGovernance() {
                   globalDeadline={readSystemConfig().submissionDeadline}
                   canDelete={periods.length > 1 && period.status !== 'Active'}
                   onSavePeriod={saveEditedPeriod}
-                  onDeletePeriod={deletePeriod}
+                  onDeletePeriod={requestDeletePeriod}
                 />
               ))}
             </div>
           )}
+
+          {pendingDeletePeriod && (() => {
+            const deleteDialog = (
+              <div
+                role="alertdialog"
+                aria-modal="true"
+                aria-labelledby="gov-delete-period-title"
+                data-top-modal="true"
+                onClick={(event) => {
+                  if (event.target === event.currentTarget) setPendingDeletePeriod(null);
+                }}
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  zIndex: 1450,
+                  background: 'rgba(6, 44, 61, 0.58)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: '1rem',
+                }}
+              >
+                <div
+                  style={{
+                    width: 'min(440px, 100%)',
+                    background: '#FFFFFF',
+                    borderRadius: '10px',
+                    border: '1px solid #FCA5A5',
+                    boxShadow: '0 24px 48px rgba(7, 37, 52, 0.24)',
+                    padding: '1.35rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', marginBottom: '0.55rem', color: '#991B1B' }}>
+                    <AlertTriangle size={18} />
+                    <h3
+                      id="gov-delete-period-title"
+                      style={{ margin: 0, fontSize: '1.02rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}
+                    >
+                      Konfirmasi Hapus Periode Evaluasi
+                    </h3>
+                  </div>
+                  <p style={{ margin: '0 0 1.1rem', fontSize: '0.84rem', lineHeight: 1.55, color: '#334155' }}>
+                    Anda yakin ingin menghapus periode <strong>{pendingDeletePeriod.label || pendingDeletePeriod.id}</strong> ({pendingDeletePeriod.start} s.d. {pendingDeletePeriod.end}, status {pendingDeletePeriod.status})? Tindakan ini tidak dapat dibatalkan.
+                  </p>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="gov-button"
+                      style={{ minHeight: '44px' }}
+                      onClick={() => setPendingDeletePeriod(null)}
+                    >
+                      <X size={14} />
+                      <span>Batal</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="gov-button"
+                      style={{ minHeight: '44px', background: '#B91C1C', borderColor: '#B91C1C', color: '#FFFFFF' }}
+                      onClick={confirmDeletePeriod}
+                    >
+                      <Trash2 size={14} />
+                      <span>Ya, Hapus Periode</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+            return typeof document !== 'undefined' ? createPortal(deleteDialog, document.body) : deleteDialog;
+          })()}
 
           {activeTab === 'audit' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
