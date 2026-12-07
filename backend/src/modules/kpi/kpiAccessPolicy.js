@@ -398,23 +398,6 @@ export function evaluateRenbangValidationForForm(form, workflow) {
   const submissions = workflow?.submissions || {};
   const drafts = workflow?.drafts || {};
 
-  if (form.renbangValidatedFinal === true && !form.renbangExplicitlyLocked) {
-    const unitCount = Array.isArray(form.units) && form.units.length > 0 ? form.units.length : 1;
-    return {
-      formId,
-      period: form.period || '2026',
-      isValidated100: true,
-      renbangValidatedFinal: true,
-      renbangValidatedAt: form.renbangValidatedAt || null,
-      renbangValidatedBy: form.renbangValidatedBy || null,
-      totalUnits: unitCount,
-      validatedUnits: unitCount,
-      pendingUnits: 0,
-      progressPercent: 100,
-      statusLabel: 'Tervalidasi Final 100% oleh Renbang (Akses Terbuka)',
-    };
-  }
-
   const allSectionItems = (form.sections || []).flatMap((sec) => sec.items || []);
   const candidateEmails = new Set();
 
@@ -459,7 +442,9 @@ export function evaluateRenbangValidationForForm(form, workflow) {
     }
   });
 
-  const isValidated100 = !form.renbangExplicitlyLocked && totalUnits > 0 && validatedUnits === totalUnits;
+  const isExplicitlyLocked = Boolean(form.renbangExplicitlyLocked);
+  const renbangValidatedFinal = Boolean(form.renbangValidatedFinal && !isExplicitlyLocked);
+  const isValidated100 = !isExplicitlyLocked && totalUnits > 0 && validatedUnits === totalUnits;
   const progressPercent = isValidated100
     ? 100
     : (totalUnits > 0 ? Math.min(99, Math.floor((validatedUnits / totalUnits) * 100)) : 0);
@@ -468,15 +453,19 @@ export function evaluateRenbangValidationForForm(form, workflow) {
     formId,
     period: form.period || '2026',
     isValidated100,
-    renbangValidatedFinal: false,
-    renbangExplicitlyLocked: Boolean(form.renbangExplicitlyLocked),
+    renbangValidatedFinal,
+    renbangExplicitlyLocked: isExplicitlyLocked,
+    renbangValidatedAt: form.renbangValidatedAt || null,
+    renbangValidatedBy: form.renbangValidatedBy || null,
     totalUnits,
     validatedUnits,
     pendingUnits: Math.max(0, totalUnits - validatedUnits),
     progressPercent,
     statusLabel: isValidated100
       ? 'Tervalidasi Final 100% oleh Renbang (Akses Terbuka)'
-      : 'Akses masih tertutup',
+      : renbangValidatedFinal
+        ? `Pengajuan Terkirim Disahkan (${validatedUnits}/${totalUnits} Unit)`
+        : 'Akses masih tertutup',
   };
 }
 

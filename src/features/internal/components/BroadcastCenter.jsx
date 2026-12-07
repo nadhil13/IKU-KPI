@@ -25,7 +25,7 @@ import {
 } from '../notificationStore';
 import {
   getActiveBroadcastsForUser,
-  doesBroadcastTargetUserClient,
+  fetchActiveBroadcastsViaBackend,
   sendRealtimeBroadcast,
   acknowledgeRealtimeBroadcast,
   stopRealtimeBroadcast,
@@ -140,30 +140,15 @@ function formatBroadcastTargetLabel(b, kpiCount = getActiveKpiUnitAccountCount()
 export function ActiveBroadcastBanner({ onOpenManager }) {
   const { currentUser } = useAuth();
   const [, setBroadcastVersion] = useState(0);
-  const [incomingToast, setIncomingToast] = useState(null);
 
   useEffect(() => {
     const unsub = subscribeBroadcasts(() => {
       setBroadcastVersion((v) => v + 1);
     });
-    const handleToast = (event) => {
-      const bc = event.detail;
-      if (bc && currentUser && doesBroadcastTargetUserClient(bc, currentUser)) {
-        setIncomingToast(bc);
-      }
-    };
-    window.addEventListener('prp-broadcast-incoming-toast', handleToast);
     return () => {
       unsub();
-      window.removeEventListener('prp-broadcast-incoming-toast', handleToast);
     };
-  }, [currentUser]);
-
-  useEffect(() => {
-    if (!incomingToast) return undefined;
-    const t = setTimeout(() => setIncomingToast(null), 7000);
-    return () => clearTimeout(t);
-  }, [incomingToast]);
+  }, []);
 
   if (!currentUser) return null;
 
@@ -174,74 +159,10 @@ export function ActiveBroadcastBanner({ onOpenManager }) {
     return !acks.some((a) => a.email?.toLowerCase() === currentUser.email.toLowerCase());
   });
 
-  if (unacknowledged.length === 0 && !incomingToast) return null;
+  if (unacknowledged.length === 0) return null;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginBottom: '1.15rem' }}>
-      {incomingToast && createPortal(
-        <div
-          role="alert"
-          aria-live="assertive"
-          style={{
-            position: 'fixed',
-            bottom: 'max(1rem, calc(0.75rem + env(safe-area-inset-bottom, 0px)))',
-            left: 'max(0.75rem, env(safe-area-inset-left, 0px))',
-            right: 'max(0.75rem, env(safe-area-inset-right, 0px))',
-            marginLeft: 'auto',
-            zIndex: 1400,
-            maxWidth: '420px',
-            width: 'auto',
-            background: '#072534',
-            color: '#FFFFFF',
-            borderRadius: '8px',
-            border: '1px solid #0E7480',
-            padding: '0.95rem 1.1rem',
-            boxShadow: '0 14px 32px rgba(7, 37, 52, 0.28)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-            <span
-              style={{
-                fontFamily: 'var(--ent-mono)',
-                fontSize: '0.65rem',
-                fontWeight: 700,
-                letterSpacing: '0.07em',
-                color: '#FCD34D',
-                textTransform: 'uppercase',
-              }}
-            >
-              SIARAN REALTIME BARU DARI PRP
-            </span>
-            <button
-              type="button"
-              onClick={() => setIncomingToast(null)}
-              aria-label="Tutup notifikasi siaran"
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: '#FFFFFF',
-                cursor: 'pointer',
-                minWidth: '44px',
-                minHeight: '44px',
-                margin: '-10px -10px -10px 0',
-                display: 'inline-grid',
-                placeItems: 'center',
-                borderRadius: '6px',
-              }}
-            >
-              <X size={16} />
-            </button>
-          </div>
-          <div style={{ fontFamily: 'Outfit, sans-serif', fontWeight: 700, fontSize: '0.9rem', marginTop: '0.3rem' }}>
-            {incomingToast.title}
-          </div>
-          <div style={{ fontSize: '0.78rem', color: '#E2E8F0', marginTop: '0.25rem', lineHeight: 1.45 }}>
-            {incomingToast.message}
-          </div>
-        </div>,
-        document.body
-      )}
-
       {unacknowledged.slice(0, 3).map((b) => {
         const tone = PRIORITY_STYLES[b.priority] || PRIORITY_STYLES.IMPORTANT;
         const IconComp = tone.icon;
@@ -413,8 +334,14 @@ export function BroadcastComposerModal({ open, onClose }) {
   const [sendEmail, setSendEmail] = useState(true);
   const [feedback, setFeedback] = useState('');
   const [sending, setSending] = useState(false);
+  const [stoppingId, setStoppingId] = useState(null);
   const [confirmStopId, setConfirmStopId] = useState(null);
   const titleInputRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const allAccounts = readMergedUsers().filter((u) => u.status !== 'Nonaktif');
   const picCatalog = readMasterPicCatalog();
@@ -431,13 +358,16 @@ export function BroadcastComposerModal({ open, onClose }) {
     const raf = requestAnimationFrame(() => {
       titleInputRef.current?.focus();
     });
+    fetchActiveBroadcastsViaBackend()
+      .then(() => setBroadcastVersion((v) => v + 1))
+      .catch(() => undefined);
     const unsub = subscribeBroadcasts(() => {
       setBroadcastVersion((v) => v + 1);
     });
     const onNotif = () => setBroadcastVersion((v) => v + 1);
     window.addEventListener('prp-notifications-updated', onNotif);
     const onKey = (event) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') onCloseRef.current?.();
     };
     window.addEventListener('keydown', onKey);
     return () => {
@@ -446,7 +376,7 @@ export function BroadcastComposerModal({ open, onClose }) {
       window.removeEventListener('prp-notifications-updated', onNotif);
       window.removeEventListener('keydown', onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open || !currentUser || currentUser.role !== 'superadmin_prp') return null;
 
@@ -507,10 +437,11 @@ export function BroadcastComposerModal({ open, onClose }) {
         targetValue,
         actionUrl,
         actionLabel,
-        actorName: currentUser?.name || 'Admin PRP',
+        actorName: currentUser?.name || 'Admin Sistem KPI',
         actorEmail: currentUser?.email || 'admin@itpln.ac.id',
+        includeSuperadmin: false,
         sendEmail,
-        emailSubject: `[SIARAN PRP ITPLN] ${title}`,
+        emailSubject: `[SIARAN KPI ITPLN] ${title}`,
         suppressOsNotification: true,
       });
       setTitle('');
@@ -965,9 +896,24 @@ export function BroadcastComposerModal({ open, onClose }) {
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                           <button
                             type="button"
-                            onClick={() => {
-                              stopRealtimeBroadcast(b.id, currentUser);
-                              setConfirmStopId(null);
+                            disabled={stoppingId === b.id}
+                            onClick={async () => {
+                              if (stoppingId) return;
+                              setStoppingId(b.id);
+                              try {
+                                const res = await stopRealtimeBroadcast(b.id, currentUser);
+                                if (res && res.ok === false) {
+                                  setFeedback(res.error || 'Gagal menghentikan siaran di server.');
+                                } else {
+                                  setConfirmStopId(null);
+                                  setFeedback(`Siaran "${b.title}" berhasil dihentikan dan dihapus dari daftar aktif.`);
+                                  setBroadcastVersion((v) => v + 1);
+                                }
+                              } catch (err) {
+                                setFeedback(err?.message || 'Gagal menghentikan siaran.');
+                              } finally {
+                                setStoppingId(null);
+                              }
                             }}
                             style={{
                               minHeight: '44px',
@@ -978,14 +924,15 @@ export function BroadcastComposerModal({ open, onClose }) {
                               color: '#FFFFFF',
                               fontSize: '0.72rem',
                               fontWeight: 700,
-                              cursor: 'pointer',
+                              cursor: stoppingId === b.id ? 'wait' : 'pointer',
+                              opacity: stoppingId === b.id ? 0.72 : 1,
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: '0.3rem',
                             }}
                           >
                             <Trash2 size={13} />
-                            <span>Ya, Hentikan</span>
+                            <span>{stoppingId === b.id ? 'Menghentikan...' : 'Ya, Hentikan'}</span>
                           </button>
                           <button
                             type="button"

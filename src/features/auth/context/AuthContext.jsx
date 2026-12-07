@@ -272,6 +272,7 @@ export function AuthProvider({ children }) {
       emitConcurrentSessionAlert({
         email: sessionUser.email,
         activeCount: concurrentInfo.count,
+        sessionJtis: Array.isArray(concurrentInfo.sessionJtis) ? concurrentInfo.sessionJtis : [],
         otherDevice: other?.ip ? `${devLabel} · IP ${other.ip}` : devLabel,
         otherIp: other?.ip || '',
         detectedAt: loginIso,
@@ -383,14 +384,6 @@ export function AuthProvider({ children }) {
     const matchedUser = readMergedUsers().find(
       (acc) => acc.email.toLowerCase() === cleanEmail,
     );
-    const maintenanceBlocked = readSystemConfig().maintenanceMode && matchedUser?.role !== 'superadmin_prp';
-    if (maintenanceBlocked) {
-      writeAudit('LOGIN_GAGAL', 'Login ditolak karena mode pemeliharaan', cleanEmail);
-      return {
-        success: false,
-        message: 'Sistem sedang dalam pemeliharaan. Hanya Admin yang dapat masuk saat pembaruan berlangsung.',
-      };
-    }
 
     const backendRes = await loginViaBackend(cleanEmail, cleanPass);
     if (backendRes?.handledByBackend) {
@@ -399,6 +392,8 @@ export function AuthProvider({ children }) {
         return {
           success: false,
           status: backendRes.status,
+          maintenanceMode: Boolean(backendRes.maintenanceMode),
+          maintenanceMessage: backendRes.maintenanceMessage || '',
           remainingAttempts: backendRes.remainingAttempts ?? null,
           retryAfterSec: backendRes.retryAfterSec || 0,
           message: backendRes.message || 'Email atau kata sandi tidak sesuai atau akun sedang nonaktif.',
@@ -551,7 +546,7 @@ export function AuthProvider({ children }) {
     mockAccounts: MOCK_ACCOUNTS,
     portalsForRole,
     concurrentSessionAlert,
-    dismissConcurrentAlert: clearConcurrentSessionAlert,
+    dismissConcurrentAlert: () => clearConcurrentSessionAlert({ persistDismiss: true }),
     revokeOtherSessions: revokeOtherConcurrentSessions,
     revokedNotice,
     clearRevokedNotice: () => setRevokedNotice(''),

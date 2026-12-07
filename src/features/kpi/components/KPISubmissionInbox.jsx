@@ -21,6 +21,7 @@ import {
   reviewUnitKpi,
   unapproveUnitKpi,
   reviewUnitEvidence,
+  verifyAllPendingUnitEvidence,
   addUnitEvidenceByAdmin,
   updateUnitEvidenceByAdmin,
   removeUnitEvidenceByAdmin,
@@ -51,6 +52,7 @@ import {
   getAccessToken,
 } from '../../../lib/realtimeSync';
 import { readAudit } from '../../internal/adminStore';
+import { markUnitSubmissionNotificationsRead } from '../../internal/notificationStore';
 import { readMergedUsers } from '../../auth/authAccounts';
 
 const labels = {
@@ -142,10 +144,14 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  const currentUserEmail = currentUser?.email || '';
   const selected = controlledSelected !== undefined ? controlledSelected : localSelected;
   const updateSelected = useCallback((next) => {
     if (onSelect) onSelect(next);
     else setLocalSelected(next);
+    if (next?.email && currentUserEmail) {
+      markUnitSubmissionNotificationsRead(next.email, currentUserEmail);
+    }
     setNote('');
     setComplete(false);
     setError('');
@@ -153,14 +159,17 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     if (next) setSavedNotice('');
     setEvActionPanel(null);
     setNewUnitEv(null);
-  }, [onSelect]);
+  }, [onSelect, currentUserEmail]);
 
   useEffect(() => {
     const offWorkflow = subscribeKpiWorkflow(() => {
       setState(readKpiWorkflow());
       setAuditTick((n) => n + 1);
     });
-    const onAdmin = () => setAuditTick((n) => n + 1);
+    const onAdmin = () => {
+      setState(readKpiWorkflow());
+      setAuditTick((n) => n + 1);
+    };
     window.addEventListener('prp-admin-updated', onAdmin);
     return () => {
       offWorkflow();
@@ -168,15 +177,25 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     };
   }, []);
 
-  const periodsWithStatus = useMemo(
-    () => listKpiPeriodsWithStatus(state).filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))),
-    [state],
-  );
-  const [selectedPeriod, setSelectedPeriod] = useState(() => {
+  const periodsWithStatus = useMemo(() => {
+    void auditTick;
+    return listKpiPeriodsWithStatus(state).filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
+  }, [state, auditTick]);
+  const [rawSelectedPeriod, setSelectedPeriod] = useState(() => {
     const pList = listKpiPeriodsWithStatus(state).filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
     const active = pList.find((p) => p.inputOpen || p.status === 'Active');
     return active?.year || active?.id || '2026';
   });
+
+  const selectedPeriod = useMemo(() => {
+    if (rawSelectedPeriod === 'ALL' || periodsWithStatus.length === 0) return rawSelectedPeriod;
+    const stillExists = periodsWithStatus.some(
+      (p) => String(p.year) === String(rawSelectedPeriod) || String(p.id) === String(rawSelectedPeriod),
+    );
+    if (stillExists) return rawSelectedPeriod;
+    const fallback = periodsWithStatus.find((p) => p.inputOpen || p.status === 'Active') || periodsWithStatus[0];
+    return fallback?.year || fallback?.id || rawSelectedPeriod;
+  }, [periodsWithStatus, rawSelectedPeriod]);
 
   const latestForm = useMemo(() => {
     if (selectedPeriod === 'ALL') {
@@ -339,12 +358,18 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         }
       }
       const pendingEmails = takePendingDeferredEmails();
-      for (const emailRec of pendingEmails) {
-        await dispatchEmailAuditViaBackend(emailRec).catch(() => undefined);
-      }
       setState(readKpiWorkflow());
       setComplete(false);
       if (successMessage) setSavedNotice(successMessage);
+      // Kirim audit email secara asinkron di latar belakang setelah state server terkonfirmasi 200 OK
+      // agar tombol Kunci Final / Batal Sahkan langsung aktif tanpa menunggu timeout gateway email
+      if (pendingEmails.length > 0) {
+        Promise.resolve().then(async () => {
+          for (const emailRec of pendingEmails) {
+            await dispatchEmailAuditViaBackend(emailRec).catch(() => undefined);
+          }
+        });
+      }
       return true;
     } catch (err) {
       clearPendingDeferredEmails();
@@ -389,6 +414,16 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     (latestForm?.sections || []).forEach((sec) => {
       (sec.items || []).forEach((item) => {
         map[item.id] = `${sec.code}.${item.no} ${item.indikator}`;
+      });
+    });
+    return map;
+  }, [latestForm]);
+
+  const latestIndicatorCodeById = useMemo(() => {
+    const map = {};
+    (latestForm?.sections || []).forEach((sec) => {
+      (sec.items || []).forEach((item) => {
+        map[item.id] = `${sec.code}.${item.no}`;
       });
     });
     return map;
@@ -480,6 +515,16 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     (form?.sections || []).forEach((sec) => {
       (sec.items || []).forEach((item) => {
         map[item.id] = `${sec.code}.${item.no} ${item.indikator}`;
+      });
+    });
+    return map;
+  }, [form]);
+
+  const indicatorCodeById = useMemo(() => {
+    const map = {};
+    (form?.sections || []).forEach((sec) => {
+      (sec.items || []).forEach((item) => {
+        map[item.id] = `${sec.code}.${item.no}`;
       });
     });
     return map;
@@ -840,12 +885,13 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
 
           {(() => {
             const renbangStatus = evaluateRenbangValidationStatus(latestForm.id, state);
+            const hasBulkValidation = Boolean(renbangStatus.isValidated100 || renbangStatus.renbangValidatedFinal);
             return (
               <div
                 style={{
                   padding: '0.95rem 1.3rem',
                   borderTop: '1px solid #D8E4EA',
-                  background: renbangStatus.isValidated100 ? '#F0FDF4' : '#F7FAFB',
+                  background: hasBulkValidation ? '#F0FDF4' : '#F7FAFB',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '0.65rem',
@@ -861,13 +907,15 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           gap: '0.35rem',
                           fontSize: '0.76rem',
                           fontWeight: 800,
-                          color: renbangStatus.isValidated100 ? '#166534' : '#92400E',
+                          color: hasBulkValidation ? '#166534' : '#92400E',
                         }}
                       >
-                        {renbangStatus.isValidated100 ? <CheckCircle2 size={14} /> : <Lock size={14} />}
+                        {hasBulkValidation ? <CheckCircle2 size={14} /> : <Lock size={14} />}
                         {renbangStatus.isValidated100
                           ? 'Status Pengesahan Final Admin: Tervalidasi 100%'
-                          : 'Status Pengesahan Final Admin: Dalam Proses Konsolidasi'}
+                          : renbangStatus.renbangValidatedFinal
+                            ? 'Status Pengesahan Admin: Pengajuan Terkirim Disahkan (Parsial)'
+                            : 'Status Pengesahan Final Admin: Dalam Proses Konsolidasi'}
                       </span>
                       <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#072534', fontVariantNumeric: 'tabular-nums' }}>
                         {`· Progres pengesahan PIC Utama: ${renbangStatus.validatedUnits}/${renbangStatus.totalUnits} Unit (${renbangStatus.progressPercent}%)`}
@@ -876,13 +924,15 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                     <span style={{ fontSize: '0.75rem', color: '#334155' }}>
                       {renbangStatus.isValidated100
                         ? 'Seluruh pengajuan KPI periode ini telah disahkan Admin. Data tervalidasi dan bukti dukung telah diteruskan ke akun SPI.'
-                        : 'Hanya unit yang sudah disahkan Admin yang tampil di akun SPI. Gunakan tombol Batal Sahkan jika ada unit yang perlu memperbaiki berkas.'}
+                        : renbangStatus.renbangValidatedFinal
+                          ? `Seluruh pengajuan yang sudah masuk (${renbangStatus.validatedUnits} dari ${renbangStatus.totalUnits} unit) telah disahkan dan diteruskan ke SPI. ${renbangStatus.pendingUnits} unit lainnya belum mengirim.`
+                          : 'Hanya unit yang sudah disahkan Admin yang tampil di akun SPI. Gunakan tombol Batal Sahkan jika ada unit yang perlu memperbaiki berkas.'}
                     </span>
                   </div>
 
                   {currentUser?.role === 'superadmin_prp' && (
                     <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      {!renbangStatus.isValidated100 ? (
+                      {!hasBulkValidation ? (
                         <button
                           type="button"
                           disabled={savingTransition}
@@ -890,10 +940,10 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                             () => {
                               setRenbangFinalValidation(latestForm.id, true, currentUser, {
                                 approveAllSubmitted: true,
-                                note: 'Validasi Final 100% disahkan oleh Admin',
+                                note: 'Seluruh pengajuan terkirim disahkan oleh Admin',
                               });
                             },
-                            'Pengesahan Final 100% berhasil disimpan ke server pusat untuk periode aktif.',
+                            'Seluruh pengajuan terkirim berhasil disahkan dan disimpan ke server pusat.',
                           )}
                           className="ent-btn ent-btn-teal"
                           style={{ minHeight: '44px' }}
@@ -908,10 +958,10 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           onClick={() => runTransactionalWorkflowAction(
                             () => {
                               setRenbangFinalValidation(latestForm.id, false, currentUser, {
-                                note: 'Status pengesahan final periode dibatalkan oleh Admin',
+                                note: 'Status pengesahan rekapitulasi periode dibatalkan oleh Admin',
                               });
                             },
-                            'Pengesahan Final periode berhasil dibatalkan dan disimpan ke server pusat.',
+                            'Status pengesahan rekapitulasi periode berhasil dibatalkan dan disimpan ke server pusat.',
                           )}
                           className="ent-btn"
                           style={{ minHeight: '44px', borderColor: '#B91C1C', color: '#B91C1C', background: '#FFFFFF' }}
@@ -988,6 +1038,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                   {filteredVaultEvidence.map((ev) => {
                     const isFile = ev.kind === 'file' || hasEvidenceBinary(ev);
                     const isImg = /^image\//i.test(ev.mimeType || '') || /\.(png|jpe?g|webp)$/i.test(ev.fileName || '');
+                    const vaultIndCode = latestIndicatorCodeById[ev.indicatorId] || ev.indicatorId || '';
                     return (
                       <article
                         key={`${ev.unitEmail}:${ev.id}`}
@@ -1004,8 +1055,13 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                           <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 700, fontSize: '0.78rem', color: '#072534', overflowWrap: 'anywhere' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', fontWeight: 700, fontSize: '0.78rem', color: '#072534', overflowWrap: 'anywhere' }}>
                               {isFile ? (isImg ? <ImageIcon size={14} color="#094E68" /> : <FileText size={14} color="#094E68" />) : <Link2 size={14} color="#094E68" />}
+                              {vaultIndCode && (
+                                <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.67rem', fontWeight: 800, padding: '1px 5px', borderRadius: '4px', background: '#EDF3F6', border: '1px solid #B8CAD4', color: '#094E68' }}>
+                                  {vaultIndCode}
+                                </span>
+                              )}
                               <span>{ev.label}</span>
                             </div>
                             <div style={{ fontSize: '0.69rem', color: '#334155', marginTop: '0.2rem', fontWeight: 600 }}>
@@ -1219,7 +1275,16 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
 
         {[...state.forms]
           .reverse()
-          .filter((f) => !/\b2027\b/.test(String(f.period || '')) && (selectedPeriod === 'ALL' || doesFormMatchPeriod(f, selectedPeriod)))
+          .filter((f) => {
+            if (/\b2027\b/.test(String(f.period || ''))) return false;
+            if (periodsWithStatus.length > 0) {
+              const matchesActivePeriodList = periodsWithStatus.some(
+                (p) => doesFormMatchPeriod(f, p.year) || doesFormMatchPeriod(f, p.id) || doesFormMatchPeriod(f, p.label),
+              );
+              if (!matchesActivePeriodList) return false;
+            }
+            return selectedPeriod === 'ALL' || doesFormMatchPeriod(f, selectedPeriod);
+          })
           .map((f) => {
           const visibleFormUnits = (f.units || []).filter((u) => {
             const em = String(u?.email || '').trim().toLowerCase();
@@ -1658,6 +1723,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 currentUser,
                 { deferEmailDispatch: true },
               );
+              markUnitSubmissionNotificationsRead(targetEmail, currentUser?.email);
               setAdminUnitEdits(null);
             },
             `Status unit ${unitDisplayName} berhasil diperbarui dan tersimpan permanen sebagai ${labels[status] || status}.`,
@@ -1933,17 +1999,10 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                             className="ent-btn ent-btn-teal"
                             style={{ minHeight: '44px', padding: '0.38rem 0.75rem', fontSize: '0.71rem' }}
                             onClick={() => mutate(() => {
-                              const pendingList = readUnitEvidence(form.id, targetEmail, readKpiWorkflow()).filter((ev) => ev.status !== 'VERIFIED');
-                              pendingList.forEach((ev) => {
-                                reviewUnitEvidence(
-                                  form.id,
-                                  targetEmail,
-                                  ev.id,
-                                  'VERIFIED',
-                                  note.trim() || 'Bukti capaian sesuai dan terverifikasi oleh PRP',
-                                  currentUser,
-                                );
-                              });
+                              const res = verifyAllPendingUnitEvidence(form.id, targetEmail, currentUser);
+                              if (res.verifiedCount > 0) {
+                                setSavedNotice(`${res.verifiedCount} bukti capaian unit berhasil diverifikasi sekaligus.`);
+                              }
                             })}
                           >
                             <CheckCircle2 size={13} />
@@ -2117,6 +2176,9 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                       {unitEvidenceList.map((e) => {
                         const isFile = e.kind === 'file' || hasEvidenceBinary(e);
                         const isImg = /^image\//i.test(e.mimeType || '') || /\.(png|jpe?g|webp)$/i.test(e.fileName || '');
+                        const indCode = indicatorCodeById[e.indicatorId] || e.indicatorId || '';
+                        const indFullLabel = indicatorLabelById[e.indicatorId] || e.indicatorId || '';
+                        const evContextName = indCode ? `[${indCode}] ${e.label}` : e.label;
                         return (
                           <div
                             key={e.id}
@@ -2134,12 +2196,17 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                           >
                             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
                               <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 700, color: '#072534', overflowWrap: 'anywhere' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', fontWeight: 700, color: '#072534', overflowWrap: 'anywhere' }}>
                                   {isFile ? (isImg ? <ImageIcon size={14} color="#094E68" style={{ flexShrink: 0 }} /> : <FileText size={14} color="#094E68" style={{ flexShrink: 0 }} />) : <Link2 size={14} color="#094E68" style={{ flexShrink: 0 }} />}
+                                  {indCode && (
+                                    <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.67rem', fontWeight: 800, padding: '1px 5px', borderRadius: '4px', background: '#EDF3F6', border: '1px solid #B8CAD4', color: '#094E68' }}>
+                                      {indCode}
+                                    </span>
+                                  )}
                                   <span>{e.label}</span>
                                 </div>
                                 <div style={{ fontSize: '0.68rem', color: '#475569', marginTop: '0.15rem', overflowWrap: 'anywhere' }}>
-                                  Indikator: <strong>{indicatorLabelById[e.indicatorId] || e.indicatorId}</strong>
+                                  Indikator: <strong>{indFullLabel}</strong>
                                   {e.fileName ? ` · ${e.fileName} (${formatBytes(e.fileSize)})` : ''}
                                 </div>
                                 {e.folderPath && (
@@ -2160,7 +2227,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                     type="button"
                                     className="gov-button"
                                     style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem' }}
-                                    onClick={() => setPreviewDoc({ ...e, _formId: form.id, _email: targetEmail })}
+                                    onClick={() => setPreviewDoc({ ...e, indicatorLabel: indFullLabel, _formId: form.id, _email: targetEmail })}
                                   >
                                     <Eye size={12} /> Pratinjau
                                   </button>
@@ -2186,7 +2253,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                     type="button"
                                     className="gov-button"
                                     style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem' }}
-                                    onClick={() => setPreviewDoc({ ...e, _formId: form.id, _email: targetEmail })}
+                                    onClick={() => setPreviewDoc({ ...e, indicatorLabel: indFullLabel, _formId: form.id, _email: targetEmail })}
                                   >
                                     <Eye size={12} /> Pratinjau
                                   </button>
@@ -2261,37 +2328,37 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                   <X size={12} /> Tolak Bukti
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                className="ent-btn"
-                                style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem', color: '#991B1B', borderColor: '#FCA5A5', background: '#FEF2F2' }}
-                                aria-label={`Hapus bukti ${e.label}`}
-                                onClick={() => mutate(() => {
-                                  removeUnitEvidenceByAdmin(form.id, targetEmail, currentUser, e.id);
-                                  setSavedNotice(`Bukti "${e.label}" dihapus oleh Admin PRP.`);
-                                })}
-                              >
-                                <Trash2 size={12} /> Hapus
-                              </button>
-                            </div>
+                                <button
+                                  type="button"
+                                  className="ent-btn"
+                                  style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem', color: '#991B1B', borderColor: '#FCA5A5', background: '#FEF2F2' }}
+                                  aria-label={`Hapus bukti ${evContextName}`}
+                                  onClick={() => mutate(() => {
+                                    removeUnitEvidenceByAdmin(form.id, targetEmail, currentUser, e.id);
+                                    setSavedNotice(`Bukti "${evContextName}" dihapus oleh Admin.`);
+                                  })}
+                                >
+                                  <Trash2 size={12} /> Hapus
+                                </button>
+                              </div>
 
-                            {evActionPanel?.id === e.id && evActionPanel.mode === 'revise' && (
-                              <div
-                                onKeyDown={(ev) => {
-                                  if (ev.key === 'Escape') {
-                                    ev.preventDefault();
-                                    ev.stopPropagation();
-                                    setEvActionPanel(null);
-                                  }
-                                }}
-                                style={{ marginTop: '0.3rem', padding: '0.6rem', borderRadius: '6px', background: '#FFFBEB', border: '1px solid #F59E0B', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}
-                              >
-                                <strong style={{ fontSize: '0.71rem', color: '#78350F' }}>
-                                  Catatan Revisi Gambar / Dokumen ({e.label})
-                                </strong>
-                                <textarea
-                                  name={`inbox_rev_ev_${e.id}`}
-                                  aria-label={`Catatan revisi ${e.label}`}
+                              {evActionPanel?.id === e.id && evActionPanel.mode === 'revise' && (
+                                <div
+                                  onKeyDown={(ev) => {
+                                    if (ev.key === 'Escape') {
+                                      ev.preventDefault();
+                                      ev.stopPropagation();
+                                      setEvActionPanel(null);
+                                    }
+                                  }}
+                                  style={{ marginTop: '0.3rem', padding: '0.6rem', borderRadius: '6px', background: '#FFFBEB', border: '1px solid #F59E0B', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}
+                                >
+                                  <strong style={{ fontSize: '0.71rem', color: '#78350F' }}>
+                                    Catatan Revisi Gambar / Dokumen ({evContextName})
+                                  </strong>
+                                  <textarea
+                                    name={`inbox_rev_ev_${e.id}`}
+                                    aria-label={`Catatan revisi ${evContextName}`}
                                   rows={2}
                                   className="ent-textarea"
                                   placeholder="Jelaskan revisi pada gambar/PDF/tautan bukti ini (misal: lampiran buram atau belum bertanda tangan)..."

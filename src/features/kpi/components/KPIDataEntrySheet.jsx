@@ -497,7 +497,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null, s
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Pratinjau bukti ${evidence.label}`}
+      aria-label={`Pratinjau bukti ${evidence.indicatorLabel ? `[${evidence.indicatorLabel}] ` : ''}${evidence.label}`}
       data-top-modal="true"
       data-lenis-prevent
       onClick={(event) => {
@@ -547,7 +547,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null, s
         >
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#094E68', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-              Pratinjau Dokumen Bukti Capaian · {evidence.indicatorId} · Tekan Esc untuk menutup
+              Pratinjau Dokumen Bukti Capaian · {evidence.indicatorLabel || evidence.indicatorId} · Tekan Esc untuk menutup
             </div>
             <h4 style={{ margin: '0.15rem 0 0', fontSize: '0.96rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}>
               {evidence.label}
@@ -2131,7 +2131,7 @@ function KPIEntryContent({
       } catch {
         // Draft tidak disimpan apabila periode ditutup
       }
-    }, 300);
+    }, 1200);
     return () => clearTimeout(timer);
   }, [values, notes, persist, isUnitMode, isLockedForDraft, unitForm?.id, unitUser, editableSubKeys, editableItemIds]);
 

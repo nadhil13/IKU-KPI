@@ -14,6 +14,8 @@ import {
   readTabAccessToken,
   writeTabAccessToken,
   emitConcurrentSessionAlert,
+  clearConcurrentSessionAlert,
+  reconcileConcurrentSessionsWithServer,
   emitSessionRevoked,
   summarizeUserAgent,
 } from './sessionIsolation.js';
@@ -25,7 +27,12 @@ const REALTIME_STATUS_EVENT = 'prp-realtime-status';
 const CHANNEL_NAME = 'performa_realtime_bus_v1';
 const SCOPED_SESSION_PREFIX = 'performa_scoped_';
 const BOOTSTRAP_DONE_KEY = 'performa_bootstrap_done_v1';
-const TAB_SCOPED_STORE_KEYS = new Set(['prp_kpi_distribution_v1', 'prp_spi_audit_v1']);
+const TAB_SCOPED_STORE_KEYS = new Set([
+  'prp_kpi_distribution_v1',
+  'prp_spi_audit_v1',
+  'prp_notifications_v1',
+  'prp_email_outbox_v1',
+]);
 const MAX_PUSH_RETRIES = 5;
 
 const clientId = `client_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
@@ -145,6 +152,20 @@ function removeStoreRaw(key) {
   }
 }
 
+export function isBootstrapHydratedForCurrentTab() {
+  const token = getAccessToken();
+  if (!token) return true;
+  if (bootstrappedToken === token) return true;
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(BOOTSTRAP_DONE_KEY) === token) {
+      return true;
+    }
+  } catch {
+    // Abaikan
+  }
+  return false;
+}
+
 export function resetRealtimeSessionState() {
   clearTimeout(pushDebounceTimer);
   pushDebounceTimer = null;
@@ -164,6 +185,8 @@ export function resetRealtimeSessionState() {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_kpi_distribution_v1`);
       sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_spi_audit_v1`);
+      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_notifications_v1`);
+      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_email_outbox_v1`);
       sessionStorage.removeItem(BOOTSTRAP_DONE_KEY);
     }
   } catch {
@@ -502,7 +525,7 @@ function applyRemoteStoresToLocal(storesMap = {}, remoteUsers = null, remoteAudi
   if (typeof localStorage === 'undefined') return;
   isApplyingRemote = true;
   const changedKeys = [];
-  const priorNotifRaw = localStorage.getItem('prp_notifications_v1');
+  const priorNotifRaw = readStoreRaw('prp_notifications_v1');
   const activeUser = getCurrentUserFromStorage();
   const canReadSpiAudit = Boolean(activeUser && ['superadmin_prp', 'spi'].includes(activeUser.role));
   try {
@@ -522,20 +545,41 @@ function applyRemoteStoresToLocal(storesMap = {}, remoteUsers = null, remoteAudi
         && key !== 'prp_kpi_distribution_v1'
         && key !== 'prp_spi_audit_v1'
         && key !== 'prp_users'
+        && key !== 'prp_notifications_v1'
       ) {
         continue;
       }
       if (key === 'prp_notifications_v1' && Array.isArray(val)) {
-        if (!sourceRole) knownRemoteNotifIds.clear();
+        if (!sourceRole || isFullBootstrap) knownRemoteNotifIds.clear();
         val.forEach((n) => { if (n?.id) knownRemoteNotifIds.add(n.id); });
       }
       if (key === 'prp_email_outbox_v1' && Array.isArray(val)) {
-        if (!sourceRole) knownRemoteOutboxIds.clear();
+        if (!sourceRole || isFullBootstrap) knownRemoteOutboxIds.clear();
         val.forEach((m) => { if (m?.id) knownRemoteOutboxIds.add(m.id); });
       }
       let nextVal = key === 'prp_users' && Array.isArray(val)
         ? mergeRemoteUsersPreservingLocalSecrets(val)
         : val;
+      if (key === 'prp_notifications_v1' && Array.isArray(val) && isPendingOrInFlight) {
+        // Pertahankan status baca (readBy) lokal yang sedang mengantre push agar bootstrap/SSE tidak mengembalikan badge belum dibaca
+        let localNotifs = [];
+        try {
+          const parsedLocal = priorNotifRaw ? JSON.parse(priorNotifRaw) : [];
+          localNotifs = Array.isArray(parsedLocal) ? parsedLocal : [];
+        } catch {
+          localNotifs = [];
+        }
+        const localById = new Map(localNotifs.filter((item) => item?.id).map((item) => [item.id, item]));
+        nextVal = val.map((remoteItem) => {
+          const localItem = remoteItem?.id ? localById.get(remoteItem.id) : null;
+          if (!localItem) return remoteItem;
+          const mergedReadBy = Array.from(new Set([
+            ...(Array.isArray(remoteItem.readBy) ? remoteItem.readBy : []),
+            ...(Array.isArray(localItem.readBy) ? localItem.readBy : []),
+          ]));
+          return { ...remoteItem, readBy: mergedReadBy };
+        });
+      }
       if (key === 'prp_kpi_distribution_v1' || key === 'prp_spi_audit_v1') {
         nextVal = mergeRemoteStoreWithLocal(key, nextVal, { sourceRole });
       }
@@ -755,6 +799,8 @@ export async function loginViaBackend(email, password) {
         success: false,
         status: res.status,
         message: data.error || 'Autentikasi gagal.',
+        maintenanceMode: Boolean(data.maintenanceMode),
+        maintenanceMessage: typeof data.maintenanceMessage === 'string' ? data.maintenanceMessage : '',
         remainingAttempts: typeof data.remainingAttempts === 'number' ? data.remainingAttempts : null,
         retryAfterSec: Number(data.retryAfterSec) || 0,
       };
@@ -1555,22 +1601,61 @@ export async function acknowledgeRealtimeBroadcast(broadcastId, user) {
   return list.find((b) => b.id === broadcastId) || null;
 }
 
+export async function fetchActiveBroadcastsViaBackend() {
+  const token = getAccessToken();
+  if (!token || typeof fetch !== 'function') return readLocalBroadcastsCache();
+  try {
+    const res = await fetch(apiUrl('/api/v1/broadcasts'), {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Tab-Isolated': '1',
+      },
+      cache: 'no-store',
+    });
+    if (!res.ok) return readLocalBroadcastsCache();
+    const data = await res.json();
+    if (data?.ok && Array.isArray(data.broadcasts)) {
+      saveLocalBroadcastsCache(data.broadcasts, false);
+      return data.broadcasts;
+    }
+  } catch {
+    // Fallback cache lokal
+  }
+  return readLocalBroadcastsCache();
+}
+
 export async function stopRealtimeBroadcast(broadcastId, user) {
   if (!user || user.role !== 'superadmin_prp') {
-    throw new Error('Hanya Superadmin PRP yang dapat menghentikan siaran.');
+    throw new Error('Hanya Admin yang dapat menghentikan siaran.');
   }
   const token = getAccessToken();
-  try {
-    await fetch(apiUrl(`/api/v1/broadcasts/${encodeURIComponent(broadcastId)}`), {
-      method: 'DELETE',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-  } catch {
-    // Fallback lokal
+  if (token && typeof fetch === 'function') {
+    try {
+      const res = await fetch(apiUrl(`/api/v1/broadcasts/${encodeURIComponent(broadcastId)}`), {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Tab-Isolated': '1',
+        },
+      });
+      if (!res.ok && res.status !== 404) {
+        const ct = res.headers.get('content-type') || '';
+        const errData = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+        return {
+          ok: false,
+          error: errData?.error || `Gagal menghentikan siaran di server (HTTP ${res.status}).`,
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        error: 'Koneksi ke server terganggu saat menghentikan siaran. Silakan coba lagi.',
+      };
+    }
   }
   const remaining = readLocalBroadcastsCache().filter((b) => b.id !== broadcastId);
   saveLocalBroadcastsCache(remaining, true);
-  return true;
+  return { ok: true, remaining };
 }
 
 export function subscribeBroadcasts(callback) {
@@ -1847,11 +1932,13 @@ export function connectRealtimeEngine() {
         emitConcurrentSessionAlert({
           email: user.email,
           activeCount: data.activeCount || 2,
+          sessionJtis: Array.isArray(data.sessionJtis) ? data.sessionJtis : [],
           otherDevice: data.ip ? `${deviceInfo} · IP ${data.ip}` : deviceInfo,
           otherIp: data.ip || '',
           detectedAt: data.at || new Date().toISOString(),
           reason: `Akun ${user.email} baru saja digunakan login pada sesi lain secara bersamaan.`,
         });
+        reconcileConcurrentSessionsWithServer({ force: true }).catch(() => undefined);
         dispatchOsNotification({
           id: `conc_${user.email}_${Math.floor(Date.now() / 5000)}`,
           title: 'Peringatan Keamanan: Login Sesi Lain Terdeteksi',
@@ -1860,6 +1947,22 @@ export function connectRealtimeEngine() {
           url: '/internal/profile',
           actionLabel: 'Periksa Sesi Aktif',
         });
+      } catch {
+        // Abaikan
+      }
+    });
+
+    es.addEventListener('session:updated', (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        const user = getCurrentUserFromStorage();
+        if (!user?.email || String(data.email || '').toLowerCase() !== user.email.toLowerCase()) return;
+        const count = Number(data.activeCount) || 0;
+        if (count <= 1) {
+          clearConcurrentSessionAlert({ persistDismiss: false });
+        } else {
+          reconcileConcurrentSessionsWithServer({ force: true }).catch(() => undefined);
+        }
       } catch {
         // Abaikan
       }
@@ -1939,15 +2042,15 @@ export function connectRealtimeEngine() {
 
   const digestTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    if (sseSource && sseSource.readyState === 1) return;
+    // Tetap periksa digest secara ringan walau SSE aktif agar mutasi lintas-kontainer Vercel Serverless langsung tersinkron
     syncFromDigest();
-  }, 25000);
+  }, 18000);
 
   const sessionHeartbeatTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     if (!getAccessToken()) return;
     pingSessionHeartbeatViaBackend().catch(() => undefined);
-  }, 30000);
+  }, 15000);
 
   bootstrapFromBackend().then((backendActive) => {
     if (disposed) return;
@@ -1957,6 +2060,7 @@ export function connectRealtimeEngine() {
       return;
     }
     pingSessionHeartbeatViaBackend().catch(() => undefined);
+    reconcileConcurrentSessionsWithServer({ force: true }).catch(() => undefined);
     syncFromDigest();
     openSseStream();
   });

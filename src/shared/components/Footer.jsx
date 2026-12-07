@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { readSystemConfig } from '../../features/internal/adminStore';
 
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -11,6 +13,26 @@ const footerLinkStyle = {
 };
 
 export default function Footer() {
+  const [institutionName, setInstitutionName] = useState(
+    () => String(readSystemConfig()?.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN',
+  );
+
+  useEffect(() => {
+    const syncBrand = (event) => {
+      if (event?.type === 'storage' && event.key && event.key !== 'prp_system_config') return;
+      const next = String(readSystemConfig()?.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN';
+      setInstitutionName(next);
+    };
+    window.addEventListener('prp-admin-updated', syncBrand);
+    window.addEventListener('storage', syncBrand);
+    return () => {
+      window.removeEventListener('prp-admin-updated', syncBrand);
+      window.removeEventListener('storage', syncBrand);
+    };
+  }, []);
+
+  const upperInstitution = institutionName.toUpperCase();
+
   return (
     <footer
       className="site-footer"
@@ -31,19 +53,19 @@ export default function Footer() {
         >
           <div style={{ maxWidth: '400px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem' }}>
-              <img src="/logo_pln.png" alt="Logo Institut Teknologi PLN" style={{ height: '32px', filter: 'brightness(0) invert(1)' }} />
+              <img src="/logo_pln.png" alt={`Logo ${institutionName}`} style={{ height: '32px', filter: 'brightness(0) invert(1)' }} />
               <div style={{ width: '1px', height: '20px', background: '#1D5E78' }} />
               <div>
                 <h2 style={{ color: '#ffffff', fontSize: '1.08rem', margin: 0, fontFamily: 'Outfit, sans-serif', letterSpacing: '-0.03em' }}>
                   PERFORMA ITPLN
                 </h2>
                 <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.58rem', color: '#B8D4E0', fontWeight: 600, letterSpacing: '0.12em', textTransform: 'uppercase' }}>
-                  INSTITUT TEKNOLOGI PLN
+                  {upperInstitution}
                 </span>
               </div>
             </div>
             <p style={{ color: '#C5DEE8', fontSize: '0.84rem', lineHeight: 1.72, margin: '0 0 1.15rem' }}>
-              Portal evaluasi, pengesahan Admin, dan rekapitulasi audit SPI atas Key Performance Indicator (KPI) Operasional Unit Kerja, Biro, serta Fakultas di lingkungan Institut Teknologi PLN.
+              Portal evaluasi, pengesahan Admin, dan rekapitulasi audit SPI atas Key Performance Indicator (KPI) Operasional Unit Kerja, Biro, serta Fakultas di lingkungan {institutionName}.
             </p>
             <div
               style={{
@@ -99,7 +121,7 @@ export default function Footer() {
             letterSpacing: '0.04em',
           }}
         >
-          <span>&copy; {CURRENT_YEAR} INSTITUT TEKNOLOGI PLN. SELURUH HAK CIPTA DILINDUNGI.</span>
+          <span>&copy; {CURRENT_YEAR} {upperInstitution}. SELURUH HAK CIPTA DILINDUNGI.</span>
           <span>PERFORMA KPI · SISTEM EVALUASI KINERJA UNIT ITPLN</span>
         </div>
       </div>

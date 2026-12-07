@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import gsap from 'gsap';
 import { readMergedUsers } from '../authAccounts';
+import { readSystemConfig } from '../../internal/adminStore';
 import { useAuth } from '../hooks/useAuth';
 import { fetchPublicPortalMeta } from '../../../lib/realtimeSync';
 import { prefersReducedMotion } from '../../../lib/smoothScroll';
@@ -21,45 +22,82 @@ export default function Login() {
   const { login, authenticate, mockAccounts, revokedNotice, clearRevokedNotice } = useAuth();
 
   const [usersRevision, setUsersRevision] = useState(0);
-  const [serverMeta, setServerMeta] = useState({
-    checked: false,
-    connected: false,
-    maintenanceMode: false,
-    maintenanceMessage: '',
-    activePeriodLabel: '',
-    dbMode: '',
+  const [serverMeta, setServerMeta] = useState(() => {
+    const localCfg = readSystemConfig();
+    return {
+      checked: false,
+      connected: false,
+      institutionName: String(localCfg?.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN',
+      maintenanceMode: Boolean(localCfg?.maintenanceMode),
+      maintenanceMessage: String(localCfg?.maintenanceMessage || ''),
+      activePeriodLabel: '',
+      dbMode: '',
+    };
   });
 
   useEffect(() => {
     let active = true;
-    fetchPublicPortalMeta().then((meta) => {
-      if (!active) return;
-      if (meta?.ok) {
-        setServerMeta({
-          checked: true,
-          connected: true,
-          maintenanceMode: Boolean(meta.maintenanceMode),
-          maintenanceMessage: meta.maintenanceMessage || '',
-          activePeriodLabel: meta.activePeriod?.label || '',
-          dbMode: meta.database?.persistent
-            ? (String(meta.database?.mode || '').startsWith('remote-') ? 'SQLite + Cloud Sync Persisten' : 'SQLite WAL Persisten')
-            : 'Mode Serverless Sementara',
-        });
-        setUsersRevision((n) => n + 1);
-      } else {
-        setServerMeta((prev) => ({ ...prev, checked: true, connected: false }));
-      }
-    });
+    const syncPublicMeta = () => {
+      fetchPublicPortalMeta().then((meta) => {
+        if (!active) return;
+        if (meta?.ok) {
+          setServerMeta({
+            checked: true,
+            connected: true,
+            institutionName: String(meta.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN',
+            maintenanceMode: Boolean(meta.maintenanceMode),
+            maintenanceMessage: meta.maintenanceMessage || '',
+            activePeriodLabel: meta.activePeriod?.label || '',
+            dbMode: meta.database?.persistent
+              ? (String(meta.database?.mode || '').startsWith('remote-') ? 'SQLite + Cloud Sync Persisten' : 'SQLite WAL Persisten')
+              : 'Mode Serverless Sementara',
+          });
+          setUsersRevision((n) => n + 1);
+        } else {
+          setServerMeta((prev) => ({ ...prev, checked: true, connected: false }));
+        }
+      });
+    };
+    syncPublicMeta();
+
     const refresh = (event) => {
       if (event?.type === 'storage' && event.key && !['prp_users', 'prp_system_config'].includes(event.key)) return;
+      const localCfg = readSystemConfig();
+      setServerMeta((prev) => ({
+        ...prev,
+        institutionName: String(localCfg?.institutionName || prev.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN',
+        maintenanceMode: Boolean(localCfg?.maintenanceMode),
+        maintenanceMessage: String(localCfg?.maintenanceMessage || ''),
+      }));
       setUsersRevision((n) => n + 1);
+      if (event?.type === 'storage' && event.key === 'prp_system_config') {
+        syncPublicMeta();
+      }
     };
+    const handleResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      syncPublicMeta();
+    };
+    const pollTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      syncPublicMeta();
+    }, 15000);
+
     window.addEventListener('prp-admin-updated', refresh);
     window.addEventListener('storage', refresh);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('pageshow', handleResume);
+    window.addEventListener('online', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
     return () => {
       active = false;
+      window.clearInterval(pollTimer);
       window.removeEventListener('prp-admin-updated', refresh);
       window.removeEventListener('storage', refresh);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('pageshow', handleResume);
+      window.removeEventListener('online', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
     };
   }, []);
 
@@ -87,6 +125,7 @@ export default function Login() {
   const containerRef = useRef(null);
   const emailInputRef = useRef(null);
   const passwordInputRef = useRef(null);
+  const errorAlertRef = useRef(null);
   const isInitialUnitSwitchRef = useRef(true);
 
   const matchedByEmail = unitAccounts.find(
@@ -235,12 +274,23 @@ export default function Login() {
 
       if (!result?.success) {
         setLoading(false);
+        if (result?.status === 503 || result?.maintenanceMode) {
+          setServerMeta((prev) => ({
+            ...prev,
+            maintenanceMode: true,
+            maintenanceMessage: result?.maintenanceMessage || prev.maintenanceMessage,
+          }));
+        }
         setErrorMessage(
           result?.message || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.',
         );
         setLockoutMeta({
           remainingAttempts: typeof result?.remainingAttempts === 'number' ? result.remainingAttempts : null,
           retryAfterSec: Number(result?.retryAfterSec) || 0,
+        });
+        requestAnimationFrame(() => {
+          errorAlertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          errorAlertRef.current?.focus();
         });
         return;
       }
@@ -498,7 +548,7 @@ export default function Login() {
               marginBottom: '0.75rem',
             }}
           >
-            Institut Teknologi PLN · Tata Kelola Berbasis Unit Kerja
+            {serverMeta.institutionName || 'Institut Teknologi PLN'} · Tata Kelola Berbasis Unit Kerja
           </div>
 
           <h2
@@ -700,7 +750,7 @@ export default function Login() {
               marginBottom: '1.75rem',
             }}
           >
-            <img src="/logo_pln.png" alt="Logo Institut Teknologi PLN" style={{ height: '40px', width: 'auto' }} />
+            <img src="/logo_pln.png" alt={`Logo ${serverMeta.institutionName || 'Institut Teknologi PLN'}`} style={{ height: '40px', width: 'auto' }} />
             <div style={{ height: '28px', width: '1px', background: '#D8E4EA' }} />
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -737,7 +787,7 @@ export default function Login() {
                   marginTop: '2px',
                 }}
               >
-                Institut Teknologi Perusahaan Listrik Negara
+                {serverMeta.institutionName || 'Institut Teknologi PLN'}
               </div>
             </div>
           </div>
@@ -771,7 +821,8 @@ export default function Login() {
 
             {serverMeta.maintenanceMode && (
               <div
-                role="alert"
+                role="status"
+                aria-live="polite"
                 style={{
                   marginBottom: '1.1rem',
                   padding: '0.78rem 0.95rem',
@@ -874,42 +925,6 @@ export default function Login() {
                 )}
               </div>
             </div>
-
-            {(revokedNotice || errorMessage) && (
-              <div
-                role="alert"
-                style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: '0.6rem',
-                  padding: '0.8rem 1rem',
-                  borderRadius: '8px',
-                  background: '#FEF2F2',
-                  border: '1px solid #FECACA',
-                  color: '#B91C1C',
-                  fontSize: '0.82rem',
-                  fontWeight: 700,
-                  marginBottom: '1.2rem',
-                }}
-              >
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
-                <div style={{ display: 'grid', gap: '0.25rem' }}>
-                  <span>{errorMessage || revokedNotice}</span>
-                  {lockoutMeta.retryAfterSec > 0 && (
-                    <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#991B1B' }}>
-                      Tunggu sekitar {lockoutMeta.retryAfterSec} detik sebelum mencoba masuk kembali.
-                    </span>
-                  )}
-                  {lockoutMeta.retryAfterSec <= 0 && lockoutMeta.remainingAttempts !== null && (
-                    <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#991B1B' }}>
-                      {lockoutMeta.remainingAttempts > 0
-                        ? `Sisa percobaan sebelum penguncian sementara: ${lockoutMeta.remainingAttempts} kali.`
-                        : 'Batas percobaan tercapai. Akun akan dikunci sementara pada percobaan berikutnya.'}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
 
             <form
               method="post"
@@ -1027,6 +1042,45 @@ export default function Login() {
                   Lupa kata sandi? Hubungi Admin Sistem KPI untuk reset kata sandi.
                 </p>
               </div>
+
+              {(revokedNotice || errorMessage) && (
+                <div
+                  ref={errorAlertRef}
+                  tabIndex={-1}
+                  role="alert"
+                  aria-live="assertive"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.6rem',
+                    padding: '0.8rem 1rem',
+                    borderRadius: '8px',
+                    background: '#FEF2F2',
+                    border: '1px solid #FCA5A5',
+                    color: '#991B1B',
+                    fontSize: '0.82rem',
+                    fontWeight: 700,
+                    outline: 'none',
+                  }}
+                >
+                  <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <div style={{ display: 'grid', gap: '0.25rem' }}>
+                    <span>{errorMessage || revokedNotice}</span>
+                    {lockoutMeta.retryAfterSec > 0 && (
+                      <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#991B1B' }}>
+                        Tunggu sekitar {lockoutMeta.retryAfterSec} detik sebelum mencoba masuk kembali.
+                      </span>
+                    )}
+                    {lockoutMeta.retryAfterSec <= 0 && lockoutMeta.remainingAttempts !== null && (
+                      <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#991B1B' }}>
+                        {lockoutMeta.remainingAttempts > 0
+                          ? `Sisa percobaan sebelum penguncian sementara: ${lockoutMeta.remainingAttempts} kali.`
+                          : 'Batas percobaan tercapai. Akun akan dikunci sementara pada percobaan berikutnya.'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <button
                 type="submit"

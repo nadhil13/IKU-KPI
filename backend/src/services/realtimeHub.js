@@ -104,11 +104,13 @@ export function registerSseClient(req, res, user, ip) {
     );
     const distinctSessions = new Set(sameAccountClients.map((c) => c.jti || c.id));
     if (distinctSessions.size > 1) {
+      const sessionJtis = [...distinctSessions];
       for (const sibling of sameAccountClients) {
         const other = sameAccountClients.find((c) => (c.jti || c.id) !== (sibling.jti || sibling.id)) || client;
         sendSseEvent(sibling, 'session:concurrent', {
           email: targetEmail,
           activeCount: distinctSessions.size,
+          sessionJtis,
           ip: other.ip || ip,
           userAgent: other.userAgent || userAgent,
           at: new Date().toISOString(),
@@ -141,6 +143,13 @@ function doesNotificationTargetClient(notif, user) {
   if (String(notif.actorEmail || '').trim().toLowerCase() === emailLower) return true;
   const targetType = String(notif.targetType || 'ALL').toUpperCase();
   const targetValue = String(notif.targetValue || '').trim();
+  if (user.createdAt && notif.createdAt && targetType !== 'USER') {
+    const userCreatedMs = Date.parse(user.createdAt);
+    const notifCreatedMs = Date.parse(notif.createdAt);
+    if (Number.isFinite(userCreatedMs) && Number.isFinite(notifCreatedMs) && notifCreatedMs < userCreatedMs - 5000) {
+      return false;
+    }
+  }
   if (targetType === 'ALL') return true;
   if (targetType === 'ROLE') {
     if (targetValue === 'kpi_only') return user.role === 'kpi_only' || user.role === 'dual';
@@ -221,10 +230,45 @@ export function notifyConcurrentLoginByEmail(email, sessionInfo = {}) {
     {
       email: cleanEmail,
       activeCount: Math.max(2, Number(sessionInfo.activeCount) || 2),
+      sessionJtis: Array.isArray(sessionInfo.sessionJtis) ? sessionInfo.sessionJtis : [],
       ip: sessionInfo.ip || '',
       userAgent: sessionInfo.userAgent || '',
       jti: sessionInfo.jti || '',
       at: sessionInfo.at || new Date().toISOString(),
+    },
+    (client) => String(client.user?.email || '').toLowerCase() === cleanEmail,
+  );
+}
+
+export function disconnectSseClientByJti(email, jti) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanJti = String(jti || '').trim();
+  if (!cleanJti) return 0;
+  let removed = 0;
+  for (const [id, client] of clients.entries()) {
+    if (client.jti !== cleanJti) continue;
+    if (cleanEmail && String(client.user?.email || '').toLowerCase() !== cleanEmail) continue;
+    try {
+      client.res.end();
+    } catch {
+      // Abaikan
+    }
+    clients.delete(id);
+    removed += 1;
+  }
+  return removed;
+}
+
+export function notifySessionCountUpdated(email, activeCount = 1, sessionJtis = []) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return 0;
+  return publishRealtimeEvent(
+    'session:updated',
+    {
+      email: cleanEmail,
+      activeCount: Math.max(0, Number(activeCount) || 0),
+      sessionJtis: Array.isArray(sessionJtis) ? sessionJtis : [],
+      at: new Date().toISOString(),
     },
     (client) => String(client.user?.email || '').toLowerCase() === cleanEmail,
   );

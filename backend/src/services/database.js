@@ -528,6 +528,7 @@ export function getDatabase(customPath = null) {
       status TEXT NOT NULL DEFAULT 'Aktif',
       must_change_password INTEGER NOT NULL DEFAULT 0,
       last_login_at TEXT,
+      created_at TEXT,
       updated_at TEXT NOT NULL
     );
 
@@ -631,6 +632,11 @@ export function getDatabase(customPath = null) {
   }
   try {
     db.exec('ALTER TABLE users ADD COLUMN password_updated_at INTEGER NOT NULL DEFAULT 0');
+  } catch {
+    // Kolom sudah tersedia pada basis data eksisting
+  }
+  try {
+    db.exec('ALTER TABLE users ADD COLUMN created_at TEXT');
   } catch {
     // Kolom sudah tersedia pada basis data eksisting
   }
@@ -996,6 +1002,7 @@ function rowToUser(row) {
     hasServerPassword: true,
     lastLoginAt: row.last_login_at || null,
     passwordUpdatedAt: Number(row.password_updated_at) || 0,
+    createdAt: row.created_at || null,
     updatedAt: row.updated_at,
   };
 }
@@ -1028,12 +1035,12 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
   const db = getDatabase();
   const now = new Date().toISOString();
   const cleanActor = String(actorEmail || 'admin@itpln.ac.id').trim().toLowerCase();
-  const existingStmt = db.prepare('SELECT password_hash, must_change_password FROM users WHERE email = ?');
+  const existingStmt = db.prepare('SELECT password_hash, must_change_password, created_at FROM users WHERE email = ?');
   const upsertStmt = db.prepare(`
     INSERT INTO users (
       email, id, code, password_hash, name, short_name, role, role_title,
-      badge, allowed_portals_json, pic_codes_json, unit, avatar, status, must_change_password, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      badge, allowed_portals_json, pic_codes_json, unit, avatar, status, must_change_password, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(email) DO UPDATE SET
       id = excluded.id,
       code = excluded.code,
@@ -1049,6 +1056,7 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
       avatar = excluded.avatar,
       status = excluded.status,
       must_change_password = excluded.must_change_password,
+      created_at = COALESCE(users.created_at, excluded.created_at),
       updated_at = excluded.updated_at
   `);
   const deleteUserStmt = db.prepare('DELETE FROM users WHERE email = ?');
@@ -1107,6 +1115,9 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
         u.shortName
         || (role === 'superadmin_prp' ? 'Admin' : (picCodes[0] || u.name || email)),
       );
+      const resolvedCreatedAt = existing
+        ? (existing.created_at || null)
+        : (typeof u.createdAt === 'string' && u.createdAt.trim() ? u.createdAt.trim() : now);
       upsertStmt.run(
         email,
         u.id || `user-${idx + 1}`,
@@ -1123,6 +1134,7 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
         derivedAvatar,
         nextStatus,
         mustChangePw,
+        resolvedCreatedAt,
         now,
       );
       if (existing && (nextStatus === 'Nonaktif' || shouldUpdateExistingPw)) {
@@ -1211,7 +1223,7 @@ export function recordUserLoginTimestamp(email, loginIso = new Date().toISOStrin
   return rowToUser(db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail));
 }
 
-export const LIVE_SESSION_TTL_SECONDS = 75;
+export const LIVE_SESSION_TTL_SECONDS = 45;
 
 export function createSessionRecord({ jti, email, role, ip, userAgent, expiresAt }) {
   const db = getDatabase();
@@ -1240,6 +1252,19 @@ export function touchSessionActivity(jti, seenAtSec = Math.floor(Date.now() / 10
   }
 }
 
+export function markSessionInactive(jti) {
+  if (!jti) return false;
+  const db = getDatabase();
+  try {
+    const info = db
+      .prepare('UPDATE sessions SET last_seen_at = -1 WHERE jti = ? AND revoked_at IS NULL')
+      .run(String(jti));
+    return Number(info?.changes) > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function listActiveSessionsForEmail(email, excludeJti = null, { liveOnly = false, activeSseJtis = null, liveTtlSec = LIVE_SESSION_TTL_SECONDS } = {}) {
   if (!email) return [];
   const cleanEmail = String(email).trim().toLowerCase();
@@ -1256,6 +1281,9 @@ export function listActiveSessionsForEmail(email, excludeJti = null, { liveOnly 
   return filteredByExclude.filter((row) => {
     if (activeSseJtis && typeof activeSseJtis.has === 'function' && activeSseJtis.has(row.jti)) {
       return true;
+    }
+    if (Number(row.lastSeenAt) === -1) {
+      return false;
     }
     const lastSeen = Number(row.lastSeenAt) > 0
       ? Number(row.lastSeenAt)

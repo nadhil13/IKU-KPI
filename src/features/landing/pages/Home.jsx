@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { motion, useReducedMotion, useScroll, useSpring, useTransform } from 'framer-motion';
 import { Compass, LogIn } from 'lucide-react';
 import { readMergedUsers } from '../../auth/authAccounts';
+import { readSystemConfig } from '../../internal/adminStore';
 import { fetchPublicPortalMeta } from '../../../lib/realtimeSync';
 import { smoothScrollTo } from '../../../lib/smoothScroll';
 import {
@@ -22,16 +23,32 @@ export default function Home() {
   const heroRef = useRef(null);
   const reduced = useReducedMotion();
   const [accountCount, setAccountCount] = useState(() => readMergedUsers().length);
+  const [institutionName, setInstitutionName] = useState(
+    () => String(readSystemConfig()?.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN',
+  );
 
   useEffect(() => {
     let active = true;
     fetchPublicPortalMeta().then((meta) => {
-      if (active && meta?.ok && typeof meta.accountCount === 'number' && meta.accountCount > 0) {
+      if (!active || !meta?.ok) return;
+      if (typeof meta.accountCount === 'number' && meta.accountCount > 0) {
         setAccountCount(meta.accountCount);
       }
+      if (meta.institutionName) {
+        setInstitutionName(String(meta.institutionName).trim() || 'Institut Teknologi PLN');
+      }
     });
+    const onConfigUpdate = (event) => {
+      if (event?.type === 'storage' && event.key && event.key !== 'prp_system_config') return;
+      const next = String(readSystemConfig()?.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN';
+      setInstitutionName(next);
+    };
+    window.addEventListener('prp-admin-updated', onConfigUpdate);
+    window.addEventListener('storage', onConfigUpdate);
     return () => {
       active = false;
+      window.removeEventListener('prp-admin-updated', onConfigUpdate);
+      window.removeEventListener('storage', onConfigUpdate);
     };
   }, []);
 
@@ -207,7 +224,7 @@ export default function Home() {
               }}
             >
               <ScrollRule immediate delay={0.05} style={{ width: '32px', height: '2px', background: '#1B9AAA' }} />
-              INSTITUT TEKNOLOGI PLN · PORTAL EVALUASI KPI
+              {institutionName.toUpperCase()} · PORTAL EVALUASI KPI
             </motion.div>
 
             <h1
@@ -251,7 +268,7 @@ export default function Home() {
                 marginBottom: '2.4rem',
               }}
             >
-              Ruang pengisian, verifikasi bukti dukung, pengesahan terpusat Admin, serta rekapitulasi audit SPI atas Key Performance Indicator (KPI) seluruh unit kerja dan fakultas Institut Teknologi PLN.
+              Ruang pengisian, verifikasi bukti dukung, pengesahan terpusat Admin, serta rekapitulasi audit SPI atas Key Performance Indicator (KPI) seluruh unit kerja dan fakultas {institutionName}.
             </motion.p>
 
             <motion.div

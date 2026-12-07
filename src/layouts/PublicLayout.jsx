@@ -5,6 +5,7 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Navbar from '../shared/components/Navbar';
 import Footer from '../shared/components/Footer';
+import { fetchPublicPortalMeta } from '../lib/realtimeSync';
 import {
   mountWindowSmoothScroll,
   smoothScrollTo,
@@ -26,6 +27,10 @@ export default function PublicLayout() {
   });
 
   useEffect(() => mountWindowSmoothScroll(), []);
+
+  useEffect(() => {
+    fetchPublicPortalMeta().catch(() => undefined);
+  }, []);
 
   // Arahkan gulir ke target anchor (#beranda, #kpi, #arsitektur) atau kembali ke atas saat pindah rute.
   useEffect(() => {

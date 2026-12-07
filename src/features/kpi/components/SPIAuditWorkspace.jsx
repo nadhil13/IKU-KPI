@@ -1241,9 +1241,14 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                                   }}
                                 >
                                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.4rem', flexWrap: 'wrap' }}>
-                                    <strong style={{ fontSize: '0.73rem', color: '#072534', wordBreak: 'break-word' }}>
-                                      {ev.label || ev.fileName || 'Dokumen Bukti'}
-                                    </strong>
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                                      <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 800, padding: '1px 5px', borderRadius: '4px', background: '#EDF3F6', border: '1px solid #B8CAD4', color: '#094E68' }}>
+                                        {row.code}
+                                      </span>
+                                      <strong style={{ fontSize: '0.73rem', color: '#072534', wordBreak: 'break-word' }}>
+                                        {ev.label || ev.fileName || 'Dokumen Bukti'}
+                                      </strong>
+                                    </div>
                                     <strong
                                       style={{
                                         fontFamily: 'var(--ent-mono)',
@@ -1269,8 +1274,9 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                                     <button
                                       type="button"
                                       className="ent-btn"
+                                      aria-label={`Pratinjau ${row.code} ${ev.label || ev.fileName || 'Dokumen Bukti'}`}
                                       style={{ minHeight: '44px', padding: '0.35rem 0.65rem', fontSize: '0.7rem' }}
-                                      onClick={() => setPreviewEvidence(ev)}
+                                      onClick={() => setPreviewEvidence({ ...ev, indicatorLabel: `${row.code} ${row.indikator}` })}
                                     >
                                       <Eye size={13} />
                                       <span>Pratinjau</span>
@@ -1278,6 +1284,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                                     <button
                                       type="button"
                                       className="ent-btn"
+                                      aria-label={`${ev.kind === 'file' ? 'Unduh' : 'Buka'} ${row.code} ${ev.label || ev.fileName || 'Dokumen Bukti'}`}
                                       disabled={ev.kind === 'file' && !hasEvidenceBinary(ev)}
                                       style={{ minHeight: '44px', padding: '0.35rem 0.65rem', fontSize: '0.7rem' }}
                                       onClick={() => triggerEvidenceDownload(ev, (msg) => setActionError(msg))}

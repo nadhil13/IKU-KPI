@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { LogIn, Menu, X } from 'lucide-react';
 import { smoothScrollTo } from '../../lib/smoothScroll';
+import { readSystemConfig } from '../../features/internal/adminStore';
 import { ARCH_EASE, NAV_SPRING, PILL_SPRING } from './motionTokens';
 import logoPln from '../../assets/logo_pln.png';
 import './Navbar.css';
@@ -24,6 +25,9 @@ export default function Navbar() {
   const [viewportWidth, setViewportWidth] = useState(
     () => (typeof window !== 'undefined' ? window.innerWidth : 1440),
   );
+  const [institutionName, setInstitutionName] = useState(
+    () => String(readSystemConfig()?.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN',
+  );
   const isCompactViewport = viewportWidth <= 1024;
   const isFoldedRef = useRef(false);
   const location = useLocation();
@@ -39,6 +43,20 @@ export default function Navbar() {
     handleResize();
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  useEffect(() => {
+    const syncBrand = (event) => {
+      if (event?.type === 'storage' && event.key && event.key !== 'prp_system_config') return;
+      const next = String(readSystemConfig()?.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN';
+      setInstitutionName(next);
+    };
+    window.addEventListener('prp-admin-updated', syncBrand);
+    window.addEventListener('storage', syncBrand);
+    return () => {
+      window.removeEventListener('prp-admin-updated', syncBrand);
+      window.removeEventListener('storage', syncBrand);
+    };
   }, []);
 
   useEffect(() => {
@@ -209,7 +227,7 @@ export default function Navbar() {
             >
               <motion.img
                 src={logoPln}
-                alt="Logo Institut Teknologi PLN"
+                alt={`Logo ${institutionName}`}
                 animate={{ height: isFolded ? 28 : 36 }}
                 transition={headerTransition}
                 onError={(e) => {
@@ -290,7 +308,7 @@ export default function Navbar() {
                   whiteSpace: 'nowrap',
                 }}
               >
-                Institut Teknologi PLN
+                {institutionName}
               </motion.span>
             </div>
           </Link>

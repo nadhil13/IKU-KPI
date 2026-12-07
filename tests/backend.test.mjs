@@ -3111,3 +3111,218 @@ test('Regresi Batch 4 (#1 Kritis, #3 SPI, #4-#6 .xlsx/Konteks/Skor 102, #9 Sesi 
     try { fs.rmSync(tmpDirB, { recursive: true, force: true }); } catch { /* Abaikan lock Windows */ }
   }
 });
+
+test('Regresi Batch 5 (#2 sleep/logout sesi ganda, #3 anti duplikasi submit, #7/#9e maintenance & nonaktif, #9d akun baru, #9f nama institusi, #9g audit autosave, #9h dedup periode)', async () => {
+  closeDatabase();
+  getDatabase(':memory:');
+
+  const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'admin@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.json.accessToken;
+
+  const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(baktLogin.status, 200);
+  const baktToken = baktLogin.json.accessToken;
+
+  // Seed 3 duplikat PERIOD_STATUS warisan + 1 notifikasi global ALL lama sebelum QA5 dibuat
+  const oldIso = new Date(Date.now() - 120000).toISOString();
+  const seedNotifPush = await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_notifications_v1: [
+          { id: 'dup-per-1', kind: 'PERIOD_STATUS', title: 'Pembaruan Status & Tenggat Periode Evaluasi', message: 'Toggle 1', targetType: 'ALL', actorEmail: 'admin@itpln.ac.id', createdAt: oldIso, readBy: [] },
+          { id: 'dup-per-2', kind: 'PERIOD_STATUS', title: 'Pembaruan Status & Tenggat Periode Evaluasi', message: 'Toggle 2', targetType: 'ALL', actorEmail: 'admin@itpln.ac.id', createdAt: oldIso, readBy: [] },
+          { id: 'dup-per-3', kind: 'PERIOD_STATUS', title: 'Pembaruan Status & Tenggat Periode Evaluasi', message: 'Toggle 3', targetType: 'ALL', actorEmail: 'admin@itpln.ac.id', createdAt: oldIso, readBy: [] },
+        ],
+      },
+    },
+  });
+  assert.equal(seedNotifPush.status, 200);
+  const dedupedPeriodNotifs = (seedNotifPush.json.stores.prp_notifications_v1 || []).filter((n) => n.kind === 'PERIOD_STATUS');
+  assert.equal(dedupedPeriodNotifs.length, 1, '#9h: Tiga entri PERIOD_STATUS identik dalam 60 detik wajib terdeduplikasi menjadi 1');
+
+  // #9d: Buat akun baru QA5 -> login & bootstrap tidak boleh mewarisi backlog notifikasi global lama
+  const createQa5 = await invokeApi('POST', '/api/v1/users', {
+    token: adminToken,
+    body: {
+      user: {
+        email: 'qa5@itpln.ac.id',
+        name: 'Pengguna Baru QA5',
+        unit: 'Unit Uji QA5',
+        role: 'kpi_only',
+        picCodes: ['BAKT'],
+        status: 'Aktif',
+        password: 'PasswordQA5!123',
+      },
+    },
+  });
+  assert.equal(createQa5.status, 201);
+  assert.ok(createQa5.json.user.createdAt, '#9d: Pengguna baru wajib menyimpan createdAt');
+
+  const qa5Login = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'qa5@itpln.ac.id', password: 'PasswordQA5!123' },
+  });
+  assert.equal(qa5Login.status, 200);
+  const qa5Boot = await invokeApi('GET', '/api/v1/bootstrap', { token: qa5Login.json.accessToken });
+  assert.equal(qa5Boot.status, 200);
+  assert.equal(
+    (qa5Boot.json.stores.prp_notifications_v1 || []).length,
+    0,
+    '#9d: Akun baru QA5 tidak boleh mewarisi notifikasi global sebelum akun dibuat',
+  );
+
+  // #2: Tab close beacon (/api/v1/auth/sessions/sleep) segera membersihkan sesi dari hitungan sesi ganda tanpa mencabut JWT
+  const sleepRes = await invokeApi('POST', '/api/v1/auth/sessions/sleep', { token: qa5Login.json.accessToken });
+  assert.equal(sleepRes.status, 200);
+  const qa5Login2 = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'qa5@itpln.ac.id', password: 'PasswordQA5!123' },
+  });
+  assert.equal(qa5Login2.status, 200);
+  assert.equal(qa5Login2.json.concurrentSessions?.detected, false, '#2: Tab lama yang sudah ditutup (sleep) tidak boleh memicu banner 2 SESI AKTIF');
+  assert.equal(qa5Login2.json.concurrentSessions?.count, 1);
+
+  // JWT sesi 1 tetap valid jika ternyata F5 reload (bukan dicabut permanen)
+  const qa5ReloadMe = await invokeApi('GET', '/api/v1/auth/me', { token: qa5Login.json.accessToken });
+  assert.equal(qa5ReloadMe.status, 200);
+
+  // #2: Logout menghapus sesi dari /api/v1/auth/sessions secara instan
+  const qa5Logout1 = await invokeApi('POST', '/api/v1/auth/logout', { token: qa5Login.json.accessToken });
+  assert.equal(qa5Logout1.status, 200);
+  const qa5SessionsAfterLogout = await invokeApi('GET', '/api/v1/auth/sessions', { token: qa5Login2.json.accessToken });
+  assert.equal(qa5SessionsAfterLogout.status, 200);
+  assert.equal(qa5SessionsAfterLogout.json.count, 1, '#2: Setelah logout sesi 1, sisa sesi aktif harus tepat 1');
+
+  // #9e: Nonaktifkan QA5 -> pesan login harus menyebut Administrator Sistem (bukan Administrator PRP) tanpa remainingAttempts
+  await invokeApi('POST', '/api/v1/users', {
+    token: adminToken,
+    body: { user: { ...createQa5.json.user, status: 'Nonaktif' } },
+  });
+  const disabledLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'qa5@itpln.ac.id', password: 'PasswordQA5!123' },
+  });
+  assert.equal(disabledLogin.status, 403);
+  assert.doesNotMatch(disabledLogin.json.error, /Administrator PRP/i);
+  assert.match(disabledLogin.json.error, /Administrator Sistem/i);
+  assert.equal(disabledLogin.json.remainingAttempts, undefined);
+
+  // #7 & #9f: Aktifkan maintenance & ubah nama institusi -> login SPI wajib ditolak 503 eksplisit & public/meta mencerminkan nama baru
+  await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_system_config: {
+          institutionName: 'ITPLN Energi Nusantara',
+          maintenanceMode: true,
+          maintenanceMessage: 'Pembaruan sistem terjadwal.',
+        },
+      },
+    },
+  });
+  const pubMeta = await invokeApi('GET', '/api/v1/public/meta');
+  assert.equal(pubMeta.status, 200);
+  assert.equal(pubMeta.json.institutionName, 'ITPLN Energi Nusantara');
+  assert.equal(pubMeta.json.maintenanceMode, true);
+
+  const spiMaintLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'spi@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(spiMaintLogin.status, 503);
+  assert.equal(spiMaintLogin.json.maintenanceMode, true);
+  assert.match(spiMaintLogin.json.error, /Mode Pemeliharaan/i);
+
+  // Matikan maintenance untuk uji #3 dan #9g
+  await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_system_config: {
+          institutionName: 'ITPLN Energi Nusantara',
+          maintenanceMode: false,
+          maintenanceMessage: '',
+        },
+      },
+    },
+  });
+
+  // #9g: Autosave draf murni unit TIDAK boleh menulis KPI_UNIT_SYNC ke audit_logs
+  const { listAuditLogs } = await import('../backend/src/services/database.js');
+  const bootBakt = await invokeApi('GET', '/api/v1/bootstrap', { token: baktToken });
+  const activeWf = bootBakt.json.stores.prp_kpi_distribution_v1;
+  const formId = activeWf.forms[0].id;
+  const baktItem = (activeWf.forms[0].sections || [])
+    .flatMap((s) => s.items || [])
+    .find((it) => (it.pics || []).includes('BAKT') && Array.isArray(it.subrows) && it.subrows.length > 0);
+  const baktSubKey = baktItem.subrows[0].key;
+  const baktKey = `${formId}:bakt@itpln.ac.id`;
+  const auditsBeforeDraft = listAuditLogs(200).filter((a) => a.action === 'KPI_UNIT_SYNC').length;
+  const draftPush = await invokeApi('POST', '/api/v1/sync/push', {
+    token: baktToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          ...activeWf,
+          drafts: {
+            [baktKey]: { formId, email: 'bakt@itpln.ac.id', values: { [baktSubKey]: '80' }, notes: {}, updatedAt: new Date().toISOString() },
+          },
+        },
+      },
+    },
+  });
+  assert.equal(draftPush.status, 200);
+  const auditsAfterDraft = listAuditLogs(200).filter((a) => a.action === 'KPI_UNIT_SYNC').length;
+  assert.equal(auditsAfterDraft, auditsBeforeDraft, '#9g: Autosave draf unit tidak boleh menambah entri KPI_UNIT_SYNC');
+
+  // #3: Submit unit mengirim prp_kpi_distribution_v1 + prp_notifications_v1 bersamaan -> wajib menghasilkan TEPAT 1 notifikasi ke Admin
+  const nowSubmitIso = new Date().toISOString();
+  const submitPush = await invokeApi('POST', '/api/v1/sync/push', {
+    token: baktToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          ...activeWf,
+          submissions: {
+            [baktKey]: {
+              formId,
+              email: 'bakt@itpln.ac.id',
+              unit: 'Biro Akuntansi (BAKT)',
+              picCodes: ['BAKT'],
+              status: 'SUBMITTED',
+              values: { [baktSubKey]: '100' },
+              notes: {},
+              submittedAt: nowSubmitIso,
+            },
+          },
+        },
+        prp_notifications_v1: [
+          {
+            id: `notif-bakt-submit-${Date.now()}`,
+            kind: 'SUBMISSION_STATUS',
+            priority: 'HIGH',
+            title: 'Pengajuan KPI Masuk: Biro Akuntansi (BAKT)',
+            message: 'BAKT mengirimkan pengajuan KPI.',
+            targetType: 'ROLE',
+            targetValue: 'superadmin_prp',
+            includeSuperadmin: true,
+            actorEmail: 'bakt@itpln.ac.id',
+            createdAt: nowSubmitIso,
+            readBy: ['bakt@itpln.ac.id'],
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(submitPush.status, 200);
+  const auditsAfterSubmit = listAuditLogs(200).filter((a) => a.action === 'KPI_UNIT_SYNC').length;
+  assert.equal(auditsAfterSubmit, auditsBeforeDraft + 1, '#9g: Submit bermakna tetap tercatat di KPI_UNIT_SYNC');
+
+  const adminBootAfterSubmit = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+  const submitNotifs = (adminBootAfterSubmit.json.stores.prp_notifications_v1 || []).filter(
+    (n) => String(n.actorEmail || '').toLowerCase() === 'bakt@itpln.ac.id' && /^Pengajuan KPI/i.test(String(n.title || '')),
+  );
+  assert.equal(submitNotifs.length, 1, '#3: Setiap submit PIC wajib menghasilkan tepat 1 notifikasi untuk Admin (nol duplikasi)');
+});

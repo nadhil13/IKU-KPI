@@ -4,7 +4,9 @@ import { PenLine, Plus, RotateCcw, Search, Undo2, X } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
 import {
+  doesFormMatchPeriod,
   getEditableItemsForUser,
+  listKpiPeriodsWithStatus,
   readKpiWorkflow,
   readUnitDraft,
   readUnitEvidence,
@@ -45,8 +47,15 @@ function collectRows() {
       .filter((u) => u?.email && u.status !== 'Nonaktif')
       .map((u) => String(u.email).trim().toLowerCase()),
   );
+  const activePeriods = listKpiPeriodsWithStatus(kpi).filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
   const kpiRows = (kpi.forms || [])
-    .filter((form) => !/\b2027\b/.test(String(form.period || '')))
+    .filter((form) => {
+      if (/\b2027\b/.test(String(form.period || ''))) return false;
+      if (activePeriods.length > 0) {
+        return activePeriods.some((p) => doesFormMatchPeriod(form, p.year) || doesFormMatchPeriod(form, p.id) || doesFormMatchPeriod(form, p.label));
+      }
+      return true;
+    })
     .flatMap((form) => (form.units || [])
       .filter((unit) => {
         const em = String(unit?.email || '').trim().toLowerCase();

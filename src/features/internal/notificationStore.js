@@ -6,7 +6,12 @@
 import { readMergedUsers } from '../auth/authAccounts.js';
 import { getUserPicCodes, normalizePicCodes } from '../kpi/kpiSchema.js';
 import { dispatchOsNotification } from '../../lib/pwaNotifications.js';
-import { readTabSessionUser, readTabAccessToken } from '../../lib/sessionIsolation.js';
+import {
+  readTabSessionUser,
+  readTabAccessToken,
+  readTabScopedRaw,
+  writeTabScopedRaw,
+} from '../../lib/sessionIsolation.js';
 import { apiUrl } from '../../lib/apiConfig.js';
 
 export const NOTIFICATIONS_STORAGE_KEY = 'prp_notifications_v1';
@@ -15,8 +20,7 @@ export const NOTIFICATIONS_EVENT = 'prp-notifications-updated';
 
 const readJSON = (key, fallback) => {
   try {
-    if (typeof localStorage === 'undefined') return fallback;
-    const raw = localStorage.getItem(key);
+    const raw = readTabScopedRaw(key);
     return raw ? (JSON.parse(raw) ?? fallback) : fallback;
   } catch {
     return fallback;
@@ -25,8 +29,7 @@ const readJSON = (key, fallback) => {
 
 const writeJSON = (key, value) => {
   try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(key, JSON.stringify(value));
+    writeTabScopedRaw(key, JSON.stringify(value));
   } catch {
     // Abaikan kuota penyimpanan penuh
   }
@@ -49,10 +52,16 @@ export const readEmailOutbox = readEmailOutboxLogs;
 export function doesNotificationMatchUser(notif, user) {
   if (!notif || !user || !user.email) return false;
   const email = user.email.toLowerCase();
-  if (user.role === 'superadmin_prp' && notif.includeSuperadmin) return true;
-
   const targetType = String(notif.targetType || 'ALL').toUpperCase();
   const targetValue = String(notif.targetValue || '').trim();
+  if (user.createdAt && notif.createdAt && targetType !== 'USER' && user.role !== 'superadmin_prp') {
+    const userCreatedMs = Date.parse(user.createdAt);
+    const notifCreatedMs = Date.parse(notif.createdAt);
+    if (Number.isFinite(userCreatedMs) && Number.isFinite(notifCreatedMs) && notifCreatedMs < userCreatedMs - 5000) {
+      return false;
+    }
+  }
+  if (user.role === 'superadmin_prp' && notif.includeSuperadmin) return true;
 
   if (targetType === 'ALL') return true;
   if (targetType === 'ROLE') {
@@ -220,7 +229,7 @@ export function pushRealtimeNotification({
     includeSuperadmin: Boolean(includeSuperadmin),
     emailAuditId: emailAudit?.id || null,
     emailRecipients: toEmails,
-    readBy: [],
+    readBy: resolvedActorEmail ? [String(resolvedActorEmail).trim().toLowerCase()] : [],
     createdAt: now,
   };
 
@@ -260,11 +269,42 @@ export function getNotificationsForUser(user) {
   const email = user.email.toLowerCase();
   const all = readAllNotifications();
   return all
-    .filter((n) => doesNotificationMatchUser(n, user) || (user.role === 'superadmin_prp' && n.actorEmail?.toLowerCase() === email))
-    .map((n) => ({
-      ...n,
-      isRead: Array.isArray(n.readBy) && n.readBy.some((r) => String(r).toLowerCase() === email),
-    }));
+    .filter((n) => doesNotificationMatchUser(n, user))
+    .map((n) => {
+      const isSelfActor = String(n.actorEmail || '').trim().toLowerCase() === email;
+      const inReadBy = Array.isArray(n.readBy) && n.readBy.some((r) => String(r).toLowerCase() === email);
+      return {
+        ...n,
+        isRead: isSelfActor || inReadBy,
+      };
+    });
+}
+
+export function markUnitSubmissionNotificationsRead(unitEmail, readerEmail) {
+  const cleanUnit = String(unitEmail || '').trim().toLowerCase();
+  const cleanReader = String(readerEmail || '').trim().toLowerCase();
+  if (!cleanUnit || !cleanReader) return;
+  const all = readAllNotifications();
+  let changed = false;
+  const next = all.map((n) => {
+    const kind = String(n?.kind || '').toUpperCase();
+    const title = String(n?.title || '').trim().toLowerCase();
+    const actor = String(n?.actorEmail || '').trim().toLowerCase();
+    const isUnitSubmit = (kind === 'SUBMISSION_STATUS' || kind === 'WORKFLOW')
+      && title.startsWith('pengajuan kpi')
+      && actor === cleanUnit;
+    if (!isUnitSubmit) return n;
+    const readBy = Array.isArray(n.readBy) ? n.readBy : [];
+    if (readBy.some((r) => String(r).toLowerCase() === cleanReader)) return n;
+    changed = true;
+    return { ...n, readBy: [...readBy, cleanReader] };
+  });
+  if (changed) {
+    writeJSON(NOTIFICATIONS_STORAGE_KEY, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(NOTIFICATIONS_EVENT));
+    }
+  }
 }
 
 export function markNotificationRead(notifId, userEmail) {
@@ -293,8 +333,7 @@ export function markAllNotificationsRead(user) {
   const all = readAllNotifications();
   let changed = false;
   const next = all.map((n) => {
-    const isVisibleToUser = doesNotificationMatchUser(n, user)
-      || (user.role === 'superadmin_prp' && n.actorEmail?.toLowerCase() === email);
+    const isVisibleToUser = doesNotificationMatchUser(n, user);
     if (!isVisibleToUser) return n;
     const readBy = Array.isArray(n.readBy) ? n.readBy : [];
     if (readBy.some((r) => String(r).toLowerCase() === email)) return n;
@@ -312,6 +351,8 @@ export function markAllNotificationsRead(user) {
 export function subscribeNotifications(callback) {
   if (typeof window === 'undefined') return () => {};
   const onStorage = (event) => {
+    // Saat terautentikasi, notifikasi diisolasi per tab di sessionStorage sehingga storage event tab lain diabaikan
+    if (readTabAccessToken()) return;
     if (!event.key || event.key === NOTIFICATIONS_STORAGE_KEY || event.key === EMAIL_OUTBOX_STORAGE_KEY) {
       callback();
     }

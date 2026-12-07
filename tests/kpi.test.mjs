@@ -842,12 +842,15 @@ test('Verifikasi SPI ketat Read-Only (tanpa wewenang edit/status/umpan balik) na
   assert.equal(board.values.a1_val, '114');
   assert.equal(board.evidenceByItem.A_1a.length, 1);
 
-  // Validasi Renbang tercatat rapi sebagai informasi progres
+  // Validasi Renbang tercatat rapi dengan progres jujur (1 dari 2 PIC Utama baru mengirim)
   const initialVal = evaluateRenbangValidationStatus(form.id);
   assert.equal(initialVal.isValidated100, false);
-  const unlockedVal = setRenbangFinalValidation(form.id, true, adminPrp, { note: 'Seluruh data KPI tervalidasi Renbang' });
-  assert.equal(unlockedVal.isValidated100, true);
-  assert.equal(unlockedVal.progressPercent, 100);
+  const unlockedVal = setRenbangFinalValidation(form.id, true, adminPrp, { note: 'Pengajuan terkirim tervalidasi Renbang' });
+  assert.equal(unlockedVal.renbangValidatedFinal, true);
+  assert.equal(unlockedVal.validatedUnits, 1);
+  assert.equal(unlockedVal.totalUnits, 2);
+  assert.equal(unlockedVal.progressPercent, 50);
+  assert.equal(unlockedVal.isValidated100, false);
 
   // SPI dilarang keras mengedit data, mengunggah bukti, maupun mengisi form umpan balik audit
   assert.throws(
@@ -1497,4 +1500,81 @@ test('Regresi Batch 4 (#2 pesan file .txt & >5MB spesifik, #3 status pemeriksaan
   );
   assert.equal(spiRec.items.A_1b.verificationStatus, 'SESUAI_BUKTI');
   assert.equal(store.readSpiAuditForForm('form_kpi_2026').items.A_1b.auditNote, 'Cocok dengan dokumen SK');
+});
+
+test('Regresi Batch 5 (#4 verifikasi massal 1 ringkasan tanpa self-notif, #5 reset bersihkan notif, #6 progres jujur, #8b hapus periode)', () => {
+  memory.clear();
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin KPI', role: 'superadmin_prp', status: 'Aktif' };
+  const baktUser = { email: 'bakt@itpln.ac.id', name: 'Biro Akuntansi', unit: 'BAKT', role: 'kpi_only', status: 'Aktif', picCodes: ['BAKT'] };
+  const form = store.distributeKpiForm(
+    [
+      {
+        code: 'A',
+        title: 'Keberlanjutan',
+        totalWeight: 100,
+        isPenaltySection: false,
+        items: [
+          { id: 'A_1a', no: '1a', indikator: 'Indikator Satu', bobot: 50, targetNum: 100, primaryPic: 'BAKT', pics: ['BAKT'], formulaExpr: 'I1/T*100', subrows: [{ key: 'a1_v', label: 'Realisasi' }] },
+          { id: 'A_1b', no: '1b', indikator: 'Indikator Dua', bobot: 50, targetNum: 100, primaryPic: 'PPA', pics: ['PPA'], formulaExpr: 'I1/T*100', subrows: [{ key: 'a2_v', label: 'Realisasi' }] },
+        ],
+      },
+    ],
+    { period: '2026', actor: adminUser },
+  );
+
+  // Unggah 5 bukti untuk BAKT
+  for (let i = 1; i <= 5; i += 1) {
+    store.addUnitEvidence(form.id, baktUser, {
+      indicatorId: 'A_1a',
+      kind: 'link',
+      label: `eviden-uji-${i}`,
+      url: `https://drive.google.com/file/d/doc-${i}`,
+    });
+  }
+  store.submitUnitKpi(form.id, baktUser, { a1_v: '100' }, {});
+  const notifsBeforeBulk = JSON.parse(memory.get('prp_notifications_v1') || '[]');
+  const bulkRes = store.verifyAllPendingUnitEvidence(form.id, baktUser.email, adminUser);
+  assert.equal(bulkRes.verifiedCount, 5);
+  const notifsAfterBulk = JSON.parse(memory.get('prp_notifications_v1') || '[]');
+  assert.equal(
+    notifsAfterBulk.length - notifsBeforeBulk.length,
+    1,
+    '#4: Verifikasi Semua Bukti atas 5 berkas wajib menghasilkan tepat 1 notifikasi ringkasan ke PIC',
+  );
+  const summaryNotif = notifsAfterBulk[0];
+  assert.match(summaryNotif.title, /5 Dokumen/i);
+  assert.equal(summaryNotif.includeSuperadmin, false, '#4: Verifikasi bukti tidak boleh menotifikasi Admin sendiri');
+  assert.ok(summaryNotif.readBy.includes('admin@itpln.ac.id'), '#4: Aktor otomatis ditandai sudah membaca aksinya sendiri');
+
+  // #6: Sahkan massal dengan 1 dari 2 PIC Utama harus menampilkan progres jujur 1/2 (50%), bukan 2/2 (100%)
+  const bulkVal = store.setRenbangFinalValidation(form.id, true, adminUser, { approveAllSubmitted: true });
+  assert.equal(bulkVal.validatedUnits, 1);
+  assert.equal(bulkVal.totalUnits, 2);
+  assert.equal(bulkVal.progressPercent, 50);
+  assert.equal(bulkVal.isValidated100, false);
+  assert.equal(bulkVal.renbangValidatedFinal, true);
+
+  // #5: Kunci Final lalu Reset Unit wajib menandai notifikasi LOCKED lama sebagai sudah dibaca
+  store.reviewUnitKpi(form.id, baktUser.email, 'LOCKED', 'Kunci final uji', adminUser);
+  store.resetUnitKpiByAdmin(form.id, baktUser.email, adminUser);
+  const notifsAfterReset = JSON.parse(memory.get('prp_notifications_v1') || '[]');
+  const lockNotif = notifsAfterReset.find((n) => n.meta?.status === 'LOCKED');
+  assert.ok(lockNotif, 'Notifikasi LOCKED historis ada di log');
+  assert.ok(
+    lockNotif.readBy.includes('bakt@itpln.ac.id'),
+    '#5: Reset unit wajib menandai notifikasi status lama sebagai dibaca agar tidak muncul sebagai banner aktif',
+  );
+
+  // #8b: Hapus periode membersihkan form yatim dan listKpiPeriodsWithStatus tidak meregenerasi periode yang sudah dihapus
+  memory.set('prp_periods', JSON.stringify([
+    { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
+  ]));
+  const formOld = store.distributeKpiForm(form.sections, { period: '2024', actor: adminUser });
+  assert.ok(store.readKpiWorkflow().forms.some((f) => f.id === formOld.id));
+  const removed = store.removeKpiFormsForDeletedPeriod('2024', adminUser);
+  assert.equal(removed, true);
+  assert.equal(store.readKpiWorkflow().forms.some((f) => f.id === formOld.id), false);
+  const periodsList = store.listKpiPeriodsWithStatus(store.readKpiWorkflow());
+  assert.equal(periodsList.length, 1);
+  assert.equal(periodsList[0].id, '2026');
 });

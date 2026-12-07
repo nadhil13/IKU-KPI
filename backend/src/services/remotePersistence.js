@@ -367,11 +367,11 @@ export async function acquireRemoteWriteLock({ ttlMs = 15000, waitTimeoutMs = 90
   return { acquired: false, remote: true, error: lastSyncError, release: async () => {} };
 }
 
-export async function touchRemoteSessionHeartbeat(jti, ttlSec = 75) {
+export async function touchRemoteSessionHeartbeat(jti, ttlSec = 45) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !jti || cfg.provider !== 'remote-kv-synced') return false;
   try {
-    await kvCommand(cfg, ['SET', `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`, String(Math.floor(Date.now() / 1000)), 'EX', String(Math.max(30, Number(ttlSec) || 75))]);
+    await kvCommand(cfg, ['SET', `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`, String(Math.floor(Date.now() / 1000)), 'EX', String(Math.max(20, Number(ttlSec) || 45))]);
     return true;
   } catch {
     return false;
@@ -398,6 +398,12 @@ export async function deleteRemoteSessionHeartbeat(jti) {
   } catch {
     return false;
   }
+}
+
+export async function deleteRemoteSessionHeartbeatsBatch(jtis = []) {
+  const list = [...new Set((Array.isArray(jtis) ? jtis : []).map((v) => String(v || '').trim()).filter(Boolean))];
+  if (list.length === 0) return;
+  await Promise.all(list.map((jti) => deleteRemoteSessionHeartbeat(jti).catch(() => false)));
 }
 
 export function exportOperationalSnapshot(db) {
@@ -436,8 +442,8 @@ export function importOperationalSnapshot(db, snapshot) {
       INSERT INTO users (
         email, id, code, password_hash, name, short_name, role, role_title,
         badge, allowed_portals_json, pic_codes_json, unit, avatar, status,
-        must_change_password, last_login_at, password_updated_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        must_change_password, last_login_at, password_updated_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const u of snapshot.users || []) {
       insUser.run(
@@ -445,7 +451,7 @@ export function importOperationalSnapshot(db, snapshot) {
         u.role, u.role_title ?? '', u.badge ?? '', u.allowed_portals_json ?? '["kpi"]',
         u.pic_codes_json ?? '[]', u.unit ?? '', u.avatar ?? 'USR', u.status ?? 'Aktif',
         Number(u.must_change_password) ? 1 : 0, u.last_login_at ?? null,
-        Number(u.password_updated_at) || 0, u.updated_at ?? new Date().toISOString(),
+        Number(u.password_updated_at) || 0, u.created_at ?? null, u.updated_at ?? new Date().toISOString(),
       );
     }
 
@@ -455,7 +461,8 @@ export function importOperationalSnapshot(db, snapshot) {
     `);
     for (const s of snapshot.sessions || []) {
       const fallbackSeen = Math.floor(Date.parse(s.created_at || '') / 1000) || Math.floor(Date.now() / 1000);
-      const lastSeen = Number(s.last_seen_at) > 0 ? Number(s.last_seen_at) : fallbackSeen;
+      const numSeen = Number(s.last_seen_at);
+      const lastSeen = numSeen === -1 ? -1 : (numSeen > 0 ? numSeen : fallbackSeen);
       insSess.run(s.jti, s.email, s.role, s.ip ?? '', s.user_agent ?? '', s.created_at, s.expires_at, s.revoked_at ?? null, lastSeen);
     }
 

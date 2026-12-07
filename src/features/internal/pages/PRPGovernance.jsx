@@ -10,6 +10,7 @@ import KPISubmissionInbox from '../../kpi/components/KPISubmissionInbox';
 import AllSubmissionsTable from '../components/AllSubmissionsTable';
 import SystemSettings from '../components/SystemSettings';
 import { readAudit, readSystemConfig, writeAudit } from '../adminStore';
+import { removeKpiFormsForDeletedPeriod } from '../../kpi/kpiWorkflowStore';
 import {
   pushRealtimeNotification,
   readEmailOutbox,
@@ -79,6 +80,12 @@ function formatDeadlineDisplay(value) {
 
 function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePeriod }) {
   const [draft, setDraft] = useState({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const labelVal = 'label' in draft ? draft.label : (period.label || '');
   const startVal = 'start' in draft ? draft.start : (period.start || '');
@@ -164,113 +171,127 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
           onChange={(event) => setDraft((prev) => ({ ...prev, end: event.target.value }))}
         />
       </div>
-      <div className="gov-period-cell">
-        <span className="gov-period-field-label">Tenggat Pengisian</span>
-        <input
-          name={`period_deadline_${period.id}`}
-          aria-label={`Tenggat periode opsional ${period.label}`}
-          type="datetime-local"
-          value={deadlineVal}
-          disabled={isArchivedLocked}
-          readOnly={isArchivedLocked}
-          style={lockedInputStyle}
-          onChange={(event) => setDraft((prev) => ({ ...prev, submissionDeadline: event.target.value }))}
-        />
-        <small style={{ display: 'block', marginTop: '4px', color: deadlineVal ? '#094E68' : '#475569', fontSize: '0.68rem', fontWeight: deadlineVal ? 600 : 400 }}>
-          {isArchivedLocked
-            ? 'Periode arsip terkunci permanen untuk integritas historis.'
-            : deadlineVal
-              ? `Tenggat periode aktif: ${formatDeadlineDisplay(deadlineVal)}`
-              : globalDeadline
-                ? `Mengikuti tenggat global: ${formatDeadlineDisplay(globalDeadline)}`
-                : 'Belum ada tenggat khusus (mengikuti tanggal akhir periode)'}
-        </small>
-      </div>
-      <div className="gov-period-cell">
-        <span className="gov-period-field-label">Status Siklus</span>
-        <select
-          name={`period_status_${period.id}`}
-          aria-label={`Status periode ${period.label}`}
-          value={statusVal}
-          onChange={(event) => {
-            const nextStatus = event.target.value;
-            setDraft((prev) => ({
-              ...prev,
-              status: nextStatus,
-              ...(nextStatus === 'Archived' ? { inputOpen: false } : {}),
-            }));
-          }}
-        >
-          <option>Active</option>
-          <option>Draft</option>
-          <option>Archived</option>
-        </select>
-      </div>
-      <div className="gov-period-cell gov-period-check-cell">
-        <span className="gov-period-field-label">Akses Unit &amp; Simpan</span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <label style={isArchivedLocked ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}>
-            <input
-              type="checkbox"
-              name={`period_open_${period.id}`}
-              aria-label={`Buka akses input untuk ${period.label}`}
-              checked={statusVal === 'Archived' ? false : inputOpenVal}
-              disabled={isArchivedLocked || statusVal === 'Archived'}
-              onChange={(event) => setDraft((prev) => ({ ...prev, inputOpen: event.target.checked }))}
-            />
-            <span>Input dibuka</span>
-          </label>
-          <strong
-            style={{
-              fontFamily: 'var(--ent-mono)',
-              fontSize: '0.68rem',
-              fontWeight: 800,
-              letterSpacing: '0.03em',
-              color: statusVal === 'Active' && inputOpenVal ? '#166534' : '#B91C1C',
-            }}
-          >
-            {isArchivedLocked
-              ? 'ARSIP (TERKUNCI)'
-              : statusVal === 'Active' && inputOpenVal
-                ? 'AKTIF (TERBUKA)'
-                : 'TIDAK AKTIF (TERTUTUP)'}
-          </strong>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
-          <button
-            type="button"
-            className={`gov-button ${isDirty ? 'gov-button-primary' : ''}`}
-            disabled={!isDirty}
-            style={{ minHeight: '38px', padding: '0.35rem 0.75rem', opacity: isDirty ? 1 : 0.55 }}
-            onClick={handleSave}
-          >
-            <Save size={13} />
-            <span>Simpan Perubahan</span>
-          </button>
-          {isDirty && (
-            <button
-              type="button"
-              className="gov-button"
-              style={{ minHeight: '38px', padding: '0.35rem 0.65rem' }}
-              onClick={() => setDraft({})}
-            >
-              <span>Batal</span>
-            </button>
-          )}
-          {canDelete && (
-            <button
-              type="button"
-              className="gov-button"
-              aria-label={`Hapus periode ${period.label}`}
-              style={{ minHeight: '38px', padding: '0.35rem 0.65rem', borderColor: '#FCA5A5', color: '#B91C1C', background: '#FEF2F2' }}
-              onClick={() => onDeletePeriod(period.id)}
-            >
-              <Trash2 size={13} />
-              <span>Hapus</span>
-            </button>
-          )}
-        </div>
-      </div>
+      {(() => {
+        const effectiveDeadline = deadlineVal || globalDeadline || '';
+        const parsedDeadlineMs = effectiveDeadline ? Date.parse(effectiveDeadline) : Number.NaN;
+        const isDeadlinePassed = Boolean(!isArchivedLocked && effectiveDeadline && Number.isFinite(parsedDeadlineMs) && nowMs > parsedDeadlineMs);
+        const isActuallyOpen = !isArchivedLocked && statusVal === 'Active' && inputOpenVal && !isDeadlinePassed;
+        return (
+          <>
+            <div className="gov-period-cell">
+              <span className="gov-period-field-label">Tenggat Pengisian</span>
+              <input
+                name={`period_deadline_${period.id}`}
+                aria-label={`Tenggat periode opsional ${period.label}`}
+                type="datetime-local"
+                value={deadlineVal}
+                disabled={isArchivedLocked}
+                readOnly={isArchivedLocked}
+                style={lockedInputStyle}
+                onChange={(event) => setDraft((prev) => ({ ...prev, submissionDeadline: event.target.value }))}
+              />
+              <small style={{ display: 'block', marginTop: '4px', color: isDeadlinePassed ? '#B91C1C' : (deadlineVal ? '#094E68' : '#475569'), fontSize: '0.68rem', fontWeight: (isDeadlinePassed || deadlineVal) ? 700 : 400 }}>
+                {isArchivedLocked
+                  ? 'Periode arsip terkunci permanen untuk integritas historis.'
+                  : isDeadlinePassed
+                    ? `Tenggat telah berakhir (${formatDeadlineDisplay(effectiveDeadline)}) - input unit terkunci otomatis.`
+                    : deadlineVal
+                      ? `Tenggat periode aktif: ${formatDeadlineDisplay(deadlineVal)}`
+                      : globalDeadline
+                        ? `Mengikuti tenggat global: ${formatDeadlineDisplay(globalDeadline)}`
+                        : 'Belum ada tenggat khusus (mengikuti tanggal akhir periode)'}
+              </small>
+            </div>
+            <div className="gov-period-cell">
+              <span className="gov-period-field-label">Status Siklus</span>
+              <select
+                name={`period_status_${period.id}`}
+                aria-label={`Status periode ${period.label}`}
+                value={statusVal}
+                onChange={(event) => {
+                  const nextStatus = event.target.value;
+                  setDraft((prev) => ({
+                    ...prev,
+                    status: nextStatus,
+                    ...(nextStatus === 'Archived' ? { inputOpen: false } : {}),
+                  }));
+                }}
+              >
+                <option>Active</option>
+                <option>Draft</option>
+                <option>Archived</option>
+              </select>
+            </div>
+            <div className="gov-period-cell gov-period-check-cell">
+              <span className="gov-period-field-label">Akses Unit &amp; Simpan</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <label style={isArchivedLocked ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}>
+                  <input
+                    type="checkbox"
+                    name={`period_open_${period.id}`}
+                    aria-label={`Buka akses input untuk ${period.label}`}
+                    checked={statusVal === 'Archived' ? false : inputOpenVal}
+                    disabled={isArchivedLocked || statusVal === 'Archived'}
+                    onChange={(event) => setDraft((prev) => ({ ...prev, inputOpen: event.target.checked }))}
+                  />
+                  <span>Input dibuka</span>
+                </label>
+                <strong
+                  style={{
+                    fontFamily: 'var(--ent-mono)',
+                    fontSize: '0.68rem',
+                    fontWeight: 800,
+                    letterSpacing: '0.03em',
+                    color: isActuallyOpen ? '#166534' : (isDeadlinePassed && statusVal === 'Active' ? '#92400E' : '#B91C1C'),
+                  }}
+                >
+                  {isArchivedLocked
+                    ? 'ARSIP (TERKUNCI)'
+                    : isActuallyOpen
+                      ? 'AKTIF (TERBUKA)'
+                      : isDeadlinePassed && statusVal === 'Active' && inputOpenVal
+                        ? 'AKTIF (TERKUNCI TENGGAT)'
+                        : 'TIDAK AKTIF (TERTUTUP)'}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
+                <button
+                  type="button"
+                  className={`gov-button ${isDirty ? 'gov-button-primary' : ''}`}
+                  disabled={!isDirty}
+                  style={{ minHeight: '38px', padding: '0.35rem 0.75rem', opacity: isDirty ? 1 : 0.55 }}
+                  onClick={handleSave}
+                >
+                  <Save size={13} />
+                  <span>Simpan Perubahan</span>
+                </button>
+                {isDirty && (
+                  <button
+                    type="button"
+                    className="gov-button"
+                    style={{ minHeight: '38px', padding: '0.35rem 0.65rem' }}
+                    onClick={() => setDraft({})}
+                  >
+                    <span>Batal</span>
+                  </button>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    className="gov-button"
+                    aria-label={`Hapus periode ${period.label}`}
+                    style={{ minHeight: '38px', padding: '0.35rem 0.65rem', borderColor: '#FCA5A5', color: '#B91C1C', background: '#FEF2F2' }}
+                    onClick={() => onDeletePeriod(period.id)}
+                  >
+                    <Trash2 size={13} />
+                    <span>Hapus</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </>
+        );
+      })()}
     </div>
   );
 }
@@ -425,7 +446,21 @@ export default function PRPGovernance() {
 
   const filteredGlobalNotifs = useMemo(() => {
     const q = notifSearch.trim().toLowerCase();
-    return globalNotifs.filter((n) => {
+    const deduped = [];
+    for (const n of globalNotifs) {
+      if (!n?.id) continue;
+      const nKind = String(n.kind || '').toUpperCase();
+      const nTitle = String(n.title || '').trim().toLowerCase();
+      const nMs = Date.parse(n.createdAt || '') || 0;
+      const isDuplicatePeriod = nKind === 'PERIOD_STATUS' && deduped.some((kept) => (
+        String(kept.kind || '').toUpperCase() === 'PERIOD_STATUS'
+        && String(kept.title || '').trim().toLowerCase() === nTitle
+        && Math.abs((Date.parse(kept.createdAt || '') || 0) - nMs) <= 60000
+      ));
+      if (isDuplicatePeriod) continue;
+      deduped.push(n);
+    }
+    return deduped.filter((n) => {
       if (notifKindFilter) {
         if (notifKindFilter === 'WORKFLOW') {
           if (n.kind !== 'WORKFLOW' && n.kind !== 'SUBMISSION_STATUS') return false;
@@ -683,13 +718,19 @@ export default function PRPGovernance() {
       }
       return period;
     });
+    const effectiveDeadline = normalizedRow.submissionDeadline || readSystemConfig()?.submissionDeadline || '';
+    const deadlineMs = effectiveDeadline ? Date.parse(effectiveDeadline) : Number.NaN;
+    const isDeadlinePassed = Boolean(effectiveDeadline && Number.isFinite(deadlineMs) && Date.now() > deadlineMs);
+    const inputStatusText = !normalizedRow.inputOpen
+      ? 'Ditutup'
+      : (isDeadlinePassed ? 'Terkunci Tenggat' : 'Dibuka');
     const detailParts = [
       `Periode ${normalizedRow.label || id} disimpan`,
       `Status: ${normalizedRow.status}`,
-      `Input: ${normalizedRow.inputOpen ? 'Dibuka' : 'Ditutup'}`,
+      `Input: ${inputStatusText}`,
     ];
-    if (normalizedRow.submissionDeadline) {
-      detailParts.push(`Tenggat: ${formatDeadlineDisplay(normalizedRow.submissionDeadline)}`);
+    if (effectiveDeadline) {
+      detailParts.push(`Tenggat: ${formatDeadlineDisplay(effectiveDeadline)}`);
     }
     return savePeriods(nextList, detailParts.join(' · '), { notify: true });
   };
@@ -712,11 +753,15 @@ export default function PRPGovernance() {
     const target = pendingDeletePeriod;
     setPendingDeletePeriod(null);
     if (!target) return;
-    savePeriods(
+    const ok = savePeriods(
       periods.filter((p) => p.id !== target.id),
       `Periode ${target.label || target.id} (${target.id}) dihapus oleh Admin`,
       { notify: false, successMessage: `Periode "${target.label || target.id}" berhasil dihapus.` },
     );
+    if (ok) {
+      removeKpiFormsForDeletedPeriod(target.label || target.id, currentUser);
+      flushPendingStorePushNow().catch(() => undefined);
+    }
   };
 
   const addPeriod = () => {

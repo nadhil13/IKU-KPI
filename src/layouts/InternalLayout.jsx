@@ -39,7 +39,11 @@ import {
   readEmailOutbox,
   subscribeNotifications,
 } from '../features/internal/notificationStore';
-import { getRealtimeStatus, subscribeRealtimeStatus } from '../lib/realtimeSync';
+import {
+  getRealtimeStatus,
+  subscribeRealtimeStatus,
+  isBootstrapHydratedForCurrentTab,
+} from '../lib/realtimeSync';
 import {
   initPwaAndNotifications,
   getPwaAndNotificationState,
@@ -111,8 +115,11 @@ export default function InternalLayout() {
   const [telemetryTick, setTelemetryTick] = useState(0);
   const [liveWorkflowToast, setLiveWorkflowToast] = useState(null);
   const [sessionActionFeedback, setSessionActionFeedback] = useState('');
+  const [sessionActionIsError, setSessionActionIsError] = useState(false);
+  const [revokingOtherSessions, setRevokingOtherSessions] = useState(false);
   const seenNotifIdsRef = useRef(null);
   const hasAuthenticatedUser = Boolean(currentUser);
+  const handleCloseBroadcastModal = useCallback(() => setBroadcastModalOpen(false), []);
 
   useEffect(() => subscribeRealtimeStatus(setRtStatus), []);
   useEffect(() => subscribePwaState(setPwaState), []);
@@ -325,20 +332,94 @@ export default function InternalLayout() {
     [userNotifications],
   );
 
-  // Deteksi notifikasi baru masuk secara real-time (submit unit ke Admin atau catatan revisi ke Unit)
+  // Deteksi notifikasi baru masuk secara real-time (dengan gerbang pasca-bootstrap & batas kesegaran 90 detik)
   useEffect(() => {
+    const SEEN_TOAST_SESSION_KEY = 'performa_seen_toast_ids_v1';
+    const readSeenToastSet = () => {
+      try {
+        const raw = sessionStorage.getItem(SEEN_TOAST_SESSION_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        return new Set();
+      }
+    };
+    const persistSeenToastSet = (setObj) => {
+      try {
+        sessionStorage.setItem(SEEN_TOAST_SESSION_KEY, JSON.stringify([...setObj].slice(-120)));
+      } catch {
+        // Abaikan
+      }
+    };
+
     if (!currentUser) {
       seenNotifIdsRef.current = null;
+      setLiveWorkflowToast(null);
+      return undefined;
+    }
+    if (!isBootstrapHydratedForCurrentTab()) {
       return undefined;
     }
     if (seenNotifIdsRef.current === null) {
-      seenNotifIdsRef.current = new Set(userNotifications.map((n) => n.id));
+      const persistedSeen = readSeenToastSet();
+      userNotifications.forEach((n) => { if (n?.id) persistedSeen.add(n.id); });
+      seenNotifIdsRef.current = persistedSeen;
+      persistSeenToastSet(persistedSeen);
       return undefined;
     }
-    const freshUnread = userNotifications.find(
-      (n) => !n.isRead && !seenNotifIdsRef.current.has(n.id) && n.actorEmail?.toLowerCase() !== currentUser.email?.toLowerCase(),
-    );
-    userNotifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
+
+    const nowMs = Date.now();
+    const RECENT_TOAST_WINDOW_MS = 90000;
+    const isUnitRole = currentUser.role !== 'superadmin_prp';
+    const currentEmailLower = String(currentUser.email || '').trim().toLowerCase();
+
+    let liveUnitStatusByFormId = null;
+    const isUnitStatusNotificationStillValid = (notif) => {
+      if (!isUnitRole) return true;
+      const nKind = String(notif?.kind || '').toUpperCase();
+      const nTitleLower = String(notif?.title || '').trim().toLowerCase();
+      const isStatusLike = nKind === 'SUBMISSION_STATUS'
+        || nKind === 'REVISION'
+        || (nKind === 'SYSTEM' && (Boolean(notif?.meta?.status) || nTitleLower.startsWith('status pengajuan kpi')));
+      if (!isStatusLike) return true;
+      const notifTargetEmail = String(notif?.meta?.email || notif?.targetValue || '').trim().toLowerCase();
+      if (notifTargetEmail && !notifTargetEmail.includes(currentEmailLower)) return false;
+      if (!liveUnitStatusByFormId) {
+        liveUnitStatusByFormId = new Map();
+        try {
+          const wf = readKpiWorkflow();
+          for (const [k, sub] of Object.entries(wf?.submissions || {})) {
+            if (k.toLowerCase().endsWith(`:${currentEmailLower}`)) {
+              const fId = k.slice(0, k.lastIndexOf(':'));
+              liveUnitStatusByFormId.set(fId, String(sub?.status || '').toUpperCase());
+            }
+          }
+        } catch {
+          // Abaikan
+        }
+      }
+      const metaFormId = String(notif?.meta?.formId || '');
+      const metaStatus = String(notif?.meta?.status || '').toUpperCase();
+      if (metaFormId && metaStatus) {
+        const liveStatus = liveUnitStatusByFormId.get(metaFormId) || 'EMPTY';
+        if (liveStatus !== metaStatus) return false;
+      }
+      return true;
+    };
+
+    const freshUnread = userNotifications.find((n) => {
+      if (!n?.id || n.isRead || seenNotifIdsRef.current.has(n.id)) return false;
+      if (String(n.actorEmail || '').trim().toLowerCase() === currentEmailLower) return false;
+      // Siaran sudah memiliki ActiveBroadcastBanner tersendiri; jangan gandakan sebagai toast workflow
+      if (String(n.kind || '').toUpperCase() === 'BROADCAST') return false;
+      const createdMs = Date.parse(n.createdAt || '');
+      if (!Number.isFinite(createdMs) || nowMs - createdMs > RECENT_TOAST_WINDOW_MS) return false;
+      return isUnitStatusNotificationStillValid(n);
+    });
+
+    userNotifications.forEach((n) => { if (n?.id) seenNotifIdsRef.current.add(n.id); });
+    persistSeenToastSet(seenNotifIdsRef.current);
+
     if (freshUnread) {
       setLiveWorkflowToast(freshUnread);
     }
@@ -347,7 +428,7 @@ export default function InternalLayout() {
 
   useEffect(() => {
     if (!liveWorkflowToast) return undefined;
-    const t = window.setTimeout(() => setLiveWorkflowToast(null), 8500);
+    const t = window.setTimeout(() => setLiveWorkflowToast(null), 7000);
     return () => window.clearTimeout(t);
   }, [liveWorkflowToast]);
 
@@ -1515,7 +1596,7 @@ export default function InternalLayout() {
                 }}
               >
                 <Bell size={16} color="#072534" />
-                {(unreadNotifCount > 0 || (isSuperadminPrp && telemetry.totalPending > 0)) && (
+                {unreadNotifCount > 0 && (
                   <span
                     aria-hidden="true"
                     style={{
@@ -1526,7 +1607,7 @@ export default function InternalLayout() {
                       height: '17px',
                       padding: '0 4px',
                       borderRadius: '999px',
-                      background: unreadNotifCount > 0 ? '#991B1B' : '#0E7480',
+                      background: '#991B1B',
                       color: '#FFFFFF',
                       fontSize: '0.6rem',
                       fontWeight: 800,
@@ -1537,7 +1618,7 @@ export default function InternalLayout() {
                       border: '2px solid #FFFFFF',
                     }}
                   >
-                    {unreadNotifCount > 0 ? unreadNotifCount : telemetry.totalPending}
+                    {unreadNotifCount}
                   </span>
                 )}
               </button>
@@ -2070,20 +2151,36 @@ export default function InternalLayout() {
                     </strong>
                   </div>
                   <p style={{ margin: 0, fontSize: '0.75rem', color: '#334155', lineHeight: 1.5 }}>
-                    {concurrentSessionAlert.message || `Akun ${currentUser.email} terdeteksi sedang login bersamaan pada tab atau perangkat lain.`}
+                    {concurrentSessionAlert.message || concurrentSessionAlert.reason || `Akun ${currentUser.email} terdeteksi sedang login bersamaan pada tab atau perangkat lain.`}
                     {' '}Jika bukan Anda, segera akhiri sesi lain di bawah ini.
                   </p>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
                   <button
                     type="button"
+                    disabled={revokingOtherSessions}
                     onClick={async () => {
-                      const res = await revokeOtherSessions();
-                      setSessionActionFeedback(
-                        res?.revokedCount
-                          ? `${res.revokedCount} sesi lain untuk akun ${currentUser.email} berhasil diakhiri.`
-                          : 'Sesi lain untuk akun Anda telah diputus secara realtime.',
-                      );
+                      if (revokingOtherSessions) return;
+                      setRevokingOtherSessions(true);
+                      setSessionActionFeedback('');
+                      setSessionActionIsError(false);
+                      try {
+                        const res = await revokeOtherSessions();
+                        if (!res?.ok) {
+                          setSessionActionIsError(true);
+                          setSessionActionFeedback(res?.error || 'Gagal memutus sesi lain. Silakan coba kembali.');
+                        } else {
+                          const count = Number(res.revokedCount ?? res.revokedServerCount ?? 0);
+                          setSessionActionIsError(false);
+                          setSessionActionFeedback(
+                            count > 0
+                              ? `${count} sesi lain untuk akun ${currentUser.email} berhasil diakhiri secara realtime.`
+                              : 'Tidak ada sesi lain yang tersisa; status sesi akun Anda telah disinkronkan.',
+                          );
+                        }
+                      } finally {
+                        setRevokingOtherSessions(false);
+                      }
                     }}
                     style={{
                       minHeight: '44px',
@@ -2094,14 +2191,15 @@ export default function InternalLayout() {
                       color: '#FFFFFF',
                       fontSize: '0.74rem',
                       fontWeight: 700,
-                      cursor: 'pointer',
+                      cursor: revokingOtherSessions ? 'wait' : 'pointer',
+                      opacity: revokingOtherSessions ? 0.72 : 1,
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '0.4rem',
                     }}
                   >
                     <LogOut size={14} />
-                    <span>Akhiri Sesi Lain</span>
+                    <span>{revokingOtherSessions ? 'Memutus Sesi Lain...' : 'Akhiri Sesi Lain'}</span>
                   </button>
                   <button
                     type="button"
@@ -2130,15 +2228,15 @@ export default function InternalLayout() {
 
             {sessionActionFeedback && (
               <div
-                role="status"
+                role={sessionActionIsError ? 'alert' : 'status'}
                 aria-live="polite"
                 style={{
                   marginBottom: '0.85rem',
                   padding: '0.7rem 0.95rem',
                   borderRadius: '8px',
-                  background: '#F0FDF4',
-                  border: '1px solid #166534',
-                  color: '#14532D',
+                  background: sessionActionIsError ? '#FEF2F2' : '#F0FDF4',
+                  border: `1px solid ${sessionActionIsError ? '#B91C1C' : '#166534'}`,
+                  color: sessionActionIsError ? '#991B1B' : '#14532D',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -2151,15 +2249,18 @@ export default function InternalLayout() {
                 <span>{sessionActionFeedback}</span>
                 <button
                   type="button"
-                  onClick={() => setSessionActionFeedback('')}
+                  onClick={() => {
+                    setSessionActionFeedback('');
+                    setSessionActionIsError(false);
+                  }}
                   style={{
                     minHeight: '44px',
                     minWidth: '44px',
                     padding: '0 0.65rem',
                     borderRadius: '6px',
-                    border: '1px solid #166534',
+                    border: `1px solid ${sessionActionIsError ? '#B91C1C' : '#166534'}`,
                     background: '#FFFFFF',
-                    color: '#14532D',
+                    color: sessionActionIsError ? '#991B1B' : '#14532D',
                     fontSize: '0.72rem',
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -2225,7 +2326,10 @@ export default function InternalLayout() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setLiveWorkflowToast(null)}
+                    onClick={() => {
+                      markNotificationRead(liveWorkflowToast.id, currentUser?.email);
+                      setLiveWorkflowToast(null);
+                    }}
                     className="ent-btn"
                     style={{ minHeight: '44px' }}
                   >
@@ -2242,7 +2346,7 @@ export default function InternalLayout() {
         </div>
       </main>
 
-      <BroadcastComposerModal open={broadcastModalOpen} onClose={() => setBroadcastModalOpen(false)} />
+      <BroadcastComposerModal open={broadcastModalOpen} onClose={handleCloseBroadcastModal} />
 
       {pwaModalOpen && (
         <div

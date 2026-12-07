@@ -30,6 +30,7 @@ import {
   recordUserLoginTimestamp,
   createSessionRecord,
   touchSessionActivity,
+  markSessionInactive,
   LIVE_SESSION_TTL_SECONDS,
   revokeSessionRecord,
   listActiveSessionsForEmail,
@@ -69,6 +70,7 @@ import {
   touchRemoteSessionHeartbeat,
   isRemoteSessionHeartbeatAlive,
   deleteRemoteSessionHeartbeat,
+  deleteRemoteSessionHeartbeatsBatch,
 } from '../services/remotePersistence.js';
 import {
   saveEvidenceBinaryToDisk,
@@ -87,6 +89,8 @@ import {
   publishAuditLogEvent,
   notifyConcurrentLoginByEmail,
   notifyRevokedSessions,
+  disconnectSseClientByJti,
+  notifySessionCountUpdated,
   getActiveSseJtisForEmail,
   getRealtimeStats,
 } from '../services/realtimeHub.js';
@@ -143,6 +147,53 @@ function filterAuditLogsForCaller(auditList, caller) {
   return auditList.filter((entry) => String(entry?.actor || '').toLowerCase() === email);
 }
 
+function dedupeNotificationsList(rawList = []) {
+  if (!Array.isArray(rawList)) return [];
+  const sorted = [...rawList]
+    .filter((item) => item && item.id)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const result = [];
+  for (const item of sorted) {
+    const itemMs = Date.parse(item.createdAt || '') || 0;
+    const itemActor = String(item.actorEmail || '').trim().toLowerCase();
+    const itemTitle = String(item.title || '').trim().toLowerCase();
+    const itemKind = String(item.kind || '').toUpperCase();
+    const isSubmitNotif = (itemKind === 'SUBMISSION_STATUS' || itemKind === 'WORKFLOW')
+      && itemTitle.startsWith('pengajuan kpi');
+    const isPeriodStatus = itemKind === 'PERIOD_STATUS';
+
+    const dupIdx = result.findIndex((kept) => {
+      if (kept.id === item.id) return true;
+      const keptMs = Date.parse(kept.createdAt || '') || 0;
+      const deltaMs = Math.abs(keptMs - itemMs);
+      const keptActor = String(kept.actorEmail || '').trim().toLowerCase();
+      const keptTitle = String(kept.title || '').trim().toLowerCase();
+      const keptKind = String(kept.kind || '').toUpperCase();
+      if (isSubmitNotif) {
+        const keptIsSubmit = (keptKind === 'SUBMISSION_STATUS' || keptKind === 'WORKFLOW')
+          && keptTitle.startsWith('pengajuan kpi');
+        if (keptIsSubmit && keptActor && keptActor === itemActor && deltaMs <= 60000) {
+          return true;
+        }
+      }
+      if (isPeriodStatus && keptKind === 'PERIOD_STATUS' && keptTitle === itemTitle && deltaMs <= 60000) {
+        return true;
+      }
+      return false;
+    });
+    if (dupIdx >= 0) {
+      const mergedReadBy = Array.from(new Set([
+        ...(Array.isArray(result[dupIdx].readBy) ? result[dupIdx].readBy : []),
+        ...(Array.isArray(item.readBy) ? item.readBy : []),
+      ]));
+      result[dupIdx] = { ...result[dupIdx], readBy: mergedReadBy };
+      continue;
+    }
+    result.push(item);
+  }
+  return result.slice(0, 250);
+}
+
 function doesNotificationMatchCaller(notif, caller) {
   if (!notif || !caller?.email) return false;
   if (caller.role === 'superadmin_prp') return true;
@@ -150,6 +201,13 @@ function doesNotificationMatchCaller(notif, caller) {
   if (String(notif.actorEmail || '').trim().toLowerCase() === emailLower) return true;
   const targetType = String(notif.targetType || 'ALL').toUpperCase();
   const targetValue = String(notif.targetValue || '').trim();
+  if (caller.createdAt && notif.createdAt && targetType !== 'USER') {
+    const userCreatedMs = Date.parse(caller.createdAt);
+    const notifCreatedMs = Date.parse(notif.createdAt);
+    if (Number.isFinite(userCreatedMs) && Number.isFinite(notifCreatedMs) && notifCreatedMs < userCreatedMs - 5000) {
+      return false;
+    }
+  }
   if (targetType === 'ALL') return true;
   if (targetType === 'ROLE') {
     if (targetValue === 'kpi_only') return caller.role === 'kpi_only' || caller.role === 'dual';
@@ -180,6 +238,9 @@ function sanitizeStoresAndMetaForCaller(rawStores = {}, rawMeta = {}, caller = n
   }
   if (safeStores.prp_kpi_distribution_v1) {
     safeStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(safeStores.prp_kpi_distribution_v1, caller);
+  }
+  if (Array.isArray(safeStores.prp_notifications_v1)) {
+    safeStores.prp_notifications_v1 = dedupeNotificationsList(safeStores.prp_notifications_v1);
   }
   if (caller?.role !== 'superadmin_prp') {
     if (Array.isArray(safeStores.prp_notifications_v1)) {
@@ -804,7 +865,11 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
         ? (targetUnitAccount?.unit || targetUnitAccount?.name || requestedUnitEmail || 'Seluruh Unit Kerja ITPLN')
         : (caller.unit || caller.name || caller.email);
 
+  const sysCfgForReport = readKvStore('prp_system_config', {}).value || {};
+  const institutionName = String(sysCfgForReport.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN';
+
   return {
+    institution: `${institutionName.toUpperCase()} - PERFORMA ITPLN`,
     title: (caller.role === 'superadmin_prp' && params.title)
       ? String(params.title).slice(0, 160)
       : (caller.role === 'spi' && !isOwnSpiScope
@@ -916,6 +981,9 @@ async function listLiveConcurrentSessionsForEmail(email, excludeJti = null) {
       live.push(sess);
       continue;
     }
+    if (Number(sess.lastSeenAt) === -1) {
+      continue;
+    }
     const lastSeen = Number(sess.lastSeenAt) > 0
       ? Number(sess.lastSeenAt)
       : Math.floor(Date.parse(String(sess.createdAt || '')) / 1000);
@@ -926,8 +994,7 @@ async function listLiveConcurrentSessionsForEmail(email, excludeJti = null) {
     if (remoteEnabled) {
       const hbAlive = await isRemoteSessionHeartbeatAlive(sess.jti);
       if (hbAlive === true) {
-        touchSessionActivity(sess.jti, nowSec);
-        live.push({ ...sess, lastSeenAt: nowSec });
+        live.push(sess);
       }
     }
   }
@@ -960,6 +1027,8 @@ export async function handleApiRequest(req, res) {
   const NON_SNAPSHOT_MUTATION_PATHS = new Set([
     '/api/v1/evidence/verify-link',
     '/api/v1/auth/sessions/heartbeat',
+    '/api/v1/auth/sessions/sleep',
+    '/api/v1/notifications/email',
   ]);
   const requiresRemoteWriteTx = isMutation && !NON_SNAPSHOT_MUTATION_PATHS.has(pathname) && isRemotePersistenceEnabled();
 
@@ -1218,14 +1287,19 @@ export async function handleApiRequest(req, res) {
 
       const authResult = verifyUserCredentials(email, password);
       if (!authResult.ok) {
+        if (authResult.reason === 'USER_INACTIVE') {
+          appendAuditLog('LOGIN_GAGAL', `Login ditolak (akun nonaktif): ${email}`, email, ip);
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Akun ini sedang dinonaktifkan oleh Administrator Sistem. Hubungi Administrator untuk pengaktifan kembali.',
+          });
+          return true;
+        }
         const failInfo = recordLoginFailure(ip, email);
         appendAuditLog('LOGIN_GAGAL', `Login gagal (${authResult.reason}) percobaan ke-${failInfo.failures}`, email, ip);
-        const status = authResult.reason === 'USER_INACTIVE' ? 403 : 401;
-        sendJson(res, status, {
+        sendJson(res, 401, {
           ok: false,
-          error: authResult.reason === 'USER_INACTIVE'
-            ? 'Akun ini sedang dinonaktifkan oleh Administrator PRP.'
-            : 'Kredensial tidak valid. Periksa kembali email kerja dan kata sandi Anda.',
+          error: 'Kredensial tidak valid. Periksa kembali email kerja dan kata sandi Anda.',
           remainingAttempts: Math.max(0, 5 - failInfo.failures),
         });
         return true;
@@ -1234,9 +1308,12 @@ export async function handleApiRequest(req, res) {
       clearLoginFailures(ip, email);
       const sysCfgOnLogin = readKvStore('prp_system_config', {}).value || {};
       if (sysCfgOnLogin.maintenanceMode && authResult.user.role !== 'superadmin_prp') {
+        appendAuditLog('LOGIN_GAGAL', `Login ditolak karena Mode Pemeliharaan aktif (${email})`, email, ip);
         sendJson(res, 503, {
           ok: false,
-          error: 'Sistem sedang dalam pemeliharaan. Hanya Admin yang dapat masuk.',
+          maintenanceMode: true,
+          maintenanceMessage: String(sysCfgOnLogin.maintenanceMessage || ''),
+          error: 'Sistem sedang dalam Mode Pemeliharaan. Akses masuk sementara dibatasi hanya untuk Administrator Sistem.',
         });
         return true;
       }
@@ -1263,9 +1340,11 @@ export async function handleApiRequest(req, res) {
       appendAuditLog('LOGIN_BERHASIL', `${roleAuditLabel} berhasil masuk pada ${loginIso}`, refreshedUser.email, ip);
       publishAuditLogEvent(listAuditLogs(25));
 
+      const allLiveJtis = [payload.jti, ...priorActiveSessions.map((s) => s.jti)];
       if (priorActiveSessions.length > 0) {
         notifyConcurrentLoginByEmail(refreshedUser.email, {
           activeCount: priorActiveSessions.length + 1,
+          sessionJtis: allLiveJtis,
           ip,
           userAgent: req.headers?.['user-agent'] || '',
           jti: payload.jti,
@@ -1291,6 +1370,7 @@ export async function handleApiRequest(req, res) {
           concurrentSessions: {
             detected: priorActiveSessions.length > 0,
             count: priorActiveSessions.length + 1,
+            sessionJtis: allLiveJtis,
             otherSessions: priorActiveSessions,
           },
         },
@@ -1303,8 +1383,15 @@ export async function handleApiRequest(req, res) {
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (caller?.jti) {
         revokeSessionRecord(caller.jti);
+        disconnectSseClientByJti(caller.email, caller.jti);
         await deleteRemoteSessionHeartbeat(caller.jti).catch(() => undefined);
         appendAuditLog('LOGOUT_SESI', `Sesi ditutup oleh ${caller.email}`, caller.email, ip);
+        const remainingLive = await listLiveConcurrentSessionsForEmail(caller.email, caller.jti);
+        notifySessionCountUpdated(
+          caller.email,
+          remainingLive.length,
+          remainingLive.map((s) => s.jti),
+        );
       }
       const isTabIsolated = String(req.headers?.['x-tab-isolated'] || '') === '1';
       const secureFlag = isRequestHttps(req) ? '; Secure' : '';
@@ -1316,6 +1403,39 @@ export async function handleApiRequest(req, res) {
           ? {}
           : { 'Set-Cookie': `performa_access_token=; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=0` },
       );
+      return true;
+    }
+
+    if (pathname === '/api/v1/auth/sessions/sleep' && req.method === 'POST') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller?.jti) {
+        sendJson(res, 200, { ok: true, ignored: true });
+        return true;
+      }
+      markSessionInactive(caller.jti);
+      disconnectSseClientByJti(caller.email, caller.jti);
+      await deleteRemoteSessionHeartbeat(caller.jti).catch(() => undefined);
+      if (isRemotePersistenceEnabled()) {
+        const lock = await acquireRemoteWriteLock({ ttlMs: 8000, waitTimeoutMs: 2500 });
+        if (lock.acquired) {
+          try {
+            await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+            markSessionInactive(caller.jti);
+            await flushDatabaseToRemote(getDatabase());
+          } catch {
+            // Best effort pada beacon penutupan tab
+          } finally {
+            await lock.release();
+          }
+        }
+      }
+      const remainingLive = await listLiveConcurrentSessionsForEmail(caller.email, caller.jti);
+      notifySessionCountUpdated(
+        caller.email,
+        remainingLive.length,
+        remainingLive.map((s) => s.jti),
+      );
+      sendJson(res, 200, { ok: true, jti: caller.jti, remainingLiveCount: remainingLive.length });
       return true;
     }
 
@@ -1343,6 +1463,7 @@ export async function handleApiRequest(req, res) {
         ok: true,
         currentJti: caller.jti,
         count: sessions.length,
+        sessionJtis: sessions.map((s) => s.jti),
         sessions,
       });
       return true;
@@ -1356,12 +1477,11 @@ export async function handleApiRequest(req, res) {
       }
       const otherSessions = listActiveSessionsForEmail(caller.email, caller.jti);
       const revokedCount = revokeOtherSessionsForEmail(caller.email, caller.jti);
-      for (const s of otherSessions) {
-        await deleteRemoteSessionHeartbeat(s.jti).catch(() => undefined);
-      }
+      await deleteRemoteSessionHeartbeatsBatch(otherSessions.map((s) => s.jti));
       const sseDisconnected = notifyRevokedSessions(caller.email, caller.jti);
+      notifySessionCountUpdated(caller.email, 1, [caller.jti]);
       appendAuditLog('SESI_LAIN_DIPUTUS', `Memutus ${revokedCount} sesi lain untuk akun ${caller.email}`, caller.email, ip);
-      sendJson(res, 200, { ok: true, revokedCount, sseDisconnected });
+      sendJson(res, 200, { ok: true, revokedCount, sseDisconnected, liveCount: 1 });
       return true;
     }
 
@@ -1561,7 +1681,7 @@ export async function handleApiRequest(req, res) {
           );
           sendJson(res, 403, {
             ok: false,
-            error: 'Akses ditolak: Akun unit hanya dapat mengirim notifikasi email kepada Administrator PRP.',
+            error: 'Akses ditolak: Akun unit hanya dapat mengirim notifikasi email kepada Administrator Sistem.',
           });
           return true;
         }
@@ -1576,6 +1696,7 @@ export async function handleApiRequest(req, res) {
       const webhookUrl = String(process.env.SMTP_WEBHOOK_URL || '').trim();
       const fromAddress = String(process.env.SMTP_FROM_EMAIL || 'performa-prp@itpln.ac.id').trim();
 
+      // Panggil gateway email eksternal DI LUAR remoteWriteLock agar timeout jaringan tidak pernah memblokir transaksi KPI/broadcast
       if (recipients.length > 0 && typeof fetch === 'function') {
         if (resendKey) {
           try {
@@ -1591,7 +1712,7 @@ export async function handleApiRequest(req, res) {
                 subject,
                 text: textBody || subject,
               }),
-              signal: AbortSignal.timeout(8000),
+              signal: AbortSignal.timeout(3500),
             });
             deliveryStatus = gwRes.ok ? 'SENT_GATEWAY' : 'FAILED_GATEWAY';
           } catch {
@@ -1610,7 +1731,7 @@ export async function handleApiRequest(req, res) {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ id: mailId, from: fromAddress, to: recipients, subject, body: textBody, recordedAt }),
-                signal: AbortSignal.timeout(8000),
+                signal: AbortSignal.timeout(3500),
               });
               deliveryStatus = gwRes.ok ? 'SENT_GATEWAY' : 'FAILED_GATEWAY';
             }
@@ -1620,7 +1741,6 @@ export async function handleApiRequest(req, res) {
         }
       }
 
-      const existingOutbox = readKvStore('prp_email_outbox_v1', []).value;
       const outboxStatus = deliveryStatus === 'SENT_GATEWAY'
         ? 'TERKIRIM_GATEWAY'
         : (deliveryStatus === 'FAILED_GATEWAY' ? 'GAGAL_GATEWAY' : 'TERCATAT_OUTBOX_AUDIT');
@@ -1637,18 +1757,50 @@ export async function handleApiRequest(req, res) {
         deliveryStatus,
         sentAt: recordedAt,
       };
-      const nextOutbox = [
-        outboxEntry,
-        ...(Array.isArray(existingOutbox) ? existingOutbox.filter((item) => item?.id !== mailId) : []),
-      ].slice(0, 250);
-      writeKvStore('prp_email_outbox_v1', nextOutbox, caller.email);
 
-      appendAuditLog(
-        'EMAIL_AUDIT_DISPATCH',
-        `Email "${subject}" (${deliveryStatus}) untuk ${recipients.join(', ') || body.recipientLabel || 'unit terkait'}`,
-        caller.email,
-        ip,
-      );
+      const writeEmailAudit = () => {
+        const existingOutbox = readKvStore('prp_email_outbox_v1', []).value;
+        const nextOutbox = [
+          outboxEntry,
+          ...(Array.isArray(existingOutbox) ? existingOutbox.filter((item) => item?.id !== mailId) : []),
+        ].slice(0, 250);
+        writeKvStore('prp_email_outbox_v1', nextOutbox, caller.email);
+        appendAuditLog(
+          'EMAIL_AUDIT_DISPATCH',
+          `Email "${subject}" (${deliveryStatus}) untuk ${recipients.join(', ') || body.recipientLabel || 'unit terkait'}`,
+          caller.email,
+          ip,
+        );
+      };
+
+      if (isRemotePersistenceEnabled()) {
+        const emailLock = await acquireRemoteWriteLock();
+        if (!emailLock.acquired) {
+          sendJson(res, 503, {
+            ok: false,
+            error: 'Penyimpanan pusat sedang sibuk menyinkronkan transaksi lain. Silakan coba kembali beberapa detik lagi.',
+          });
+          return true;
+        }
+        try {
+          const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+          if (!preSync.synced) {
+            sendJson(res, 503, { ok: false, error: 'Gagal menyinkronkan outbox email dari penyimpanan pusat.' });
+            return true;
+          }
+          writeEmailAudit();
+          const flushRes = await flushDatabaseToRemote(getDatabase());
+          if (!flushRes.flushed) {
+            invalidateRemoteSyncCache();
+            sendJson(res, 503, { ok: false, error: 'Gagal menyimpan audit email ke penyimpanan pusat.' });
+            return true;
+          }
+        } finally {
+          await emailLock.release();
+        }
+      } else {
+        writeEmailAudit();
+      }
       if (deliveryStatus === 'FAILED_GATEWAY') {
         sendJson(res, 502, {
           ok: false,
@@ -2437,9 +2589,19 @@ export async function handleApiRequest(req, res) {
                 if (!item?.id) return;
                 const prev = mergedMap.get(item.id);
                 if (!prev) {
-                  const normalizedNew = caller.role === 'superadmin_prp'
+                  const baseNew = caller.role === 'superadmin_prp'
                     ? item
                     : { ...item, actorEmail: caller.email };
+                  const actorLower = String(baseNew.actorEmail || '').trim().toLowerCase();
+                  const initialReadBy = storeKey === 'prp_notifications_v1'
+                    ? Array.from(new Set([
+                        ...(Array.isArray(baseNew.readBy) ? baseNew.readBy.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean) : []),
+                        ...(actorLower ? [actorLower] : []),
+                      ]))
+                    : baseNew.readBy;
+                  const normalizedNew = storeKey === 'prp_notifications_v1'
+                    ? { ...baseNew, readBy: initialReadBy }
+                    : baseNew;
                   mergedMap.set(item.id, normalizedNew);
                   if (storeKey === 'prp_notifications_v1') {
                     newNotificationItems.push(normalizedNew);
@@ -2472,9 +2634,12 @@ export async function handleApiRequest(req, res) {
                   mergedMap.set(item.id, { ...prev, readBy });
                 }
               });
-              const mergedList = Array.from(mergedMap.values())
+              const rawMergedList = Array.from(mergedMap.values())
                 .sort((a, b) => String(b.createdAt || b.sentAt || '').localeCompare(String(a.createdAt || a.sentAt || '')))
                 .slice(0, 250);
+              const mergedList = storeKey === 'prp_notifications_v1'
+                ? dedupeNotificationsList(rawMergedList)
+                : rawMergedList;
               const result = writeKvStore(storeKey, mergedList, caller.email);
               if (result.changed) {
                 updatedKeys.push(storeKey);
@@ -2507,7 +2672,26 @@ export async function handleApiRequest(req, res) {
               const priorUsersByEmail = new Map(
                 listAllUsers().map((u) => [String(u.email || '').toLowerCase(), u]),
               );
+              const revokedTargetJtis = [];
+              incomingVal.forEach((u) => {
+                const em = String(u?.email || '').trim().toLowerCase();
+                if (!em || em === caller.email.toLowerCase()) return;
+                const prior = priorUsersByEmail.get(em);
+                const rawPw = typeof u.password === 'string' ? u.password : '';
+                const pwReset = Boolean(
+                  prior
+                  && rawPw
+                  && rawPw !== '********'
+                  && (u.passwordUpdatedByAdmin === true || rawPw !== 'password' || (u.mustChangePassword === true && !prior.mustChangePassword)),
+                );
+                if (u._deleted === true || u.deleted === true || u.status === 'Nonaktif' || pwReset) {
+                  listActiveSessionsForEmail(em).forEach((s) => revokedTargetJtis.push(s.jti));
+                }
+              });
               valueToPersist = syncUsersListFromAdmin(incomingVal, caller.email);
+              if (revokedTargetJtis.length > 0) {
+                await deleteRemoteSessionHeartbeatsBatch(revokedTargetJtis);
+              }
               incomingVal.forEach((u) => {
                 const email = String(u?.email || '').trim().toLowerCase();
                 if (!email || email === caller.email.toLowerCase()) return;
@@ -2719,11 +2903,21 @@ export async function handleApiRequest(req, res) {
                   revisions: mergedRevisions,
                 };
               }
-              const preparedAdminWorkflow = enforceAndMigrateEvidenceFilesInWorkflow(valueToWrite, caller, ip);
+              const prevWorkflowRev = Number(existingRecord?.value?.workflowRevision) || 0;
+              const preparedAdminWorkflowRaw = enforceAndMigrateEvidenceFilesInWorkflow(valueToWrite, caller, ip);
+              const comparablePrev = existingRecord?.value
+                ? JSON.stringify({ ...existingRecord.value, workflowRevision: undefined })
+                : '';
+              const comparableNext = JSON.stringify({ ...preparedAdminWorkflowRaw, workflowRevision: undefined });
+              const nextWorkflowRev = comparablePrev !== comparableNext ? prevWorkflowRev + 1 : prevWorkflowRev;
+              const preparedAdminWorkflow = {
+                ...preparedAdminWorkflowRaw,
+                workflowRevision: Math.max(1, nextWorkflowRev),
+              };
               const result = writeKvStore(storeKey, preparedAdminWorkflow, caller.email);
               if (result.changed) {
                 updatedKeys.push(storeKey);
-                appendAuditLog('KPI_WORKFLOW_PRP', `Sinkronisasi workflow KPI oleh Superadmin PRP (v${result.version})`, caller.email, ip);
+                appendAuditLog('KPI_WORKFLOW_PRP', `Sinkronisasi workflow KPI oleh Admin (v${preparedAdminWorkflow.workflowRevision})`, caller.email, ip);
               }
             } else if (caller.role === 'kpi_only' || caller.role === 'dual' || caller.role === 'spi') {
               const existing = readKvStore(storeKey, null).value;
@@ -2760,18 +2954,48 @@ export async function handleApiRequest(req, res) {
               const result = writeKvStore(storeKey, merged, caller.email);
               if (result.changed) {
                 updatedKeys.push(storeKey);
-                appendAuditLog(
-                  'KPI_UNIT_SYNC',
-                  `Sinkronisasi capaian/bukti KPI unit ${caller.unit || caller.email} (PIC: ${(caller.picCodes || []).join(', ') || caller.role.toUpperCase()})`,
-                  caller.email,
-                  ip,
-                );
-                // Pastikan notifikasi submit unit tercatat otomatis ke panel Admin apabila status berubah menjadi SUBMITTED
                 const prevSubs = existing?.submissions || {};
                 const nextSubs = merged?.submissions || {};
+                const prevEv = existing?.evidence || {};
+                const nextEv = merged?.evidence || {};
+                const unitSuffix = `:${callerEmailLower}`;
+                const unitKeysChanged = new Set([
+                  ...Object.keys(prevSubs),
+                  ...Object.keys(nextSubs),
+                  ...Object.keys(prevEv),
+                  ...Object.keys(nextEv),
+                ].filter((k) => k.toLowerCase().endsWith(unitSuffix)));
+                let submissionChanged = false;
+                let evidenceChanged = false;
+                for (const uk of unitKeysChanged) {
+                  if (JSON.stringify(prevSubs[uk] || null) !== JSON.stringify(nextSubs[uk] || null)) {
+                    submissionChanged = true;
+                  }
+                  if (JSON.stringify(prevEv[uk] || []) !== JSON.stringify(nextEv[uk] || [])) {
+                    evidenceChanged = true;
+                  }
+                }
+                // Hanya catat audit KPI_UNIT_SYNC untuk aksi bermakna (pengajuan / perubahan bukti), bukan setiap ketikan autosave draf
+                if (submissionChanged || evidenceChanged) {
+                  const reasonLabel = submissionChanged && evidenceChanged
+                    ? 'pengajuan & bukti'
+                    : submissionChanged
+                      ? 'pengajuan capaian'
+                      : 'bukti capaian';
+                  appendAuditLog(
+                    'KPI_UNIT_SYNC',
+                    `Sinkronisasi ${reasonLabel} KPI unit ${caller.unit || caller.email} (PIC: ${(caller.picCodes || []).join(', ') || caller.role.toUpperCase()})`,
+                    caller.email,
+                    ip,
+                  );
+                }
+                // Pastikan notifikasi submit unit tercatat otomatis ke panel Admin HANYA bila belum ada di payload masuk atau store
+                const incomingNotifs = Array.isArray(incomingStores.prp_notifications_v1)
+                  ? incomingStores.prp_notifications_v1
+                  : [];
                 for (const [subKey, nextSubVal] of Object.entries(nextSubs)) {
                   if (
-                    subKey.toLowerCase().endsWith(`:${caller.email.toLowerCase()}`)
+                    subKey.toLowerCase().endsWith(unitSuffix)
                     && nextSubVal?.status === 'SUBMITTED'
                     && prevSubs[subKey]?.status !== 'SUBMITTED'
                   ) {
@@ -2779,17 +3003,22 @@ export async function handleApiRequest(req, res) {
                     const matchedForm = (merged.forms || []).find((f) => String(f.id) === formIdPart);
                     const periodLabel = matchedForm?.period || '2025/2026';
                     const existingNotifs = readKvStore('prp_notifications_v1', []).value || [];
-                    const recentSame = existingNotifs.some(
-                      (n) => n?.kind === 'SUBMISSION_STATUS'
-                        && String(n.actorEmail || '').toLowerCase() === caller.email.toLowerCase()
-                        && Date.now() - (Date.parse(n.createdAt || '') || 0) < 15000,
-                    );
+                    const combinedNotifs = [...incomingNotifs, ...existingNotifs];
+                    const recentSame = combinedNotifs.some((n) => {
+                      const nKind = String(n?.kind || '').toUpperCase();
+                      const nTitle = String(n?.title || '').trim().toLowerCase();
+                      const isSubLike = (nKind === 'SUBMISSION_STATUS' || nKind === 'WORKFLOW')
+                        && nTitle.startsWith('pengajuan kpi');
+                      const nActor = String(n?.actorEmail || '').trim().toLowerCase();
+                      const delta = Math.abs(Date.now() - (Date.parse(n?.createdAt || '') || 0));
+                      return isSubLike && nActor === callerEmailLower && delta < 60000;
+                    });
                     if (!recentSame) {
                       const autoNotif = {
                         id: `notif-sub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
                         kind: 'SUBMISSION_STATUS',
                         priority: 'IMPORTANT',
-                        title: `Pengajuan KPI Unit: ${caller.unit || caller.name || caller.email}`,
+                        title: `Pengajuan KPI Masuk: ${caller.unit || caller.name || caller.email}`,
                         message: `${caller.unit || caller.name || caller.email} telah mengirimkan data capaian dan berkas eviden KPI periode ${periodLabel} untuk ditinjau Admin.`,
                         targetType: 'ROLE',
                         targetValue: 'superadmin_prp',
@@ -2799,10 +3028,10 @@ export async function handleApiRequest(req, res) {
                         actorEmail: caller.email,
                         actorName: caller.unit || caller.name || caller.email,
                         period: periodLabel,
-                        readBy: [],
+                        readBy: [callerEmailLower],
                         createdAt: new Date().toISOString(),
                       };
-                      writeKvStore('prp_notifications_v1', [autoNotif, ...existingNotifs].slice(0, 250), caller.email);
+                      writeKvStore('prp_notifications_v1', dedupeNotificationsList([autoNotif, ...existingNotifs]), caller.email);
                       if (!updatedKeys.includes('prp_notifications_v1')) {
                         updatedKeys.push('prp_notifications_v1');
                       }
@@ -3050,7 +3279,13 @@ export async function handleApiRequest(req, res) {
         && (userPayload.passwordUpdatedByAdmin === true || rawPw !== 'password' || (userPayload.mustChangePassword === true && !priorUser.mustChangePassword)),
       );
 
+      const targetSessionsBeforeSave = (userPayload.status === 'Nonaktif' || pwResetByAdmin)
+        ? listActiveSessionsForEmail(targetEmail)
+        : [];
       const syncedUsers = syncUsersListFromAdmin([userPayload], caller.email);
+      if (targetSessionsBeforeSave.length > 0) {
+        await deleteRemoteSessionHeartbeatsBatch(targetSessionsBeforeSave.map((s) => s.jti));
+      }
       writeKvStore('prp_users', syncedUsers, caller.email);
       const savedUser = syncedUsers.find((u) => u.email.toLowerCase() === targetEmail) || null;
 
@@ -3131,8 +3366,12 @@ export async function handleApiRequest(req, res) {
           return true;
         }
       }
+      const targetSessionsBeforeDelete = listActiveSessionsForEmail(targetEmail);
       const removed = deleteUserByEmail(targetEmail, caller.email);
       if (removed) {
+        if (targetSessionsBeforeDelete.length > 0) {
+          await deleteRemoteSessionHeartbeatsBatch(targetSessionsBeforeDelete.map((s) => s.jti));
+        }
         notifyRevokedSessions(targetEmail, null, 'Akun pengguna telah dihapus oleh Administrator.');
         const syncedUsers = listAllUsers();
         writeKvStore('prp_users', syncedUsers, caller.email);

@@ -248,6 +248,27 @@ export function clearPendingDeferredEmails() {
   deferredEmailQueue.length = 0;
 }
 
+const readNotifScopedRaw = (key) => {
+  try {
+    if (shouldUseTabScopedStorage()) {
+      return sessionStorage.getItem(`${SCOPED_SESSION_PREFIX}${key}`);
+    }
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+};
+
+const readNotifScopedJson = (key, fallback) => readScopedStore(key, fallback);
+
+const writeNotifScopedJson = (key, value) => {
+  try {
+    writeScopedStore(key, JSON.stringify(value));
+  } catch {
+    // Abaikan kuota penyimpanan penuh
+  }
+};
+
 export function captureWorkflowMutationSnapshot() {
   try {
     const useScoped = shouldUseTabScopedStorage();
@@ -256,8 +277,8 @@ export function captureWorkflowMutationSnapshot() {
       workflowRaw: useScoped
         ? sessionStorage.getItem(`${SCOPED_SESSION_PREFIX}${KEY}`)
         : (typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null),
-      notifRaw: typeof localStorage !== 'undefined' ? localStorage.getItem(NOTIF_KEY) : null,
-      outboxRaw: typeof localStorage !== 'undefined' ? localStorage.getItem(EMAIL_OUTBOX_KEY) : null,
+      notifRaw: readNotifScopedRaw(NOTIF_KEY),
+      outboxRaw: readNotifScopedRaw(EMAIL_OUTBOX_KEY),
       auditRaw: typeof localStorage !== 'undefined' ? localStorage.getItem('prp_audit') : null,
     };
   } catch {
@@ -271,15 +292,19 @@ export function restoreWorkflowMutationSnapshot(snapshot) {
     if (snapshot.useScoped && typeof sessionStorage !== 'undefined') {
       if (snapshot.workflowRaw === null) sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}${KEY}`);
       else sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${KEY}`, snapshot.workflowRaw);
+      if (snapshot.notifRaw === null) sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}${NOTIF_KEY}`);
+      else sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${NOTIF_KEY}`, snapshot.notifRaw);
+      if (snapshot.outboxRaw === null) sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}${EMAIL_OUTBOX_KEY}`);
+      else sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${EMAIL_OUTBOX_KEY}`, snapshot.outboxRaw);
     } else if (typeof localStorage !== 'undefined') {
       if (snapshot.workflowRaw === null) localStorage.removeItem(KEY);
       else localStorage.setItem(KEY, snapshot.workflowRaw);
-    }
-    if (typeof localStorage !== 'undefined') {
       if (snapshot.notifRaw === null) localStorage.removeItem(NOTIF_KEY);
       else localStorage.setItem(NOTIF_KEY, snapshot.notifRaw);
       if (snapshot.outboxRaw === null) localStorage.removeItem(EMAIL_OUTBOX_KEY);
       else localStorage.setItem(EMAIL_OUTBOX_KEY, snapshot.outboxRaw);
+    }
+    if (typeof localStorage !== 'undefined') {
       if (snapshot.auditRaw === null) localStorage.removeItem('prp_audit');
       else localStorage.setItem('prp_audit', snapshot.auditRaw);
     }
@@ -326,7 +351,7 @@ function dispatchWorkflowNotification({
       .filter(Boolean);
     let emailRecord = null;
     if (sendEmail && recipients.length > 0) {
-      const outbox = read(EMAIL_OUTBOX_KEY, []);
+      const outbox = readNotifScopedJson(EMAIL_OUTBOX_KEY, []);
       emailRecord = {
         id: createId('email'),
         messageId: `<${String(kind || 'system').toLowerCase()}-${Date.now()}@performa.itpln.ac.id>`,
@@ -346,7 +371,7 @@ function dispatchWorkflowNotification({
         transport: 'SMTP_GATEWAY_READY',
         sentAt: now,
       };
-      localStorage.setItem(EMAIL_OUTBOX_KEY, JSON.stringify([emailRecord, ...(Array.isArray(outbox) ? outbox : [])].slice(0, 250)));
+      writeNotifScopedJson(EMAIL_OUTBOX_KEY, [emailRecord, ...(Array.isArray(outbox) ? outbox : [])].slice(0, 250));
       if (deferEmailDispatch) {
         deferredEmailQueue.push(emailRecord);
       } else if (typeof fetch === 'function') {
@@ -371,7 +396,11 @@ function dispatchWorkflowNotification({
     else if (targetType === 'PIC') resolvedTargetValue = cleanPics.join(', ');
     else if (targetType === 'ROLE') resolvedTargetValue = cleanRoles.join(', ');
 
-    const existing = read(NOTIF_KEY, []);
+    const actorEmailLower = String(actor?.email || 'admin@itpln.ac.id').trim().toLowerCase();
+    const actorIsAdmin = (actor?.role || 'superadmin_prp') === 'superadmin_prp';
+    const effectiveIncludeSuperadmin = actorIsAdmin ? false : Boolean(includeSuperadmin);
+
+    const existing = readNotifScopedJson(NOTIF_KEY, []);
     const entry = {
       id: createId('notif'),
       kind,
@@ -383,23 +412,23 @@ function dispatchWorkflowNotification({
       targetEmails: cleanEmails,
       targetRoles: cleanRoles,
       targetPicCodes: cleanPics,
-      includeSuperadmin: Boolean(includeSuperadmin),
+      includeSuperadmin: effectiveIncludeSuperadmin,
       actionUrl: String(actionUrl || '/internal/kpi'),
       actionLabel: String(actionLabel || 'Buka Halaman Terkait'),
       indicatorCode: meta?.targetId || meta?.indicatorId || '',
       period: meta?.period || '',
       meta: meta && typeof meta === 'object' ? meta : {},
-      actorEmail: actor?.email || 'admin@itpln.ac.id',
+      actorEmail: actorEmailLower,
       actorName: actor?.name || 'Admin',
       actorRole: actor?.role || 'superadmin_prp',
       createdAt: now,
-      readBy: [],
+      readBy: actorEmailLower ? [actorEmailLower] : [],
       emailSent: Boolean(emailRecord),
       emailAuditId: emailRecord?.id || null,
       emailRecordId: emailRecord?.id || null,
       emailRecipients: recipients,
     };
-    localStorage.setItem(NOTIF_KEY, JSON.stringify([entry, ...(Array.isArray(existing) ? existing : [])].slice(0, 250)));
+    writeNotifScopedJson(NOTIF_KEY, [entry, ...(Array.isArray(existing) ? existing : [])].slice(0, 250));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('prp-notifications-updated'));
     }
@@ -1065,6 +1094,14 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
     ? (state.forms || []).map((f) => (f.id === formId ? { ...f, renbangValidatedFinal: false } : f))
     : state.forms;
 
+  const matchedIndicator = (form?.sections || [])
+    .flatMap((sec) => (sec.items || []).map((it) => ({ sectionCode: sec.code, item: it })))
+    .find(({ item }) => item.id === reviewedEv.indicatorId);
+  const indicatorTag = matchedIndicator
+    ? `${matchedIndicator.sectionCode}.${matchedIndicator.item.no || matchedIndicator.item.id}`
+    : (reviewedEv.indicatorId || '');
+  const evidenceDisplayTitle = indicatorTag ? `[${indicatorTag}] ${reviewedEv.label}` : reviewedEv.label;
+
   write(
     {
       ...state,
@@ -1077,7 +1114,7 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
     {
       auditEntry: {
         action: 'KPI_WORKFLOW',
-        detail: `Bukti "${reviewedEv.label}" (${email}) ditinjau: ${status}${trimmedNote ? ` (${trimmedNote})` : ''}`,
+        detail: `Bukti "${evidenceDisplayTitle}" (${email}) ditinjau: ${status}${trimmedNote ? ` (${trimmedNote})` : ''}`,
         actor: actor?.email || 'admin@itpln.ac.id',
       },
     },
@@ -1089,32 +1126,125 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
       kind: needsUnitAction ? 'REVISION' : 'SYSTEM',
       priority: needsUnitAction ? 'URGENT' : 'NORMAL',
       title: status === 'NEEDS_REVISION'
-        ? `Revisi Bukti / Gambar Capaian (${reviewedEv.label})`
+        ? `Revisi Bukti / Gambar Capaian (${evidenceDisplayTitle})`
         : status === 'REJECTED'
-          ? `Bukti Capaian Ditolak (${reviewedEv.label})`
-          : `Bukti Capaian Terverifikasi (${reviewedEv.label})`,
+          ? `Bukti Capaian Ditolak (${evidenceDisplayTitle})`
+          : `Bukti Capaian Terverifikasi (${evidenceDisplayTitle})`,
       message: status === 'NEEDS_REVISION'
-        ? `Admin meminta revisi pada bukti/gambar "${reviewedEv.label}": ${trimmedNote}`
+        ? `Admin meminta revisi pada bukti/gambar "${evidenceDisplayTitle}": ${trimmedNote}`
         : status === 'REJECTED'
-          ? `Admin menolak bukti "${reviewedEv.label}" dengan catatan: ${trimmedNote}`
-          : `Bukti "${reviewedEv.label}" telah diverifikasi oleh Admin.`,
+          ? `Admin menolak bukti "${evidenceDisplayTitle}" dengan catatan: ${trimmedNote}`
+          : `Bukti "${evidenceDisplayTitle}" telah diverifikasi oleh Admin.`,
       targetType: 'USER',
       targetEmails: [email],
-      includeSuperadmin: true,
+      includeSuperadmin: false,
       actionUrl: resolveUnitKpiEntryPath(email, form?.period || '2026', `&focusItem=${encodeURIComponent(reviewedEv.indicatorId || '')}`),
-      actionLabel: 'Perbaiki Bukti Indikator',
-      meta: { formId, period: form?.period || '2026', email, evidenceId, indicatorId: reviewedEv.indicatorId || null, status, note: trimmedNote },
+      actionLabel: needsUnitAction ? 'Perbaiki Bukti Indikator' : 'Lihat Lembar KPI',
+      meta: { formId, period: form?.period || '2026', email, evidenceId, indicatorId: reviewedEv.indicatorId || null, indicatorTag, status, note: trimmedNote },
       actor,
       sendEmail: needsUnitAction,
       emailRecipients: [email],
       emailSubject: `[PORTAL KPI ITPLN] ${status === 'NEEDS_REVISION' ? 'Permintaan Revisi Bukti / Gambar KPI' : status === 'REJECTED' ? 'Penolakan Bukti Capaian KPI' : 'Verifikasi Bukti Capaian KPI'}`,
       emailBody: needsUnitAction
-        ? `Yth. Unit Kerja,\n\nAdmin KPI ITPLN meminta tindak lanjut atas bukti capaian "${reviewedEv.label}":\nCatatan Admin: "${trimmedNote}"\n\nSilakan masuk ke Portal KPI ITPLN untuk mengganti atau merevisi gambar/dokumen bukti tersebut.`
+        ? `Yth. Unit Kerja,\n\nAdmin KPI ITPLN meminta tindak lanjut atas bukti capaian "${evidenceDisplayTitle}":\nCatatan Admin: "${trimmedNote}"\n\nSilakan masuk ke Portal KPI ITPLN untuk mengganti atau merevisi gambar/dokumen bukti tersebut.`
         : undefined,
     });
   }
 
   return next.find((e) => e.id === evidenceId) || reviewedEv;
+}
+
+export function verifyAllPendingUnitEvidence(formId, targetEmail, actor) {
+  maintenance();
+  reviewer(actor);
+  const state = readKpiWorkflow();
+  const cleanEmail = String(targetEmail || '').trim().toLowerCase();
+  const key = submissionKey(formId, cleanEmail);
+  const list = state.evidence?.[key] || [];
+  const pendingItems = list.filter((ev) => (ev.status || 'PENDING') !== 'VERIFIED');
+  if (pendingItems.length === 0) return { verifiedCount: 0, evidence: list };
+
+  const form = state.forms.find((f) => f.id === formId) || null;
+  const indicatorTagById = new Map();
+  (form?.sections || []).forEach((sec) => {
+    (sec.items || []).forEach((it) => {
+      indicatorTagById.set(it.id, `${sec.code}.${it.no || it.id}`);
+    });
+  });
+
+  const reviewedAt = nowIso();
+  const reviewedBy = actor?.email || 'admin@itpln.ac.id';
+  const nextList = list.map((ev) => (
+    (ev.status || 'PENDING') !== 'VERIFIED'
+      ? {
+          ...ev,
+          status: 'VERIFIED',
+          reviewNote: 'Terverifikasi massal oleh Admin',
+          reviewedAt,
+          reviewedBy,
+        }
+      : ev
+  ));
+
+  const nextSubmissions = { ...(state.submissions || {}) };
+  if (nextSubmissions[key]) {
+    const existingSub = nextSubmissions[key];
+    nextSubmissions[key] = {
+      ...existingSub,
+      history: history(
+        existingSub,
+        existingSub.status,
+        `Admin memverifikasi sekaligus ${pendingItems.length} bukti capaian unit`,
+        actor,
+        nextList,
+      ),
+    };
+  }
+
+  const indicatorTags = [...new Set(
+    pendingItems.map((ev) => indicatorTagById.get(ev.indicatorId) || ev.indicatorId || ev.label).filter(Boolean),
+  )];
+  const summaryTags = indicatorTags.slice(0, 6).join(', ') + (indicatorTags.length > 6 ? ` (+${indicatorTags.length - 6} lainnya)` : '');
+
+  write(
+    {
+      ...state,
+      evidence: { ...(state.evidence || {}), [key]: nextList },
+      submissions: nextSubmissions,
+    },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `${pendingItems.length} bukti capaian (${cleanEmail}) diverifikasi sekaligus: ${summaryTags}`,
+        actor: reviewedBy,
+      },
+    },
+  );
+
+  if (cleanEmail) {
+    dispatchWorkflowNotification({
+      kind: 'SYSTEM',
+      priority: 'NORMAL',
+      title: `Bukti Capaian Terverifikasi (${pendingItems.length} Dokumen)`,
+      message: `Admin telah memverifikasi ${pendingItems.length} dokumen bukti capaian (${summaryTags}) pada periode ${form?.period || '2026'}.`,
+      targetType: 'USER',
+      targetEmails: [cleanEmail],
+      includeSuperadmin: false,
+      actionUrl: resolveUnitKpiEntryPath(cleanEmail, form?.period || '2026'),
+      actionLabel: 'Lihat Lembar KPI',
+      meta: {
+        formId,
+        period: form?.period || '2026',
+        email: cleanEmail,
+        verifiedCount: pendingItems.length,
+        indicatorTags,
+      },
+      actor,
+      sendEmail: false,
+    });
+  }
+
+  return { verifiedCount: pendingItems.length, evidence: nextList };
 }
 
 const pruneStateHistoryForQuota = (state) => {
@@ -1188,16 +1318,27 @@ const write = (state, options = {}) => {
 
 export function subscribeKpiWorkflow(callback) {
   const storage = (event) => {
-    if (!event.key || event.key === KEY || event.key === 'prp_kpi_config' || event.key === SPI_AUDIT_KEY) callback();
+    if (
+      !event.key
+      || event.key === KEY
+      || event.key === 'prp_kpi_config'
+      || event.key === SPI_AUDIT_KEY
+      || event.key === 'prp_periods'
+      || event.key === 'prp_system_config'
+    ) {
+      callback();
+    }
   };
   window.addEventListener(EVENT, callback);
   window.addEventListener(SPI_AUDIT_EVENT, callback);
   window.addEventListener('prp-kpi-config-updated', callback);
+  window.addEventListener('prp-admin-updated', callback);
   window.addEventListener('storage', storage);
   return () => {
     window.removeEventListener(EVENT, callback);
     window.removeEventListener(SPI_AUDIT_EVENT, callback);
     window.removeEventListener('prp-kpi-config-updated', callback);
+    window.removeEventListener('prp-admin-updated', callback);
     window.removeEventListener('storage', storage);
   };
 }
@@ -1304,21 +1445,68 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
     }
   });
 
-  (state?.forms || []).forEach((f) => {
-    const ym = String(f.period || '').match(/\b(20\d{2})\b/);
-    const yearKey = ym ? ym[1] : String(f.period || '2026');
-    if (!byYear.has(yearKey)) {
-      byYear.set(yearKey, evaluateStatus(null, yearKey));
-    }
-  });
+  const hasExplicitPeriods = Array.isArray(rawPeriods) && rawPeriods.length > 0;
+  if (!hasExplicitPeriods) {
+    (state?.forms || []).forEach((f) => {
+      const ym = String(f.period || '').match(/\b(20\d{2})\b/);
+      const yearKey = ym ? ym[1] : String(f.period || '2026');
+      if (!byYear.has(yearKey)) {
+        byYear.set(yearKey, evaluateStatus(null, yearKey));
+      }
+    });
 
-  ['2026', '2025', '2024'].forEach((yr) => {
-    if (!byYear.has(yr)) {
-      byYear.set(yr, evaluateStatus(null, yr));
-    }
-  });
+    ['2026', '2025', '2024'].forEach((yr) => {
+      if (!byYear.has(yr)) {
+        byYear.set(yr, evaluateStatus(null, yr));
+      }
+    });
+  }
 
   return [...byYear.values()].sort((a, b) => String(b.year).localeCompare(String(a.year)));
+}
+
+export function removeKpiFormsForDeletedPeriod(periodLabelOrId, actor = null) {
+  const target = String(periodLabelOrId || '').trim();
+  if (!target) return false;
+  const state = readKpiWorkflow();
+  const forms = Array.isArray(state.forms) ? state.forms : [];
+  const remainingForms = forms.filter((f) => !doesFormMatchPeriod(f, target));
+  const removedFormIds = new Set(
+    forms.filter((f) => doesFormMatchPeriod(f, target)).map((f) => String(f.id)),
+  );
+  if (removedFormIds.size === 0) return false;
+
+  const isRemovedKey = (k) => {
+    const sep = String(k).lastIndexOf(':');
+    const fId = sep > 0 ? String(k).slice(0, sep) : String(k);
+    return removedFormIds.has(fId);
+  };
+  const nextDrafts = Object.fromEntries(Object.entries(state.drafts || {}).filter(([k]) => !isRemovedKey(k)));
+  const nextSubmissions = Object.fromEntries(Object.entries(state.submissions || {}).filter(([k]) => !isRemovedKey(k)));
+  const nextEvidence = Object.fromEntries(Object.entries(state.evidence || {}).filter(([k]) => !isRemovedKey(k)));
+  const nextOverrides = Object.fromEntries(Object.entries(state.adminOverrides || {}).filter(([fId]) => !removedFormIds.has(fId)));
+  const nextRevisions = Object.fromEntries(Object.entries(state.revisions || {}).filter(([fId]) => !removedFormIds.has(fId)));
+
+  write(
+    {
+      ...state,
+      forms: remainingForms,
+      drafts: nextDrafts,
+      submissions: nextSubmissions,
+      evidence: nextEvidence,
+      adminOverrides: nextOverrides,
+      revisions: nextRevisions,
+      _fullFormResetIds: [...new Set([...(state._fullFormResetIds || []), ...removedFormIds])],
+    },
+    {
+      auditEntry: {
+        action: 'KPI_WORKFLOW',
+        detail: `Formulir periode terhapus (${target}) dibersihkan dari daftar aktif`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
+  return true;
 }
 
 export function syncActiveKpiFormSections(sections, options = {}) {
@@ -2311,6 +2499,48 @@ function clearLocalEntryCacheForForm(formId, targetEmail = null) {
   }
 }
 
+function markObsoleteUnitStatusNotifsRead(formId, targetEmail = null) {
+  try {
+    const all = readNotifScopedJson(NOTIF_KEY, []);
+    if (!Array.isArray(all) || all.length === 0) return;
+    const cleanTarget = targetEmail ? String(targetEmail).trim().toLowerCase() : '';
+    let changed = false;
+    const next = all.map((n) => {
+      const kind = String(n?.kind || '').toUpperCase();
+      const titleLower = String(n?.title || '').trim().toLowerCase();
+      const isStatusNotif = kind === 'SUBMISSION_STATUS'
+        || kind === 'REVISION'
+        || (kind === 'SYSTEM' && (Boolean(n?.meta?.status) || titleLower.startsWith('status pengajuan kpi')));
+      if (!isStatusNotif) return n;
+      const metaFormId = String(n?.meta?.formId || '');
+      if (formId && metaFormId && metaFormId !== String(formId)) return n;
+      const metaEmail = String(n?.meta?.email || n?.targetValue || '').trim().toLowerCase();
+      if (cleanTarget && metaEmail && !metaEmail.includes(cleanTarget)) return n;
+      const targetEmailsToMark = cleanTarget
+        ? [cleanTarget]
+        : (Array.isArray(n.targetEmails) && n.targetEmails.length > 0
+            ? n.targetEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+            : (metaEmail ? [metaEmail] : []));
+      if (targetEmailsToMark.length === 0) return n;
+      const prevReadBy = Array.isArray(n.readBy) ? n.readBy.map((e) => String(e || '').trim().toLowerCase()) : [];
+      const mergedReadBy = Array.from(new Set([...prevReadBy, ...targetEmailsToMark]));
+      if (mergedReadBy.length !== prevReadBy.length) {
+        changed = true;
+        return { ...n, readBy: mergedReadBy };
+      }
+      return n;
+    });
+    if (changed) {
+      writeNotifScopedJson(NOTIF_KEY, next);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('prp-notifications-updated'));
+      }
+    }
+  } catch {
+    // Abaikan kegagalan pembersihan notifikasi usang
+  }
+}
+
 export function resetUnitKpiByAdmin(formId, targetEmail, actor = null) {
   reviewer(actor);
   const state = readKpiWorkflow();
@@ -2381,6 +2611,7 @@ export function resetUnitKpiByAdmin(formId, targetEmail, actor = null) {
   }
 
   clearLocalEntryCacheForForm(formId, normalizedEmail);
+  markObsoleteUnitStatusNotifsRead(formId, normalizedEmail);
 
   write(
     {
@@ -2424,6 +2655,7 @@ export function resetAllFormKpiData(formId, actor = null) {
   delete nextRevisions[targetId];
 
   clearLocalEntryCacheForForm(targetId, null);
+  markObsoleteUnitStatusNotifsRead(targetId, null);
 
   write(
     {
@@ -3214,14 +3446,14 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
     const sub = state.submissions?.[key] || null;
     const draft = state.drafts?.[key] || null;
     const rawStatus = sub?.status || (draft ? 'DRAFT' : 'BELUM_MENGISI');
-    const isValidated = rawStatus === 'APPROVED' || rawStatus === 'LOCKED' || Boolean(form.renbangValidatedFinal && !form.renbangExplicitlyLocked);
+    const isValidated = rawStatus === 'APPROVED' || rawStatus === 'LOCKED';
     return {
       email: unit.email,
       name: unit.name,
       picCodes: unit.picCodes || [],
-      status: isValidated && !['APPROVED', 'LOCKED'].includes(rawStatus) ? 'APPROVED' : rawStatus,
+      status: rawStatus,
       isValidated,
-      reviewedAt: sub?.reviewedAt || form.renbangValidatedAt || null,
+      reviewedAt: sub?.reviewedAt || null,
     };
   });
 
@@ -3230,7 +3462,7 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
   const submittedUnits = unitBreakdown.filter((u) => u.status === 'SUBMITTED').length;
   const draftUnits = unitBreakdown.filter((u) => u.status === 'DRAFT' || u.status === 'NEEDS_REVISION').length;
 
-  // Jika state.submissions disaring oleh backend karena SPI belum tervalidasi 100%, gunakan ringkasan otoritatif server
+  // Jika state.submissions disaring oleh backend karena SPI belum tervalidasi, gunakan ringkasan otoritatif server
   const hasAnyLocalSub = Object.keys(state.submissions || {}).some((k) => k.startsWith(`${form.id}:`));
   if (!hasAnyLocalSub && serverSummary && typeof serverSummary === 'object') {
     totalUnits = Number(serverSummary.totalUnits) || totalUnits;
@@ -3238,15 +3470,11 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
   }
 
   const isExplicitlyLocked = Boolean(form.renbangExplicitlyLocked);
+  const renbangValidatedFinal = Boolean(form.renbangValidatedFinal && !isExplicitlyLocked);
   const isValidated100 = !isExplicitlyLocked && (
-    Boolean(form.renbangValidatedFinal)
+    (totalUnits > 0 && validatedUnits === totalUnits)
     || Boolean(serverSummary?.isValidated100 && !hasAnyLocalSub)
-    || (totalUnits > 0 && validatedUnits === totalUnits)
   );
-
-  if (isValidated100 && validatedUnits < totalUnits) {
-    validatedUnits = totalUnits;
-  }
 
   const pendingUnits = Math.max(0, totalUnits - validatedUnits);
   const progressPercent = isValidated100
@@ -3263,14 +3491,16 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
     pendingUnits,
     progressPercent,
     isValidated100,
-    renbangValidatedFinal: Boolean(form.renbangValidatedFinal && !isExplicitlyLocked),
+    renbangValidatedFinal,
     renbangExplicitlyLocked: isExplicitlyLocked,
     renbangValidatedAt: form.renbangValidatedAt || null,
     renbangValidatedBy: form.renbangValidatedBy || null,
     renbangValidationNote: form.renbangValidationNote || '',
     statusLabel: isValidated100
       ? 'Terbuka (100% Tervalidasi Renbang)'
-      : 'Akses masih tertutup',
+      : renbangValidatedFinal
+        ? `Pengajuan Terkirim Disahkan (${validatedUnits}/${totalUnits} Unit)`
+        : 'Akses masih tertutup',
     unitBreakdown,
   };
 }
