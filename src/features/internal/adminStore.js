@@ -80,8 +80,13 @@ export const readSystemConfig = () => read(CONFIG_KEY, {
 export const saveSystemConfig = (patch, actor = 'Admin') => {
   const next = { ...readSystemConfig(), ...patch, updatedAt: new Date().toISOString(), updatedBy: actor };
   write(CONFIG_KEY, next);
+  writeAudit(
+    'KONFIGURASI_SISTEM',
+    `Konfigurasi sistem diperbarui${patch.maintenanceMode !== undefined ? ` (Mode Pemeliharaan: ${patch.maintenanceMode ? 'AKTIF' : 'NONAKTIF'})` : ''}`,
+    actor,
+    { skipNotify: true },
+  );
   notifyAdminUpdated();
-  writeAudit('KONFIGURASI_SISTEM', `Konfigurasi sistem diperbarui${patch.maintenanceMode !== undefined ? ` (Mode Pemeliharaan: ${patch.maintenanceMode ? 'AKTIF' : 'NONAKTIF'})` : ''}`, actor);
   return next;
 };
 
@@ -104,11 +109,13 @@ export const seedDefaultOrganization = (actor = 'Admin') => {
   return saveOrganization(merged, actor);
 };
 
-export const writeAudit = (action, detail, actor = 'Admin') => {
+export const writeAudit = (action, detail, actor = 'Admin', options = {}) => {
   const entries = read(AUDIT_KEY, []);
   const entry = { id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, action, detail, actor, at: new Date().toISOString() };
   write(AUDIT_KEY, [entry, ...entries].slice(0, 500));
-  notifyAdminUpdated();
+  if (!options?.skipNotify) {
+    notifyAdminUpdated();
+  }
   return entry;
 };
 export const readAudit = () => read(AUDIT_KEY, []);

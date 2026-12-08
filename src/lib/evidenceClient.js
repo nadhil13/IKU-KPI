@@ -9,6 +9,7 @@
  */
 import { readTabAccessToken } from './sessionIsolation.js';
 import { apiUrl } from './apiConfig.js';
+import { buildZipBytes, sanitizeZipEntryPath } from './zipArchive.js';
 
 export const MAX_EVIDENCE_FILE_BYTES = 5 * 1024 * 1024;
 export const ALLOWED_EVIDENCE_MIME_TYPES = Object.freeze([
@@ -202,22 +203,28 @@ export async function uploadEvidenceFileToServer(fileOrPayload, context = {}) {
     };
   }
 
-  const doUpload = () => fetch(apiUrl('/api/v1/evidence/upload'), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-      'X-Tab-Isolated': '1',
-    },
-    body: JSON.stringify({
-      dataUrl,
-      fileName,
-      period: String(context.period || '2026'),
-      unitCode: String(context.unitCode || ''),
-      ownerEmail: String(context.ownerEmail || ''),
-      indicatorId: String(context.indicatorId || 'UMUM'),
-    }),
-  });
+  const doUpload = () => {
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(25000)
+      : undefined;
+    return fetch(apiUrl('/api/v1/evidence/upload'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Tab-Isolated': '1',
+      },
+      body: JSON.stringify({
+        dataUrl,
+        fileName,
+        period: String(context.period || '2026'),
+        unitCode: String(context.unitCode || ''),
+        ownerEmail: String(context.ownerEmail || ''),
+        indicatorId: String(context.indicatorId || 'UMUM'),
+      }),
+      ...(signal ? { signal } : {}),
+    });
+  };
 
   let res;
   try {
@@ -417,4 +424,249 @@ export async function downloadProtectedEvidenceFile(ev, customFilename = '') {
   }
 
   throw new Error(`Berkas "${ev.label || ev.fileName || 'Bukti'}" tidak tersedia untuk diunduh.`);
+}
+
+function sanitizeArchiveSegment(raw, fallback = 'berkas') {
+  const text = String(raw || '').trim();
+  let filtered = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    const ch = text[i];
+    filtered += (code < 32 || '<>:"/\\|?*'.includes(ch)) ? '_' : ch;
+  }
+  const clean = filtered
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 96);
+  return clean || fallback;
+}
+
+function escapeCsvCell(val) {
+  const s = String(val ?? '');
+  const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function decodeDataUrlToBytes(dataUrl) {
+  const raw = String(dataUrl || '');
+  const commaIdx = raw.indexOf(',');
+  if (commaIdx === -1) return null;
+  const meta = raw.slice(0, commaIdx);
+  const body = raw.slice(commaIdx + 1);
+  if (meta.includes(';base64')) {
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+  return new TextEncoder().encode(decodeURIComponent(body));
+}
+
+/**
+ * Mengunduh seluruh berkas bukti fisik dalam satu arsip ZIP tunggal (.zip) beserta MANIFEST_EVIDEN.csv.
+ * Strategi hibrida: coba endpoint server /api/v1/evidence/archive terlebih dahulu, lalu otomatis fallback
+ * merakit ZIP di browser jika melampaui batas respons serverless (HTTP 413) atau terdapat berkas inline lokal.
+ */
+export async function downloadEvidenceBundleAsZip({
+  files = [],
+  allEvidence = [],
+  period = '2026',
+  scopeLabel = 'KPI-ITPLN',
+  filters = {},
+  onProgress = null,
+} = {}) {
+  const downloadable = Array.isArray(files) ? files.filter(Boolean) : [];
+  if (downloadable.length === 0) {
+    throw new Error('Tidak ada berkas fisik (PDF/gambar) yang tersedia untuk dikemas ke arsip ZIP.');
+  }
+
+  const periodClean = sanitizeArchiveSegment(period, '2026');
+  const scopeClean = sanitizeArchiveSegment(scopeLabel, 'KPI-ITPLN');
+  const stamp = new Date().toISOString().slice(0, 10);
+  const defaultArchiveName = `Eviden-${scopeClean}-${periodClean}-${stamp}.zip`;
+  const token = readTabAccessToken();
+  const allServerFiles = downloadable.every((ev) => isServerStoredEvidence(ev));
+  const estimatedBytes = downloadable.reduce((acc, ev) => acc + (Number(ev?.fileSize) || 0), 0);
+  const canTryServerArchive = Boolean(
+    token
+    && allServerFiles
+    && !filters?.forceClientZip
+    && (estimatedBytes === 0 || estimatedBytes <= 3.5 * 1024 * 1024),
+  );
+
+  if (canTryServerArchive && typeof fetch === 'function') {
+    try {
+      onProgress?.({ phase: 'server', completed: 0, total: downloadable.length, label: 'Menyiapkan arsip ZIP di server...' });
+      const params = new URLSearchParams();
+      if (period) params.set('period', String(period));
+      if (filters?.unitEmail && filters.unitEmail !== 'ALL') params.set('unitEmail', String(filters.unitEmail));
+      if (filters?.picCode && filters.picCode !== 'ALL') params.set('picCode', String(filters.picCode));
+      if (filters?.status && filters.status !== 'ALL') params.set('status', String(filters.status));
+      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(25000)
+        : undefined;
+      const res = await fetch(apiUrl(`/api/v1/evidence/archive?${params.toString()}`), {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Tab-Isolated': '1',
+        },
+        cache: 'no-store',
+        ...(signal ? { signal } : {}),
+      });
+      const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && contentType.includes('application/zip')) {
+        const blob = await res.blob();
+        const disp = res.headers.get('content-disposition') || '';
+        const fnMatch = disp.match(/filename="?([^"]+)"?/i);
+        const filename = fnMatch?.[1] || defaultArchiveName;
+        const countHeader = Number(res.headers.get('x-archive-file-count')) || downloadable.length;
+        triggerClientBlobDownload(blob, filename);
+        onProgress?.({ phase: 'done', completed: countHeader, total: countHeader, label: 'Arsip ZIP berhasil diunduh.' });
+        return { ok: true, mode: 'server-zip', fileCount: countHeader, filename };
+      }
+      if (res.status !== 413 && contentType.includes('application/json')) {
+        const errJson = await res.json().catch(() => ({}));
+        if (!errJson?.fallbackClientZip && res.status === 403) {
+          throw new Error(errJson?.error || 'Anda tidak berwenang mengunduh arsip eviden ini.');
+        }
+      }
+    } catch (err) {
+      if (err?.message && err.message.includes('tidak berwenang')) {
+        throw err;
+      }
+    }
+  }
+
+  const zipEntries = [];
+  const manifestList = Array.isArray(allEvidence) && allEvidence.length > 0 ? allEvidence : downloadable;
+  const pathByEvId = new Map();
+  let completed = 0;
+  let failedCount = 0;
+  let cursor = 0;
+  const CONCURRENCY = 4;
+
+  const fetchOneFile = async (ev) => {
+    const unitSeg = sanitizeArchiveSegment(
+      (Array.isArray(ev.picCodes) && ev.picCodes[0])
+      || ev.ownerUnit
+      || ev.owner?.split?.('@')?.[0]
+      || 'UNIT',
+      'UNIT',
+    );
+    const indSeg = sanitizeArchiveSegment(String(ev.indicatorCode || ev.indicatorId || 'KPI').replace(/\./g, '_'), 'KPI');
+    const baseName = sanitizeArchiveSegment(ev.fileName || ev.label || 'dokumen-bukti', 'dokumen-bukti');
+    const entryPath = sanitizeZipEntryPath(`${periodClean}/${unitSeg}/${indSeg}_${baseName}`);
+
+    if (isServerStoredEvidence(ev)) {
+      const apiPath = getEvidenceApiPath(ev);
+      const sep = apiPath.includes('?') ? '&' : '?';
+      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(20000)
+        : undefined;
+      const res = await fetch(apiUrl(`${apiPath}${sep}download=1`), {
+        method: 'GET',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'X-Tab-Isolated': '1',
+        },
+        cache: 'no-store',
+        ...(signal ? { signal } : {}),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const buf = await res.arrayBuffer();
+      return { name: entryPath, data: new Uint8Array(buf), compress: false };
+    }
+
+    const rawData = String(ev.dataUrl || ev.fileDataUrl || '').trim();
+    if (rawData) {
+      const bytes = decodeDataUrlToBytes(rawData);
+      if (bytes && bytes.length > 0) {
+        return { name: entryPath, data: bytes, compress: false };
+      }
+    }
+    throw new Error('Sumber berkas tidak tersedia');
+  };
+
+  onProgress?.({
+    phase: 'client',
+    completed: 0,
+    total: downloadable.length,
+    label: `Mengemas berkas 0/${downloadable.length} ke arsip ZIP...`,
+  });
+
+  const worker = async () => {
+    while (cursor < downloadable.length) {
+      const idx = cursor;
+      cursor += 1;
+      const ev = downloadable[idx];
+      try {
+        const entry = await fetchOneFile(ev);
+        zipEntries.push(entry);
+        if (ev.id) pathByEvId.set(ev.id, entry.name);
+      } catch {
+        failedCount += 1;
+        if (ev.id) pathByEvId.set(ev.id, 'GAGAL_MUAT_BERKAS');
+      } finally {
+        completed += 1;
+        onProgress?.({
+          phase: 'client',
+          completed,
+          total: downloadable.length,
+          label: `Mengemas berkas ${completed}/${downloadable.length} ke arsip ZIP...`,
+        });
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, downloadable.length) }, () => worker()));
+
+  if (zipEntries.length === 0) {
+    throw new Error('Tidak ada berkas fisik yang berhasil dimuat untuk dikemas ke arsip ZIP.');
+  }
+
+  const manifestRows = [
+    ['No', 'Kode Indikator', 'Unit Kerja', 'Pengunggah', 'Nama Bukti', 'Jenis', 'Status Admin', 'SHA-256', 'Lokasi di ZIP / Tautan'].map(escapeCsvCell).join(','),
+    ...manifestList.map((ev, idx) => [
+      idx + 1,
+      ev.indicatorCode || ev.indicatorId || '-',
+      ev.ownerUnit || '-',
+      ev.owner || '-',
+      ev.label || ev.fileName || '-',
+      (ev.fileId || ev.dataUrl || ev.fileDataUrl) ? 'Berkas' : 'Tautan',
+      ev.status || 'PENDING',
+      ev.sha256 || '-',
+      (ev.fileId || ev.dataUrl || ev.fileDataUrl)
+        ? (pathByEvId.get(ev.id) || '-')
+        : (ev.url || '-'),
+    ].map(escapeCsvCell).join(',')),
+  ];
+
+  zipEntries.unshift({
+    name: sanitizeZipEntryPath(`${periodClean}/MANIFEST_EVIDEN.csv`),
+    data: new TextEncoder().encode(`\ufeff${manifestRows.join('\r\n')}`),
+    compress: false,
+  });
+
+  const zipBytes = buildZipBytes(zipEntries, { defaultCompress: false });
+  const zipBlob = new Blob([zipBytes], { type: 'application/zip' });
+  triggerClientBlobDownload(zipBlob, defaultArchiveName);
+  onProgress?.({
+    phase: 'done',
+    completed: zipEntries.length - 1,
+    total: downloadable.length,
+    label: 'Arsip ZIP berhasil diunduh.',
+  });
+  return {
+    ok: true,
+    mode: 'client-zip',
+    fileCount: zipEntries.length - 1,
+    failedCount,
+    filename: defaultArchiveName,
+  };
 }

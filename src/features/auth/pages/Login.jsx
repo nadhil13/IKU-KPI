@@ -119,6 +119,8 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [errorSeq, setErrorSeq] = useState(0);
+  const [loginToast, setLoginToast] = useState(null);
   const [lockoutMeta, setLockoutMeta] = useState({ remainingAttempts: null, retryAfterSec: 0 });
   const [focusedField, setFocusedField] = useState(null);
 
@@ -139,9 +141,38 @@ export default function Login() {
     if (!found) return;
     setEmail(found.email);
     setErrorMessage('');
+    setLoginToast(null);
     setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
     clearRevokedNotice?.();
   };
+
+  useEffect(() => {
+    if (!errorMessage) return undefined;
+    const raf = requestAnimationFrame(() => {
+      errorAlertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      errorAlertRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [errorMessage, errorSeq]);
+
+  useEffect(() => {
+    if (!loginToast) return undefined;
+    const t = window.setTimeout(() => setLoginToast(null), 8000);
+    return () => window.clearTimeout(t);
+  }, [loginToast]);
+
+  const isLockoutCountdownRunning = lockoutMeta.retryAfterSec > 0;
+  useEffect(() => {
+    if (!isLockoutCountdownRunning) return undefined;
+    const t = window.setInterval(() => {
+      setLockoutMeta((prev) => (
+        prev.retryAfterSec > 1
+          ? { ...prev, retryAfterSec: prev.retryAfterSec - 1 }
+          : { remainingAttempts: null, retryAfterSec: 0 }
+      ));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [isLockoutCountdownRunning]);
 
   // Koreografi masuk adaptif perangkat pada panel identitas kiri dan formulir autentikasi kanan.
   useEffect(() => {
@@ -242,11 +273,24 @@ export default function Login() {
     return undefined;
   }, [selectedUnitKey]);
 
+  const surfaceLoginError = (msg, { isMaintenance = false, detail = '' } = {}) => {
+    const cleanMsg = String(msg || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.');
+    const nextSeq = Date.now();
+    setErrorMessage(cleanMsg);
+    setErrorSeq(nextSeq);
+    setLoginToast({
+      id: nextSeq,
+      title: isMaintenance ? 'Akses Masuk Ditolak (Mode Pemeliharaan)' : 'Gagal Masuk Portal KPI',
+      message: cleanMsg,
+      detail,
+      isMaintenance,
+    });
+  };
+
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     clearRevokedNotice?.();
     setErrorMessage('');
-    setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
 
     const resolvedEmail = String(emailInputRef.current?.value ?? email ?? '').trim();
     const resolvedPassword = String(passwordInputRef.current?.value ?? password ?? '');
@@ -254,12 +298,12 @@ export default function Login() {
     if (resolvedPassword !== password) setPassword(resolvedPassword);
 
     if (!resolvedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedEmail)) {
-      setErrorMessage('Format email unit kerja tidak valid. Gunakan alamat email resmi @itpln.ac.id.');
+      surfaceLoginError('Format email unit kerja tidak valid. Gunakan alamat email resmi @itpln.ac.id.');
       emailInputRef.current?.focus();
       return;
     }
     if (!resolvedPassword) {
-      setErrorMessage('Kata sandi wajib diisi sebelum masuk ke Portal KPI.');
+      surfaceLoginError('Kata sandi wajib diisi sebelum masuk ke Portal KPI.');
       passwordInputRef.current?.focus();
       return;
     }
@@ -274,27 +318,30 @@ export default function Login() {
 
       if (!result?.success) {
         setLoading(false);
-        if (result?.status === 503 || result?.maintenanceMode) {
+        const isMaint = Boolean(result?.status === 503 || result?.maintenanceMode);
+        if (isMaint) {
           setServerMeta((prev) => ({
             ...prev,
             maintenanceMode: true,
             maintenanceMessage: result?.maintenanceMessage || prev.maintenanceMessage,
           }));
         }
-        setErrorMessage(
-          result?.message || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.',
-        );
+        const msg = isMaint
+          ? (result?.message || 'Akses masuk ditolak: Sistem sedang dalam Mode Pemeliharaan dan sementara hanya dapat diakses Administrator Sistem.')
+          : (result?.message || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.');
+        surfaceLoginError(msg, {
+          isMaintenance: isMaint,
+          detail: isMaint ? (result?.maintenanceMessage || serverMeta.maintenanceMessage || '') : '',
+        });
         setLockoutMeta({
           remainingAttempts: typeof result?.remainingAttempts === 'number' ? result.remainingAttempts : null,
           retryAfterSec: Number(result?.retryAfterSec) || 0,
         });
-        requestAnimationFrame(() => {
-          errorAlertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          errorAlertRef.current?.focus();
-        });
         return;
       }
 
+      setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
+      setLoginToast(null);
       const targetRoute = result.user?.role === 'superadmin_prp'
         ? '/internal/admin'
         : result.user?.role === 'spi'
@@ -303,7 +350,7 @@ export default function Login() {
       navigate(targetRoute);
     } catch (err) {
       setLoading(false);
-      setErrorMessage(err?.message || 'Terjadi gangguan jaringan saat menghubungi server autentikasi.');
+      surfaceLoginError(err?.message || 'Terjadi gangguan jaringan saat menghubungi server autentikasi.');
     }
   };
 
@@ -707,13 +754,64 @@ export default function Login() {
           background: '#ffffff',
           color: '#072534',
           display: 'flex',
-          alignItems: 'center',
+          alignItems: 'flex-start',
           justifyContent: 'center',
           padding: 'clamp(2rem, 4vw, 3.5rem) clamp(1.25rem, 4vw, 3rem)',
           position: 'relative',
           overflowY: 'auto',
         }}
       >
+        {loginToast && (
+          <div
+            key={loginToast.id}
+            role="alert"
+            aria-live="assertive"
+            style={{
+              position: 'fixed',
+              top: '1rem',
+              right: '1rem',
+              left: 'auto',
+              zIndex: 10020,
+              maxWidth: '440px',
+              width: 'calc(100vw - 2rem)',
+              padding: '0.9rem 1rem',
+              borderRadius: '8px',
+              background: loginToast.isMaintenance ? '#78350F' : '#991B1B',
+              border: loginToast.isMaintenance ? '1px solid #F59E0B' : '1px solid #F87171',
+              color: '#FFFFFF',
+              boxShadow: '0 12px 32px rgba(7, 37, 52, 0.28)',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '0.65rem',
+            }}
+          >
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div style={{ flex: 1, minWidth: 0, display: 'grid', gap: '0.2rem' }}>
+              <strong style={{ fontSize: '0.82rem', lineHeight: 1.3 }}>{loginToast.title}</strong>
+              <span style={{ fontSize: '0.78rem', lineHeight: 1.45, opacity: 0.96 }}>{loginToast.message}</span>
+              {loginToast.detail && (
+                <span style={{ fontSize: '0.72rem', lineHeight: 1.4, opacity: 0.85 }}>{loginToast.detail}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setLoginToast(null)}
+              aria-label="Tutup pemberitahuan kesalahan login"
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#FFFFFF',
+                cursor: 'pointer',
+                fontSize: '0.8rem',
+                fontWeight: 800,
+                padding: '0.15rem 0.35rem',
+                flexShrink: 0,
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
         <Link
           to="/"
           className="mobile-back-link"
@@ -740,7 +838,7 @@ export default function Login() {
           <span>Beranda</span>
         </Link>
 
-        <div className="right-inner-wrap" style={{ width: '100%', maxWidth: '456px' }}>
+        <div className="right-inner-wrap" style={{ width: '100%', maxWidth: '456px', margin: 'auto 0' }}>
           <div
             className="stagger-right login-stagger"
             style={{
@@ -1040,11 +1138,20 @@ export default function Login() {
                   }}
                 >
                   Lupa kata sandi? Hubungi Admin Sistem KPI untuk reset kata sandi.
+                  {' '}
+                  <span style={{ display: 'block', marginTop: '0.2rem', fontSize: '0.72rem', color: '#334155', fontWeight: 600 }}>
+                    {lockoutMeta.retryAfterSec > 0
+                      ? `Akun sedang dikunci sementara (${lockoutMeta.retryAfterSec} detik tersisa).`
+                      : lockoutMeta.remainingAttempts !== null
+                        ? `Sisa percobaan login sebelum penguncian sementara: ${lockoutMeta.remainingAttempts} dari 5.`
+                        : 'Batas keamanan: maksimal 5 percobaan gagal berturut-turut (kunci sementara 5 menit).'}
+                  </span>
                 </p>
               </div>
 
               {(revokedNotice || errorMessage) && (
                 <div
+                  key={`err-${errorSeq}`}
                   ref={errorAlertRef}
                   tabIndex={-1}
                   role="alert"
@@ -1068,14 +1175,14 @@ export default function Login() {
                     <span>{errorMessage || revokedNotice}</span>
                     {lockoutMeta.retryAfterSec > 0 && (
                       <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#991B1B' }}>
-                        Tunggu sekitar {lockoutMeta.retryAfterSec} detik sebelum mencoba masuk kembali.
+                        Tunggu {lockoutMeta.retryAfterSec} detik sebelum mencoba masuk kembali.
                       </span>
                     )}
                     {lockoutMeta.retryAfterSec <= 0 && lockoutMeta.remainingAttempts !== null && (
                       <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#991B1B' }}>
                         {lockoutMeta.remainingAttempts > 0
-                          ? `Sisa percobaan sebelum penguncian sementara: ${lockoutMeta.remainingAttempts} kali.`
-                          : 'Batas percobaan tercapai. Akun akan dikunci sementara pada percobaan berikutnya.'}
+                          ? `Sisa percobaan sebelum penguncian sementara: ${lockoutMeta.remainingAttempts} dari 5 kali.`
+                          : 'Batas percobaan tercapai. Akun dikunci sementara selama 5 menit.'}
                       </span>
                     )}
                   </div>

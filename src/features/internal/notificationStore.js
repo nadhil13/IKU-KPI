@@ -165,7 +165,7 @@ export function recordEmailAuditDispatch({
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(NOTIFICATIONS_EVENT));
-    window.dispatchEvent(new Event('prp-admin-updated'));
+    window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: true } }));
   }
   return entry;
 }
@@ -239,7 +239,7 @@ export function pushRealtimeNotification({
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(NOTIFICATIONS_EVENT, { detail: notif }));
-    window.dispatchEvent(new Event('prp-admin-updated'));
+    window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: true } }));
     try {
       if (!suppressOsNotification) {
         const activeUser = readTabSessionUser();

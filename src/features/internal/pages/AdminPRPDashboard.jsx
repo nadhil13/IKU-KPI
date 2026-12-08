@@ -1168,8 +1168,31 @@ export default function AdminPRPDashboard() {
           {execDashboard.perspectiveSummaries.map((sec) => {
             const barPct = sec.avgRatio !== null ? Math.min(100, Math.max(0, sec.avgRatio)) : 0;
             const barColor = sec.avgMeta ? sec.avgMeta.color : '#0E7480';
+            const isSelectedPersp = perspectiveFilter === sec.id && showIndicatorRows;
+            const drillDownPerspective = () => {
+              setPerspectiveFilter((prev) => (prev === sec.id && showIndicatorRows ? 'ALL' : sec.id));
+              setShowIndicatorRows(true);
+            };
             return (
-              <div key={sec.id} className="prp-exec-persp-cell exec-anim-block">
+              <div
+                key={sec.id}
+                role="button"
+                tabIndex={0}
+                aria-pressed={isSelectedPersp}
+                onClick={drillDownPerspective}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    drillDownPerspective();
+                  }
+                }}
+                title={`Klik untuk melihat rincian indikator Perspektif ${sec.code}`}
+                className="prp-exec-persp-cell exec-anim-block"
+                style={{
+                  cursor: 'pointer',
+                  ...(isSelectedPersp ? { boxShadow: 'inset 0 -3px 0 #094E68', background: '#F7FAFB' } : null),
+                }}
+              >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.5rem' }}>
                   <strong style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', color: '#094E68', fontWeight: 800 }}>
                     PERSPEKTIF {sec.code}
@@ -1355,12 +1378,32 @@ export default function AdminPRPDashboard() {
                       ? sec.filledItems
                       : secRows.filter((r) => r.ratioPercent !== null).length;
                     return (
-                      <tr key={sec.id}>
+                      <tr
+                        key={sec.id}
+                        role="button"
+                        tabIndex={0}
+                        style={{ cursor: 'pointer' }}
+                        title={`Klik untuk membuka matriks indikator Perspektif ${sec.code}`}
+                        onClick={() => {
+                          setPerspectiveFilter(sec.id);
+                          setShowIndicatorRows(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setPerspectiveFilter(sec.id);
+                            setShowIndicatorRows(true);
+                          }
+                        }}
+                      >
                         <td>
                           <strong style={{ fontFamily: 'var(--ent-mono)', color: '#094E68', marginRight: '0.45rem' }}>
                             {sec.code}.
                           </strong>
                           <strong style={{ color: '#072534' }}>{sec.title}</strong>
+                          <span style={{ display: 'inline-block', marginLeft: '0.45rem', fontSize: '0.67rem', fontWeight: 700, color: '#0E7480' }}>
+                            Lihat rincian &rarr;
+                          </span>
                           {sec.isPenaltySection && (
                             <span style={{ display: 'block', fontSize: '0.7rem', color: '#92400E', marginTop: '0.15rem' }}>
                               Pengurang kepatuhan (0 berarti patuh penuh tanpa potongan)

@@ -403,6 +403,7 @@ function dispatchWorkflowNotification({
     const existing = readNotifScopedJson(NOTIF_KEY, []);
     const entry = {
       id: createId('notif'),
+      ...(meta?.dedupeKey ? { dedupeKey: String(meta.dedupeKey) } : {}),
       kind,
       priority: kind === 'REVISION' && priority === 'NORMAL' ? 'URGENT' : priority,
       title: String(title || '').trim(),
@@ -1308,7 +1309,7 @@ const write = (state, options = {}) => {
   }
   if (typeof window !== 'undefined') {
     if (!options.skipAdminEvent) {
-      window.dispatchEvent(new Event('prp-admin-updated'));
+      window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: true } }));
     }
     if (!options.skipWorkflowEvent) {
       window.dispatchEvent(new Event(EVENT));
@@ -1346,19 +1347,38 @@ export function subscribeKpiWorkflow(callback) {
 export function doesFormMatchPeriod(form, period) {
   if (!form || !period) return false;
   const target = String(period).trim();
+  const targetLower = target.toLowerCase();
+  const formId = String(form.id || '').trim().toLowerCase();
+  const formPeriodId = String(form.periodId || '').trim().toLowerCase();
   const formPeriod = String(form.period || '').trim();
-  if (!target || !formPeriod) return false;
-  if (formPeriod.toLowerCase() === target.toLowerCase() || form.id === target) return true;
-  const targetYears = target.match(/\b(20\d{2})\b/g) || [];
-  const formYears = formPeriod.match(/\b(20\d{2})\b/g) || [];
-  if (targetYears.length > 0 && formYears.length > 0) {
-    const targetPrimary = targetYears[targetYears.length - 1];
-    const formPrimary = formYears[formYears.length - 1];
-    if (targetPrimary === formPrimary) {
-      if (/^\d{4}$/.test(target) || /^\d{4}$/.test(formPeriod)) return true;
-    }
-    if (targetYears.some((y) => formYears.includes(y)) && (/^\d{4}$/.test(target) || /^\d{4}$/.test(formPeriod))) {
-      return true;
+  const formPeriodLower = formPeriod.toLowerCase();
+  const formLabelLower = String(form.periodLabel || '').trim().toLowerCase();
+  if (!target) return false;
+  if (
+    formId === targetLower
+    || (formPeriodId && formPeriodId === targetLower)
+    || (formPeriodLower && formPeriodLower === targetLower)
+    || (formLabelLower && formLabelLower === targetLower)
+  ) {
+    return true;
+  }
+  // Kompatibilitas form lama tanpa periodId untuk kode periode murni tahun (hanya bila minimal salah satunya 4 digit tahun, mis. '2026' <-> '2025/2026')
+  if (!formPeriodId) {
+    const normalizedTarget = targetLower.replace(/^per-/, '');
+    const normalizedForm = formPeriodLower.replace(/^per-/, '');
+    const isSingleYear = (s) => /^(20\d{2})$/.test(s);
+    const isPureYearOrRange = (s) => /^(20\d{2})(\s*\/\s*20\d{2})?$/.test(s);
+    if (
+      isPureYearOrRange(normalizedTarget)
+      && isPureYearOrRange(normalizedForm)
+      && (isSingleYear(normalizedTarget) || isSingleYear(normalizedForm))
+    ) {
+      const targetYears = normalizedTarget.match(/\b(20\d{2})\b/g) || [];
+      const formYears = normalizedForm.match(/\b(20\d{2})\b/g) || [];
+      const targetPrimary = targetYears[targetYears.length - 1];
+      const formPrimary = formYears[formYears.length - 1];
+      if (targetPrimary && targetPrimary === formPrimary) return true;
+      if (targetYears.some((y) => formYears.includes(y))) return true;
     }
   }
   return false;
@@ -1367,7 +1387,13 @@ export function doesFormMatchPeriod(form, period) {
 export function getFormForPeriod(period, state = readKpiWorkflow(), { fallbackToLatest = true } = {}) {
   if (!state?.forms?.length) return null;
   if (!period) return state.forms[state.forms.length - 1];
-  const exact = [...state.forms].reverse().find((f) => String(f.period || '').trim().toLowerCase() === String(period).trim().toLowerCase() || f.id === period);
+  const targetLower = String(period).trim().toLowerCase();
+  const exact = [...state.forms].reverse().find((f) => (
+    String(f.periodId || '').trim().toLowerCase() === targetLower
+    || String(f.period || '').trim().toLowerCase() === targetLower
+    || String(f.periodLabel || '').trim().toLowerCase() === targetLower
+    || String(f.id || '').trim().toLowerCase() === targetLower
+  ));
   if (exact) return exact;
   const matched = [...state.forms].reverse().find((f) => doesFormMatchPeriod(f, period));
   if (matched) return matched;
@@ -1378,7 +1404,7 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
   const rawPeriods = read('prp_periods', []);
   const sysDeadline = config().submissionDeadline || null;
   const now = new Date();
-  const byYear = new Map();
+  const byKey = new Map();
 
   const evaluateStatus = (periodObj, yearStr) => {
     if (!periodObj) {
@@ -1402,15 +1428,20 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
     }
     const effectiveEnd = periodObj.end;
     const startOk = Boolean(periodObj.syncedAt && periodObj.inputOpen === true)
+      || Boolean(periodObj.status === 'Active' && periodObj.inputOpen === true)
       || !periodObj.start
       || now >= new Date(`${periodObj.start}T00:00:00`);
     const endOk = !effectiveEnd || now <= new Date(`${effectiveEnd}T23:59:59.999`);
-    const deadline = periodObj.submissionDeadline || sysDeadline;
-    const deadlineOk = !deadline || now <= new Date(deadline);
+    const deadline = periodObj.submissionDeadline || sysDeadline || effectiveEnd || null;
+    const deadlineOk = !periodObj.submissionDeadline
+      ? (!sysDeadline || now <= new Date(sysDeadline))
+      : now <= new Date(periodObj.submissionDeadline);
     const isOpen = periodObj.status === 'Active' && periodObj.inputOpen !== false && startOk && endOk && deadlineOk;
     let lockReason = 'Terbuka untuk Pengisian';
     if (!isOpen) {
-      if (periodObj.status !== 'Active' || periodObj.inputOpen === false) lockReason = 'Dinonaktifkan / Dikunci Admin';
+      if (periodObj.status === 'Draft') lockReason = 'Draft (Belum Diaktifkan)';
+      else if (periodObj.status === 'Archived') lockReason = 'Periode Arsip Terkunci';
+      else if (periodObj.inputOpen === false) lockReason = 'Dinonaktifkan / Dikunci Admin';
       else if (!deadlineOk || !endOk) lockReason = 'Tenggat Waktu Berakhir';
       else if (!startOk) lockReason = 'Belum Dibuka';
     }
@@ -1427,22 +1458,19 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
       lockReason,
       statusLabel: lockReason,
       deadline,
+      submissionDeadline: periodObj.submissionDeadline || '',
       start: periodObj.start || null,
       end: periodObj.end || null,
     };
   };
 
   (Array.isArray(rawPeriods) ? rawPeriods : []).forEach((p) => {
-    const ymAll = String(p.id || p.label || p.end || p.start || '').match(/\b(20\d{2})\b/g);
-    const yearKey = ymAll && ymAll.length ? ymAll[ymAll.length - 1] : String(p.id || p.label || '2026');
-    const prev = byYear.get(yearKey);
-    const evaluated = evaluateStatus(p, yearKey);
-    if (!prev || (!prev.inputOpen && evaluated.inputOpen)) {
-      byYear.set(yearKey, evaluated);
-    }
-    if (p.id && String(p.id) !== yearKey && byYear.get(yearKey)?.id !== p.id) {
-      byYear.set(String(p.id), evaluated);
-    }
+    if (!p) return;
+    const rawId = String(p.id || '').trim();
+    const idYearMatch = rawId.match(/^PER-(20\d{2})$/i);
+    const periodKey = idYearMatch ? idYearMatch[1] : (rawId || String(p.label || '2026'));
+    const evaluated = evaluateStatus(p, periodKey);
+    byKey.set(periodKey, evaluated);
   });
 
   const hasExplicitPeriods = Array.isArray(rawPeriods) && rawPeriods.length > 0;
@@ -1450,19 +1478,110 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
     (state?.forms || []).forEach((f) => {
       const ym = String(f.period || '').match(/\b(20\d{2})\b/);
       const yearKey = ym ? ym[1] : String(f.period || '2026');
-      if (!byYear.has(yearKey)) {
-        byYear.set(yearKey, evaluateStatus(null, yearKey));
+      if (!byKey.has(yearKey)) {
+        byKey.set(yearKey, evaluateStatus(null, yearKey));
       }
     });
 
     ['2026', '2025', '2024'].forEach((yr) => {
-      if (!byYear.has(yr)) {
-        byYear.set(yr, evaluateStatus(null, yr));
+      if (!byKey.has(yr)) {
+        byKey.set(yr, evaluateStatus(null, yr));
       }
     });
   }
 
-  return [...byYear.values()].sort((a, b) => String(b.year).localeCompare(String(a.year)));
+  return [...byKey.values()].sort((a, b) => {
+    const aActive = a.status === 'Active' ? 1 : 0;
+    const bActive = b.status === 'Active' ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    const aOpen = a.inputOpen ? 1 : 0;
+    const bOpen = b.inputOpen ? 1 : 0;
+    if (aOpen !== bOpen) return bOpen - aOpen;
+    return String(b.start || b.year || '').localeCompare(String(a.start || a.year || ''));
+  });
+}
+
+export function ensureKpiFormForPeriod(periodObj, actor = null, fallbackSections = []) {
+  if (!periodObj || (!periodObj.id && !periodObj.label)) return null;
+  const state = readKpiWorkflow();
+  const forms = Array.isArray(state.forms) ? [...state.forms] : [];
+  const rawId = String(periodObj.id || '').trim();
+  const idYearMatch = rawId.match(/^PER-(20\d{2})$/i);
+  const periodKey = idYearMatch ? idYearMatch[1] : (rawId || String(periodObj.label || '2026'));
+  const existingIdx = forms.findIndex((f) => (
+    doesFormMatchPeriod(f, periodObj.id)
+    || doesFormMatchPeriod(f, periodKey)
+    || (periodObj.label && doesFormMatchPeriod(f, periodObj.label))
+  ));
+  const nowIso = new Date().toISOString();
+  const nextDeadline = periodObj.submissionDeadline || periodObj.end || '';
+
+  if (existingIdx >= 0) {
+    const existing = forms[existingIdx];
+    const updated = {
+      ...existing,
+      version: existing.version || existing.structureRevision || 1,
+      periodId: existing.periodId || periodObj.id || periodKey,
+      periodLabel: periodObj.label || existing.periodLabel || existing.period,
+      deadline: nextDeadline || existing.deadline || '',
+      updatedAt: nowIso,
+    };
+    forms[existingIdx] = updated;
+    write(
+      { ...state, activeFormId: updated.id, forms },
+      { skipAudit: true },
+    );
+    return updated;
+  }
+
+  const savedCfg = read('prp_kpi_config', null);
+  const templateSections = Array.isArray(savedCfg?.sections) && savedCfg.sections.length > 0
+    ? savedCfg.sections
+    : (forms[forms.length - 1]?.sections?.length > 0
+      ? forms[forms.length - 1].sections
+      : (Array.isArray(fallbackSections) ? fallbackSections : []));
+  if (templateSections.length === 0) return null;
+  const normalizedSections = normalizeKpiSections(clone(templateSections));
+  const units = getKpiUnits();
+  const slug = String(periodObj.id || periodObj.label || 'periode')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  let formId = `form_kpi_${slug || Date.now().toString(36)}`;
+  while (forms.some((f) => String(f?.id) === formId)) {
+    formId = `${formId}_${Math.random().toString(36).slice(2, 5)}`;
+  }
+
+  const newForm = {
+    id: formId,
+    version: 1,
+    periodId: periodObj.id || periodKey,
+    period: periodKey,
+    periodLabel: periodObj.label || periodKey,
+    title: `Lembar Evaluasi KPI ITPLN - ${periodObj.label || periodKey}`,
+    deadline: nextDeadline,
+    sections: normalizedSections,
+    units,
+    structureRevision: 1,
+    publishedBy: actor?.name || actor?.email || 'Admin',
+    publishedAt: nowIso,
+    updatedAt: nowIso,
+    updatedBy: actor?.name || actor?.email || 'Admin',
+  };
+  forms.push(newForm);
+  write(
+    { ...state, activeFormId: newForm.id, forms },
+    {
+      auditEntry: {
+        action: 'KPI_DISTRIBUSI_PERIODE',
+        detail: `Formulir evaluasi KPI periode "${periodObj.label || periodKey}" otomatis didistribusikan ke ${units.length} unit aktif`,
+        actor: actor?.email || 'admin@itpln.ac.id',
+      },
+    },
+  );
+  return newForm;
 }
 
 export function removeKpiFormsForDeletedPeriod(periodLabelOrId, actor = null) {
@@ -1709,12 +1828,12 @@ export function syncActiveKpiFormUnits(options = {}) {
       return;
     }
     const key = submissionKey(latestForm.id, email);
-    const hasRecordedData = Boolean(
-      state.submissions?.[key]
-      || state.drafts?.[key]
-      || (Array.isArray(state.evidence?.[key]) && state.evidence[key].length > 0),
+    const subRec = state.submissions?.[key];
+    // Hanya pertahankan akun terhapus apabila memiliki pengajuan resmi (bukan draf yatim)
+    const hasOfficialSubmission = Boolean(
+      subRec && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(subRec.status),
     );
-    if (hasRecordedData) {
+    if (hasOfficialSubmission) {
       nextUnits.push(prevUnit);
       seenEmails.add(email);
     }
@@ -2791,14 +2910,27 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
   const formRevisions = state.revisions?.[form.id] || { items: {}, sections: {} };
 
   const candidates = [];
-  const boardUnits = [...(form.units || [])];
+  const rawStoredUsers = read('prp_users', []);
+  const activeCatalogEmails = Array.isArray(rawStoredUsers) && rawStoredUsers.length > 0
+    ? new Set(rawStoredUsers.filter((u) => u && u.email && !u._deleted && !u.deleted).map((u) => String(u.email).trim().toLowerCase()))
+    : null;
+  const isEmailEligibleForUnitList = (email, key) => {
+    const cleanEm = String(email || '').trim().toLowerCase();
+    if (!cleanEm) return false;
+    if (!activeCatalogEmails || activeCatalogEmails.has(cleanEm)) return true;
+    const subRec = state.submissions?.[key];
+    return Boolean(subRec && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(subRec.status));
+  };
+  const boardUnits = (form.units || []).filter((u) => isEmailEligibleForUnitList(u?.email, submissionKey(form.id, u?.email)));
   const boardUnitEmails = new Set(boardUnits.map((u) => String(u.email || '').toLowerCase()).filter(Boolean));
   const formPrefix = `${form.id}:`;
-  const appendMissingUnitFromMap = (mapObj) => {
+  const appendMissingUnitFromMap = (mapObj, { requireOfficialSub = false } = {}) => {
     for (const [entryKey, entryVal] of Object.entries(mapObj || {})) {
       if (!entryKey.startsWith(formPrefix)) continue;
       const email = entryKey.slice(formPrefix.length).trim().toLowerCase();
       if (!email || boardUnitEmails.has(email)) continue;
+      if (!isEmailEligibleForUnitList(email, entryKey)) continue;
+      if (requireOfficialSub && !state.submissions?.[entryKey]) continue;
       boardUnitEmails.add(email);
       const isSpiEmail = email === 'spi@itpln.ac.id';
       const fallbackPic = Array.isArray(entryVal?.picCodes) && entryVal.picCodes.length > 0
@@ -2962,7 +3094,7 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
     ).toFixed(2),
   );
 
-  const unitStatuses = (form.units || []).map((unit) => {
+  const unitStatuses = boardUnits.map((unit) => {
     const key = submissionKey(form.id, unit.email);
     const sub = state.submissions?.[key] || null;
     const draft = state.drafts?.[key] || null;
@@ -3154,19 +3286,29 @@ export function submitUnitKpi(formId, user, values, options = {}) {
     },
   );
 
+  const isResubmit = Boolean(previous);
+  const submitDedupeKey = `submit:${formId}:${String(record.email || '').toLowerCase()}:${record.submittedAt}`;
   dispatchWorkflowNotification({
     kind: 'SUBMISSION_STATUS',
     priority: 'HIGH',
-    title: `Pengajuan KPI Masuk: ${record.unit || user.email}`,
-    message: `Unit ${record.unit || user.email} (PIC: ${(record.picCodes || []).join(', ') || '-'}) telah mengirimkan data capaian KPI Periode ${form.period || '2026'} beserta ${evidence.length} dokumen bukti.`,
+    title: isResubmit
+      ? `Pengajuan KPI Ulang: ${record.unit || user.email}`
+      : `Pengajuan KPI Masuk: ${record.unit || user.email}`,
+    message: isResubmit
+      ? `Unit ${record.unit || user.email} (PIC: ${(record.picCodes || []).join(', ') || '-'}) telah mengirim ulang perbaikan capaian KPI Periode ${form.periodLabel || form.period || '2026'} beserta ${evidence.length} dokumen bukti.`
+      : `Unit ${record.unit || user.email} (PIC: ${(record.picCodes || []).join(', ') || '-'}) telah mengirimkan data capaian KPI Periode ${form.periodLabel || form.period || '2026'} beserta ${evidence.length} dokumen bukti.`,
     targetType: 'ROLE',
     targetRoles: ['superadmin_prp'],
     includeSuperadmin: true,
     actionUrl: '/internal/admin/governance?tab=submissions',
     actionLabel: 'Tinjau Pengajuan Unit',
     meta: {
+      dedupeKey: submitDedupeKey,
+      submittedAt: record.submittedAt,
+      submissionCycle: Array.isArray(record.history) ? record.history.length : 1,
+      isResubmit,
       formId,
-      period: form.period || '2026',
+      period: form.periodLabel || form.period || '2026',
       email: record.email,
       unit: record.unit,
       picCodes: record.picCodes,

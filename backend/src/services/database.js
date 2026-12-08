@@ -1223,7 +1223,7 @@ export function recordUserLoginTimestamp(email, loginIso = new Date().toISOStrin
   return rowToUser(db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail));
 }
 
-export const LIVE_SESSION_TTL_SECONDS = 45;
+export const LIVE_SESSION_TTL_SECONDS = 75;
 
 export function createSessionRecord({ jti, email, role, ip, userAgent, expiresAt }) {
   const db = getDatabase();
@@ -1418,7 +1418,7 @@ export function readSpiAuditRecords() {
   return { byForm, records: byForm };
 }
 
-export function upsertSpiAuditRecord(formId, payload = {}, actorEmail = 'spi@itpln.ac.id', ip = '127.0.0.1') {
+export function upsertSpiAuditRecord(formId, payload = {}, actorEmail = 'spi@itpln.ac.id', ip = '127.0.0.1', options = {}) {
   const cleanFormId = String(formId || payload.formId || 'global').trim();
   if (!cleanFormId) return null;
   const db = getDatabase();
@@ -1484,12 +1484,14 @@ export function upsertSpiAuditRecord(formId, payload = {}, actorEmail = 'spi@itp
   fullState.byForm[cleanFormId] = entry;
   fullState.records = fullState.byForm;
   writeKvStore('prp_spi_audit_v1', fullState, actorEmail);
-  appendAuditLog(
-    'SPI_AUDIT_REALTIME',
-    `Auditor SPI memperbarui catatan/evaluasi audit KPI pada formulir ${cleanFormId} (Periode ${nextPeriod})`,
-    actorEmail,
-    ip,
-  );
+  if (!options?.skipAuditLog) {
+    appendAuditLog(
+      'SPI_AUDIT_REALTIME',
+      `Auditor SPI memperbarui catatan/evaluasi audit KPI pada formulir ${cleanFormId} (Periode ${nextPeriod})`,
+      actorEmail,
+      ip,
+    );
+  }
   return entry;
 }
 
@@ -1534,7 +1536,28 @@ export function listDistinctAuditActions() {
   return rows.map((r) => String(r.action || '')).filter(Boolean);
 }
 
-export function queryAuditLogs({ action = '', actor = '', q = '', from = '', to = '', limit = 500 } = {}) {
+function resolveAuditDateBoundIso(rawDate, boundary = 'start', tzOffsetMin = 0) {
+  const text = String(rawDate || '').trim();
+  if (!text) return '';
+  if (text.includes('T')) {
+    const parsed = Date.parse(text);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : '';
+  }
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return '';
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const safeOffset = Number.isFinite(Number(tzOffsetMin))
+    ? Math.max(-840, Math.min(840, Math.trunc(Number(tzOffsetMin))))
+    : 0;
+  const baseUtcMs = boundary === 'end'
+    ? Date.UTC(y, m - 1, d, 23, 59, 59, 999)
+    : Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+  return new Date(baseUtcMs + safeOffset * 60000).toISOString();
+}
+
+export function queryAuditLogs({ action = '', actor = '', q = '', from = '', to = '', tzOffset = 0, limit = 500 } = {}) {
   const db = getDatabase();
   const where = [];
   const params = [];
@@ -1546,13 +1569,15 @@ export function queryAuditLogs({ action = '', actor = '', q = '', from = '', to 
     where.push('LOWER(actor) = ?');
     params.push(String(actor).trim().toLowerCase());
   }
-  if (from && String(from).trim()) {
-    where.push('substr(at, 1, 10) >= ?');
-    params.push(String(from).trim().slice(0, 10));
+  const fromIso = resolveAuditDateBoundIso(from, 'start', tzOffset);
+  if (fromIso) {
+    where.push('at >= ?');
+    params.push(fromIso);
   }
-  if (to && String(to).trim()) {
-    where.push('substr(at, 1, 10) <= ?');
-    params.push(String(to).trim().slice(0, 10));
+  const toIso = resolveAuditDateBoundIso(to, 'end', tzOffset);
+  if (toIso) {
+    where.push('at <= ?');
+    params.push(toIso);
   }
   if (q && String(q).trim()) {
     const like = `%${String(q).trim().toLowerCase()}%`;
@@ -1648,7 +1673,7 @@ export function createBroadcast({
     String(actionUrl || '/internal').trim(),
     String(actionLabel || 'Buka Ruang Kerja').trim(),
     String(senderEmail || 'admin@itpln.ac.id').toLowerCase(),
-    String(senderName || 'Superadmin PRP'),
+    String(senderName || 'Admin'),
     createdAt,
     expiresAt || null,
   );
@@ -1750,7 +1775,7 @@ export function deleteBroadcast(broadcastId, actorEmail = 'admin@itpln.ac.id') {
   const existing = getBroadcastById(broadcastId);
   if (!existing) return false;
   db.prepare('UPDATE broadcasts SET active = 0 WHERE id = ?').run(broadcastId);
-  appendAuditLog('BROADCAST_DIARSIPKAN', `Siaran "${existing.title}" dihentikan oleh PRP`, actorEmail);
+  appendAuditLog('BROADCAST_DIARSIPKAN', `Siaran "${existing.title}" dihentikan oleh Admin`, actorEmail);
   return true;
 }
 

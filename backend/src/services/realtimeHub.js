@@ -3,7 +3,22 @@
  * unit kerja KPI, Satuan Pengawasan Internal (SPI), dan Admin.
  */
 import crypto from 'node:crypto';
-import { doesBroadcastMatchUser, INTERNAL_KV_KEYS, touchSessionActivity } from './database.js';
+import {
+  doesBroadcastMatchUser,
+  getDatabase,
+  INTERNAL_KV_KEYS,
+  LIVE_SESSION_TTL_SECONDS,
+  listAuditLogs,
+  readAllKvStores,
+  touchSessionActivity,
+} from './database.js';
+import {
+  getRemotePersistenceStatus,
+  getRemoteRevision,
+  isRemotePersistenceEnabled,
+  syncFromRemoteIfNeeded,
+  touchRemoteSessionHeartbeat,
+} from './remotePersistence.js';
 import { getAppVersionInfo } from './appVersion.js';
 import { filterKpiWorkflowForCaller } from '../modules/kpi/kpiAccessPolicy.js';
 
@@ -11,7 +26,49 @@ const clients = new Map();
 const MAX_CLIENTS_PER_IP = 100;
 
 let heartbeatInterval = null;
+let remoteWatchInterval = null;
+let remoteWatchBusy = false;
+let lastObservedRemoteRev = '';
 let lastKnownBuildId = getAppVersionInfo().buildId;
+
+function ensureRemoteRevWatcher() {
+  if (remoteWatchInterval || !isRemotePersistenceEnabled()) return;
+  lastObservedRemoteRev = String(getRemotePersistenceStatus().syncedRev || '');
+  remoteWatchInterval = setInterval(async () => {
+    if (clients.size === 0) {
+      clearInterval(remoteWatchInterval);
+      remoteWatchInterval = null;
+      return;
+    }
+    if (remoteWatchBusy) return;
+    remoteWatchBusy = true;
+    try {
+      const remoteRev = await getRemoteRevision();
+      if (remoteRev && remoteRev !== lastObservedRemoteRev) {
+        const synced = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+        if (synced?.synced) {
+          lastObservedRemoteRev = remoteRev;
+          const { stores } = readAllKvStores();
+          const updatedKeys = Object.keys(stores || {}).filter((k) => !INTERNAL_KV_KEYS.has(k));
+          publishRealtimeEvent('state:updated', {
+            updatedKeys,
+            originClientId: '',
+            stores,
+            audit: listAuditLogs(80),
+            at: new Date().toISOString(),
+          });
+        }
+      }
+    } catch {
+      // Abaikan kesalahan sementara saat polling revisi remote
+    } finally {
+      remoteWatchBusy = false;
+    }
+  }, 3500);
+  if (typeof remoteWatchInterval.unref === 'function') {
+    remoteWatchInterval.unref();
+  }
+}
 
 function ensureHeartbeat() {
   if (heartbeatInterval) return;
@@ -31,6 +88,7 @@ function ensureHeartbeat() {
       try {
         if (client.jti) {
           touchSessionActivity(client.jti);
+          touchRemoteSessionHeartbeat(client.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
         }
         if (versionChanged) {
           sendSseEvent(client, 'app:version', {
@@ -80,10 +138,18 @@ export function registerSseClient(req, res, user, ip) {
     connectedAt: new Date().toISOString(),
   };
   clients.set(clientId, client);
+  try {
+    res.write('retry: 2000\n\n');
+  } catch {
+    clients.delete(clientId);
+    return null;
+  }
   if (client.jti) {
     touchSessionActivity(client.jti);
+    touchRemoteSessionHeartbeat(client.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
   }
   ensureHeartbeat();
+  ensureRemoteRevWatcher();
 
   const appVersion = getAppVersionInfo();
   if (appVersion?.buildId) {
@@ -119,7 +185,27 @@ export function registerSseClient(req, res, user, ip) {
     }
   }
 
+  let serverlessRecycleTimer = null;
+  if (process.env.VERCEL) {
+    serverlessRecycleTimer = setTimeout(() => {
+      clients.delete(clientId);
+      try {
+        res.write(': recycle\n\n');
+        res.end();
+      } catch {
+        // Abaikan jika stream sudah ditutup
+      }
+    }, 46000);
+    if (typeof serverlessRecycleTimer.unref === 'function') {
+      serverlessRecycleTimer.unref();
+    }
+  }
+
   const cleanup = () => {
+    if (serverlessRecycleTimer) {
+      clearTimeout(serverlessRecycleTimer);
+      serverlessRecycleTimer = null;
+    }
     clients.delete(clientId);
   };
   req.on('close', cleanup);

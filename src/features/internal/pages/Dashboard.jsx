@@ -680,9 +680,16 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               {periods.length ? (
                 periods.map((period) => {
                   const openFlag = Boolean(period.inputOpen ?? period.isOpenForInput);
+                  const statusBadge = openFlag
+                    ? 'AKTIF · Terbuka'
+                    : period.status === 'Active'
+                      ? 'AKTIF · Terkunci'
+                      : period.status === 'Draft'
+                        ? 'DRAFT · Belum Dibuka'
+                        : 'TERKUNCI · Arsip';
                   return (
                     <option key={period.id || period.year} value={period.year || period.id}>
-                      {`${period.label || `Periode ${period.year || period.id}`} [${openFlag ? 'AKTIF · Terbuka' : 'TERKUNCI · Arsip'}]`}
+                      {`${period.label || `Periode ${period.year || period.id}`} [${statusBadge}]`}
                     </option>
                   );
                 })
@@ -691,16 +698,48 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               )}
             </select>
           </div>
-          <strong
-            style={{
-              fontSize: '0.7rem',
-              color: isPeriodOpen ? '#166534' : '#B91C1C',
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            {isPeriodOpen ? 'STATUS PERIODE: AKTIF' : 'STATUS PERIODE: TERKUNCI'}
-          </strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+            <strong
+              style={{
+                fontSize: '0.7rem',
+                color: isPeriodOpen ? '#166534' : '#B91C1C',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              {isPeriodOpen
+                ? 'STATUS PERIODE: AKTIF'
+                : (selectedPeriod?.status === 'Active'
+                    ? `STATUS PERIODE: TERKUNCI (${selectedPeriod?.lockReason || 'Ditutup'})`
+                    : selectedPeriod?.status === 'Draft'
+                      ? 'STATUS PERIODE: DRAFT'
+                      : 'STATUS PERIODE: ARSIP TERKUNCI')}
+            </strong>
+            {(selectedPeriod?.deadline || selectedPeriod?.end) && (
+              <span
+                style={{
+                  fontFamily: 'var(--ent-mono)',
+                  fontSize: '0.68rem',
+                  fontWeight: 700,
+                  color: '#094E68',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {`Tenggat: ${(() => {
+                  const rawD = selectedPeriod.deadline || selectedPeriod.end;
+                  const parsedD = Date.parse(rawD);
+                  return Number.isFinite(parsedD)
+                    ? new Date(parsedD).toLocaleString('id-ID', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                        ...(String(rawD).includes('T') ? { hour: '2-digit', minute: '2-digit' } : {}),
+                      })
+                    : rawD;
+                })()}`}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -849,7 +888,9 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               }}
             >
               <span>
-                {`Periode arsip ${selectedPeriod?.label || effectiveYear} terkunci dan belum memiliki rekaman distribusi pengajuan KPI untuk unit ini. Menampilkan kerangka indikator standar dengan nilai kosong (hanya lihat).`}
+                {selectedPeriod?.status === 'Active'
+                  ? `Periode aktif ${selectedPeriod?.label || effectiveYear} sedang menyinkronkan distribusi formulir KPI untuk unit ini. Muat ulang halaman atau buka menu Inputan KPI.`
+                  : `Periode arsip ${selectedPeriod?.label || effectiveYear} terkunci dan belum memiliki rekaman distribusi pengajuan KPI untuk unit ini. Menampilkan kerangka indikator standar dengan nilai kosong (hanya lihat).`}
               </span>
               {activePeriod && String(activePeriod.year || activePeriod.id) !== String(effectiveYear) && (
                 <button

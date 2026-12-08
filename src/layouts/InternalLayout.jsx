@@ -117,6 +117,8 @@ export default function InternalLayout() {
   const [sessionActionFeedback, setSessionActionFeedback] = useState('');
   const [sessionActionIsError, setSessionActionIsError] = useState(false);
   const [revokingOtherSessions, setRevokingOtherSessions] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const logoutGuardRef = useRef(false);
   const seenNotifIdsRef = useRef(null);
   const hasAuthenticatedUser = Boolean(currentUser);
   const handleCloseBroadcastModal = useCallback(() => setBroadcastModalOpen(false), []);
@@ -595,8 +597,16 @@ export default function InternalLayout() {
   }, [hasAuthenticatedUser, location.pathname, location.search, effectiveWorkspace, syncActiveLaser]);
 
   const handleLogout = async () => {
-    await logout();
-    navigate('/login');
+    if (logoutGuardRef.current) return;
+    logoutGuardRef.current = true;
+    setLoggingOut(true);
+    try {
+      await logout();
+      navigate('/login', { replace: true });
+    } finally {
+      logoutGuardRef.current = false;
+      setLoggingOut(false);
+    }
   };
 
   const searchParams = new URLSearchParams(location.search);
@@ -1356,11 +1366,13 @@ export default function InternalLayout() {
           <button
             type="button"
             onClick={handleLogout}
+            disabled={loggingOut}
             title="Keluar Sesi"
             className="corp-logout-btn"
+            style={{ opacity: loggingOut ? 0.65 : 1, cursor: loggingOut ? 'wait' : 'pointer' }}
           >
             <LogOut size={14} />
-            <span>Keluar</span>
+            <span>{loggingOut ? 'Keluar...' : 'Keluar'}</span>
           </button>
         </div>
       </aside>

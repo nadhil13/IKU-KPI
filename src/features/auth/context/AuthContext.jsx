@@ -205,31 +205,40 @@ export function AuthProvider({ children }) {
     writeTabContext(effectiveContext);
   }, [effectiveContext]);
 
+  const logoutInFlightRef = useRef(false);
+
   const logout = useCallback(async () => {
+    if (logoutInFlightRef.current) return;
+    logoutInFlightRef.current = true;
     const priorToken = getAccessToken();
     try {
-      await flushPendingStorePushNow({ keepalive: true });
-    } catch {
-      // Tetap lanjutkan logout meski push gagal
+      // Batasi tunggu flush antrean agar klik pertama "Keluar" tidak tertahan berlama-lama di jaringan/lock server
+      await Promise.race([
+        flushPendingStorePushNow({ keepalive: true }).catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 1200)),
+      ]);
+      // Jika pengguna sudah terlanjur login ulang dengan token baru saat flush berjalan, jangan hapus sesi baru
+      if (priorToken && getAccessToken() && getAccessToken() !== priorToken) {
+        return;
+      }
+      resetRealtimeSessionState();
+      clearTabPresence();
+      const otherActiveTabs = countAnyActiveLocalTabs();
+      if (otherActiveTabs === 0) {
+        unsubscribeWebPushOnLogout(priorToken).catch(() => undefined);
+        clearSensitiveLocalCachesWhenIdle(Boolean(priorToken));
+      }
+      // Hapus sesi lokal secara optimistik terlebih dahulu agar halaman langsung berpindah ke /login pada klik pertama
+      writeTabSessionUser(null);
+      writeTabWorkspace('kpi');
+      writeTabContext('kpi');
+      setCurrentUser(null);
+      setActiveWorkspace('kpi');
+      setActiveContext('kpi');
+      logoutViaBackend(priorToken).catch(() => undefined);
+    } finally {
+      logoutInFlightRef.current = false;
     }
-    // Jika pengguna sudah terlanjur login ulang dengan token baru saat flush berjalan, jangan hapus sesi baru
-    if (priorToken && getAccessToken() && getAccessToken() !== priorToken) {
-      return;
-    }
-    resetRealtimeSessionState();
-    clearTabPresence();
-    const otherActiveTabs = countAnyActiveLocalTabs();
-    if (otherActiveTabs === 0) {
-      unsubscribeWebPushOnLogout(priorToken).catch(() => undefined);
-      clearSensitiveLocalCachesWhenIdle(Boolean(priorToken));
-    }
-    await logoutViaBackend(priorToken);
-    setCurrentUser(null);
-    setActiveWorkspace('kpi');
-    setActiveContext('kpi');
-    writeTabSessionUser(null);
-    writeTabWorkspace('kpi');
-    writeTabContext('kpi');
   }, []);
 
   useEffect(() => {
@@ -388,7 +397,6 @@ export function AuthProvider({ children }) {
     const backendRes = await loginViaBackend(cleanEmail, cleanPass);
     if (backendRes?.handledByBackend) {
       if (!backendRes.success) {
-        writeAudit('LOGIN_GAGAL', 'Login ditolak oleh server', cleanEmail);
         return {
           success: false,
           status: backendRes.status,

@@ -1578,3 +1578,90 @@ test('Regresi Batch 5 (#4 verifikasi massal 1 ringkasan tanpa self-notif, #5 res
   assert.equal(periodsList.length, 1);
   assert.equal(periodsList[0].id, '2026');
 });
+
+test('Regresi Batch 6 (#1 ensureKpiFormForPeriod & listKpiPeriodsWithStatus, #7 dedupeKey resubmit, #12f filter draf yatim, #13 zipArchive PKZIP)', async () => {
+  const path = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const { buildZipBytes, sanitizeZipEntryPath } = await import(pathToFileURL(path.resolve('src/lib/zipArchive.js')).href);
+  memory.clear();
+
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin', role: 'superadmin_prp', status: 'Aktif' };
+  const baktUser = { email: 'bakt@itpln.ac.id', name: 'BAKT', unit: 'Biro Akuntansi (BAKT)', role: 'kpi_only', status: 'Aktif', picCodes: ['BAKT'] };
+  memory.set('prp_users', JSON.stringify([adminUser, baktUser]));
+
+  const baseSections = [
+    {
+      id: 'sec_a',
+      code: 'A',
+      title: 'Keberlanjutan',
+      totalWeight: 100,
+      items: [
+        { id: 'A_1a', no: '1a', indikator: 'Pendapatan', bobot: 100, targetNum: 100, primaryPic: 'BAKT', pics: ['BAKT'], calcType: 'single_target', subrows: [{ key: 'a1_v', label: 'Realisasi' }] },
+      ],
+    },
+  ];
+  store.distributeKpiForm(baseSections, { period: '2026', actor: adminUser });
+
+  // #1: Aktifkan periode kustom baru "Periode Uji QA Batch 6" -> pastikan listKpiPeriodsWithStatus menempatkannya pertama & ensureKpiFormForPeriod mendistribusikan form aktif
+  const qaPeriod = {
+    id: 'PER-QA6',
+    label: 'Periode Uji QA Batch 6',
+    start: '2026-01-01',
+    end: '2026-12-31',
+    status: 'Active',
+    inputOpen: true,
+    submissionDeadline: '2026-12-31T23:59:00',
+  };
+  memory.set('prp_periods', JSON.stringify([
+    { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Archived', inputOpen: false },
+    qaPeriod,
+  ]));
+  const provisionedForm = store.ensureKpiFormForPeriod(qaPeriod, adminUser, baseSections);
+  assert.ok(provisionedForm, '#1: ensureKpiFormForPeriod wajib menghasilkan form baru untuk PER-QA6');
+  assert.equal(provisionedForm.periodId, 'PER-QA6');
+  const periodList = store.listKpiPeriodsWithStatus(store.readKpiWorkflow());
+  assert.equal(periodList[0].id, 'PER-QA6', '#1: Periode aktif baru wajib menjadi pilihan pertama');
+  assert.equal(periodList[0].inputOpen, true, '#1: Periode aktif baru wajib terbuka untuk input PIC');
+  const unitForm = store.getUnitKpiForm('bakt@itpln.ac.id', store.readKpiWorkflow(), 'PER-QA6', { fallbackToLatest: false });
+  assert.equal(unitForm?.id, provisionedForm.id, '#1: Unit BAKT wajib menemukan form PER-QA6 tanpa fallback ke arsip');
+
+  // #7: Submit pertama & submit ulang menghasilkan dedupeKey unik dan kedua notifikasi tercatat
+  store.addUnitEvidence(provisionedForm.id, baktUser, { indicatorId: 'A_1a', kind: 'link', label: 'Bukti 1', url: 'https://drive.google.com/file/d/b6-1' });
+  const sub1 = store.submitUnitKpi(provisionedForm.id, baktUser, { a1_v: '80' }, {});
+  store.reviewUnitKpi(provisionedForm.id, baktUser.email, 'NEEDS_REVISION', 'Perbaiki nilai', adminUser);
+  await new Promise((r) => setTimeout(r, 15));
+  const sub2 = store.submitUnitKpi(provisionedForm.id, baktUser, { a1_v: '100' }, {});
+  assert.notEqual(sub1.submittedAt, sub2.submittedAt);
+  const notifs = JSON.parse(memory.get('prp_notifications_v1') || '[]').filter((n) => n.kind === 'SUBMISSION_STATUS');
+  assert.equal(notifs.length, 2, '#7: Kedua notifikasi submit & submit ulang wajib ada');
+  assert.notEqual(notifs[0].dedupeKey, notifs[1].dedupeKey, '#7: dedupeKey submit pertama dan ulang wajib berbeda');
+  assert.match(notifs[0].title, /Pengajuan KPI Ulang/i);
+
+  // #12f: Draf yatim akun terhapus tidak boleh dihitung dalam board.unitStatuses
+  const wfRaw = store.readKpiWorkflow();
+  wfRaw.drafts[`${provisionedForm.id}:deleted_qa6@itpln.ac.id`] = {
+    formId: provisionedForm.id,
+    email: 'deleted_qa6@itpln.ac.id',
+    values: { a1_v: '10' },
+    updatedAt: new Date().toISOString(),
+  };
+  memory.set('prp_kpi_distribution_v1', JSON.stringify(wfRaw));
+  const board = store.readIntegratedKpiBoard(provisionedForm.id);
+  assert.equal(
+    board.unitStatuses.some((u) => u.email === 'deleted_qa6@itpln.ac.id'),
+    false,
+    '#12f: Draf yatim akun terhapus tidak boleh muncul atau terhitung sebagai Draft di Pusat Review',
+  );
+
+  // #13: Utilitas zipArchive.js menghasilkan PKZIP valid, aman terhadap zip-slip, dan menduplikasi nama berkas dengan aman
+  assert.equal(sanitizeZipEntryPath('../../etc/passwd'), 'etc/passwd');
+  const zipBytes = buildZipBytes([
+    { name: '2026/BAKT/A_1a_dokumen.pdf', data: new Uint8Array([37, 80, 68, 70]) },
+    { name: '2026/BAKT/A_1a_dokumen.pdf', data: new Uint8Array([37, 80, 68, 70, 45]) },
+    { name: '2026/MANIFEST_EVIDEN.csv', data: 'No,Nama\r\n1,Dokumen' },
+  ]);
+  const zipBuf = Buffer.from(zipBytes);
+  assert.equal(zipBuf.subarray(0, 4).toString('binary'), 'PK\x03\x04');
+  assert.ok(zipBuf.includes(Buffer.from('A_1a_dokumen (2).pdf', 'utf8')), '#13: Nama berkas ganda wajib dideduplikasi otomatis');
+  assert.ok(zipBuf.includes(Buffer.from('MANIFEST_EVIDEN.csv', 'utf8')));
+});

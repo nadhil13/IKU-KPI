@@ -243,6 +243,7 @@ export default function KPIDataEntrySheet(props) {
   }, [activeForm, props.sectionsOverride, requestedPeriod, revision]);
 
   if (isUnit && !activeForm) {
+    const isArchivedPeriod = periodStatusMeta?.status === 'Archived';
     return (
       <div
         role="status"
@@ -261,13 +262,17 @@ export default function KPIDataEntrySheet(props) {
       >
         <strong style={{ fontSize: '0.92rem' }}>
           {requestedPeriod
-            ? `Mode Arsip Terkunci: ${periodStatusMeta.label}`
+            ? (isArchivedPeriod
+                ? `Mode Arsip Terkunci: ${periodStatusMeta.label}`
+                : `Formulir KPI Belum Didistribusikan: ${periodStatusMeta.label}`)
             : 'Formulir KPI Aktif Belum Tersedia'}
         </strong>
         <span style={{ fontSize: '0.82rem', maxWidth: '580px', textAlign: 'center', lineHeight: 1.55 }}>
           {requestedPeriod
-            ? `Periode arsip ${periodStatusMeta.label} belum memiliki rekaman distribusi formulir KPI sehingga lembar input terkunci (hanya lihat). Pilih periode aktif pada pemilih periode di atas untuk mengisi capaian berjalan.`
-            : 'Belum ada formulir KPI aktif untuk akun unit ini. Hubungi Admin PRP untuk mendistribusikan formulir periode berjalan.'}
+            ? (isArchivedPeriod
+                ? `Periode arsip ${periodStatusMeta.label} belum memiliki rekaman distribusi formulir KPI sehingga lembar input terkunci (hanya lihat). Pilih periode aktif pada pemilih periode di atas untuk mengisi capaian berjalan.`
+                : `Periode ${periodStatusMeta.label} sedang menunggu sinkronisasi formulir KPI dari Admin. Muat ulang halaman atau hubungi Admin untuk memastikan distribusi formulir sudah aktif.`)
+            : 'Belum ada formulir KPI aktif untuk akun unit ini. Hubungi Admin untuk mendistribusikan formulir periode berjalan.'}
         </span>
       </div>
     );
@@ -1061,7 +1066,7 @@ function RowEvidenceAndNotesCell({
       e.stopPropagation();
       if (activeEvPanel) {
         setActiveEvPanel(null);
-      } else if (composerMode) {
+      } else if (composerMode && !savingEvidence) {
         setComposerMode(null);
         setRowError('');
         setSelectedFile(null);
@@ -1069,7 +1074,7 @@ function RowEvidenceAndNotesCell({
     };
     window.addEventListener('keydown', onEsc, true);
     return () => window.removeEventListener('keydown', onEsc, true);
-  }, [composerMode, activeEvPanel]);
+  }, [composerMode, activeEvPanel, savingEvidence]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
@@ -1087,7 +1092,7 @@ function RowEvidenceAndNotesCell({
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.35rem', fontWeight: 800, marginBottom: '0.15rem', flexWrap: 'wrap' }}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-              <MessageSquareWarning size={12} /> CATATAN REVISI PRP
+              <MessageSquareWarning size={12} /> CATATAN REVISI ADMIN
               {itemRevision.targetColumn && itemRevision.targetColumn !== 'Semua Kolom Baris' && (
                 <strong style={{ fontSize: '0.64rem', color: '#92400E', fontWeight: 800 }}>
                   · Kolom: {itemRevision.targetColumn}
@@ -1161,7 +1166,7 @@ function RowEvidenceAndNotesCell({
                 )}
                 {ev.note && (
                   <div style={{ fontSize: '0.67rem', color: statusMeta.color, fontWeight: 600 }}>
-                    Catatan PRP: {ev.note}
+                    Catatan Admin: {ev.note}
                   </div>
                 )}
 
@@ -1506,7 +1511,7 @@ function RowEvidenceAndNotesCell({
           ) : (
             <div
               onKeyDown={(e) => {
-                if (e.key === 'Escape') {
+                if (e.key === 'Escape' && !savingEvidence) {
                   e.preventDefault();
                   e.stopPropagation();
                   setComposerMode(null);
@@ -1531,7 +1536,9 @@ function RowEvidenceAndNotesCell({
                 <button
                   type="button"
                   className="clean-mini-btn"
+                  disabled={savingEvidence}
                   onClick={() => {
+                    if (savingEvidence) return;
                     setComposerMode(null);
                     setRowError('');
                     setLastRejectedFileError('');
@@ -1687,7 +1694,7 @@ function RowEvidenceAndNotesCell({
               style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: '6px', padding: '0.5rem' }}
             >
               <div style={{ fontSize: '0.66rem', fontWeight: 800, color: '#78350F' }}>
-                Komentar Revisi PRP ({sectionCode}.{item.no})
+                Komentar Revisi Admin ({sectionCode}.{item.no})
               </div>
               <select
                 name={`item_rev_col_${item.id}`}
@@ -2843,7 +2850,7 @@ function KPIEntryContent({
         ? adminUnitContext.email
         : (unitUser?.email || '');
       const targetUnitCode = isAdminUnitReview
-        ? (adminUnitContext?.picCodes?.[0] || adminUnitContext?.unit || 'PRP')
+        ? (adminUnitContext?.picCodes?.[0] || adminUnitContext?.unit || 'ADMIN')
         : (unitUser?.picCodes?.[0] || unitUser?.unit || 'UNIT');
       const uploaded = await uploadEvidenceFileToServer(payload, {
         period: activeForm?.period || unitForm?.period || '2026',
@@ -2857,7 +2864,8 @@ function KPIEntryContent({
 
     if (isAdminUnitReview && adminUnitContext?.formId && adminUnitContext?.email) {
       addUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, finalPayload);
-      await flushPendingStorePushNow().catch(() => undefined);
+      // Jalankan sinkronisasi ke server tanpa menahan panel unggah tetap tersangkut setelah kartu bukti sudah tampil
+      flushPendingStorePushNow().catch(() => undefined);
       return;
     }
     if (isUnitMode && unitForm) {
@@ -2867,7 +2875,8 @@ function KPIEntryContent({
         || getFormForPeriod(unitForm.period || activeForm?.period || '2026', latestWorkflow)
         || unitForm;
       addUnitEvidence(latestFormForUnit.id, unitUser, finalPayload);
-      await flushPendingStorePushNow().catch(() => undefined);
+      // Jalankan sinkronisasi latar belakang tanpa memblokir penutupan panel unggah setelah biner & metadata tersimpan
+      flushPendingStorePushNow().catch(() => undefined);
       return;
     }
     if (!finalPayload.label?.trim()) {
@@ -3376,7 +3385,7 @@ function KPIEntryContent({
     )
     : (calculated.totalFilledInputs === calculated.totalInputsCount && calculated.totalInvalidInputs === 0);
 
-  const workflowStatusLabel = ({ REJECTED: 'Ditolak PRP', LOCKED: 'Dikunci Final' })[workflow.status] || WORKFLOW_LABELS[workflow.status] || WORKFLOW_LABELS[WORKFLOW_STATUS.DRAFT];
+  const workflowStatusLabel = ({ REJECTED: 'Ditolak Admin', LOCKED: 'Dikunci Final' })[workflow.status] || WORKFLOW_LABELS[workflow.status] || WORKFLOW_LABELS[WORKFLOW_STATUS.DRAFT];
   const workflowStatusTone = {
     [WORKFLOW_STATUS.NOT_STARTED]: { color: '#475569', background: '#F7FAFB', border: '#D8E4EA', icon: Clock3 },
     [WORKFLOW_STATUS.DRAFT]: { color: '#094E68', background: '#F7FAFB', border: '#B8CAD4', icon: History },
@@ -3427,13 +3436,13 @@ function KPIEntryContent({
     const partsPlain = [
       evSummaryPlain ? `Bukti: ${evSummaryPlain}` : '',
       noteText ? `Ket: ${noteText}` : '',
-      itemRev ? `Revisi PRP: ${itemRev}` : '',
+      itemRev ? `Revisi Admin: ${itemRev}` : '',
     ].filter(Boolean).join(' | ') || '-';
 
     const partsHtml = [
       evSummaryHtml ? `<div><strong>Bukti:</strong> ${evSummaryHtml}</div>` : '',
       noteText ? `<div><strong>Ket:</strong> ${esc(noteText)}</div>` : '',
-      itemRev ? `<div style="color:#92400E;"><strong>Revisi PRP:</strong> ${esc(itemRev)}</div>` : '',
+      itemRev ? `<div style="color:#92400E;"><strong>Revisi Admin:</strong> ${esc(itemRev)}</div>` : '',
     ].filter(Boolean).join('') || '-';
 
     const picRoles = resolveItemPicRoles(item);
@@ -4359,16 +4368,27 @@ function KPIEntryContent({
               {isSpiMode
                 ? 'Akun SPI memiliki akses satu halaman tabel KPI terintegrasi (View-Only) beserta akses pratinjau/unduh seluruh dokumen evidence dan ekspor Excel dengan tautan bukti aktif.'
                 : isAdminUnitReview
-                  ? `Menampilkan khusus ${calculated.picTotalIndicators} indikator tugas unit (${adminUnitPics.join(', ') || 'Semua PIC'}) agar revisi berlangsung fokus tanpa tabel panjang. Admin PRP dapat mengedit langsung nilai, bukti, keterangan, dan catatan revisi per kolom/baris.`
+                  ? `Menampilkan khusus ${calculated.picTotalIndicators} indikator tugas unit (${adminUnitPics.join(', ') || 'Semua PIC'}) agar revisi berlangsung fokus tanpa tabel panjang. Admin dapat mengedit langsung nilai, bukti, keterangan, dan catatan revisi per kolom/baris.`
                   : isAdminPrp && !isUnitMode
-                    ? `Menampilkan seluruh ${calculated.totalIndicatorsCount} indikator dari semua unit kerja. Admin PRP dapat mengedit langsung nilai/keterangan (Override Edit) dan memberi catatan revisi per baris atau bagian.`
+                    ? `Menampilkan seluruh ${calculated.totalIndicatorsCount} indikator dari semua unit kerja. Admin dapat mengedit langsung nilai/keterangan (Override Edit) dan memberi catatan revisi per baris atau bagian.`
                     : isLocked
                       ? (workflow.submittedAt
                         ? `Terintegrasi ke sistem pusat pada ${new Date(workflow.submittedAt).toLocaleString('id-ID')}.`
                         : periodStatusMeta?.isLocked
                           ? `Periode evaluasi sedang dikunci (${periodStatusMeta.lockReason || 'Nonaktif'}).`
-                          : 'Data pengajuan sedang ditinjau oleh Admin PRP dan terkunci sementara dari pengeditan.')
+                          : 'Data pengajuan sedang ditinjau oleh Admin dan terkunci sementara dari pengeditan.')
                       : `Menampilkan khusus ${calculated.picTotalIndicators} indikator kinerja milik unit/PIC Anda (${calculated.picFilledInputs}/${calculated.picTotalInputs} isian terisi). Data antar-unit terisolasi secara penuh.`}
+              {isUnitMode && (periodStatusMeta?.deadline || periodStatusMeta?.end) && (
+                <span style={{ display: 'block', color: periodStatusMeta?.isLocked ? '#991B1B' : '#094E68', fontWeight: 700, marginTop: '0.18rem' }}>
+                  {`Tenggat pengisian periode ${periodStatusMeta?.label || activeForm?.periodLabel || activeForm?.period || ''}: ${(() => {
+                    const rawD = periodStatusMeta?.deadline || periodStatusMeta?.end;
+                    const parsedD = Date.parse(rawD);
+                    return Number.isFinite(parsedD)
+                      ? new Date(parsedD).toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', ...(String(rawD).includes('T') ? { hour: '2-digit', minute: '2-digit' } : {}) })
+                      : rawD;
+                  })()}`}
+                </span>
+              )}
               {!isLocked && isUnitMode && calculated.missingEvidenceIndicators.length > 0 && (
                 <span style={{ display: 'block', color: '#78350F', fontWeight: 600, marginTop: '0.15rem' }}>
                   {`Bukti capaian wajib dilengkapi pada ${calculated.missingEvidenceIndicators.length} baris PIC (${calculated.missingEvidenceIndicators.slice(0, 5).join(', ')}${calculated.missingEvidenceIndicators.length > 5 ? '...' : ''}).`}
@@ -4432,7 +4452,7 @@ function KPIEntryContent({
           )}
           {isLocked && !readOnly && !unitForm && !isSpiMode && workflow.status !== WORKFLOW_STATUS.APPROVED && (
             <span style={{ fontSize: '0.73rem', fontWeight: 700, color: '#475569' }}>
-              Pengajuan terkunci · Hubungi <strong style={{ color: '#094E68' }}>Admin PRP</strong> untuk pembukaan revisi.
+              Pengajuan terkunci · Hubungi <strong style={{ color: '#094E68' }}>Admin</strong> untuk pembukaan revisi.
             </span>
           )}
         </div>
@@ -4441,7 +4461,7 @@ function KPIEntryContent({
       {['NEEDS_REVISION', 'REJECTED'].includes(workflow.status) && (
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', padding: '0.8rem 1rem', background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: '8px', color: '#78350F', fontSize: '0.76rem' }}>
           <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
-          <div><strong>{workflow.status === 'REJECTED' ? 'Pengajuan ditolak untuk diperbaiki:' : 'Perlu perbaikan:'}</strong> {workflow.revisionNote || 'Lembar kerja dibuka kembali oleh PRP untuk diperbaiki.'} Perbarui capaian atau bukti dukung Anda, lalu submit ulang ke sistem pusat.</div>
+          <div><strong>{workflow.status === 'REJECTED' ? 'Pengajuan ditolak untuk diperbaiki:' : 'Perlu perbaikan:'}</strong> {workflow.revisionNote || 'Lembar kerja dibuka kembali oleh Admin untuk diperbaiki.'} Perbarui capaian atau bukti dukung Anda, lalu submit ulang ke sistem pusat.</div>
         </div>
       )}
 
@@ -4977,7 +4997,7 @@ function KPIEntryContent({
               <div>
                 <strong>
                   <MessageSquareWarning size={13} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
-                  CATATAN REVISI ADMIN PRP (BAGIAN {sec.code}{secRevision.targetColumn && secRevision.targetColumn !== 'Semua Kolom Baris' ? ` · ${secRevision.targetColumn}` : ''}):
+                  CATATAN REVISI ADMIN (BAGIAN {sec.code}{secRevision.targetColumn && secRevision.targetColumn !== 'Semua Kolom Baris' ? ` · ${secRevision.targetColumn}` : ''}):
                 </strong>{' '}
                 {secRevision.comment}
               </div>

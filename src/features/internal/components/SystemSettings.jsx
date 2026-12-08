@@ -21,6 +21,7 @@ export default function SystemSettings() {
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   const [dbStatus, setDbStatus] = useState({ loading: true, ok: false, connected: false });
   const [checkpointing, setCheckpointing] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -80,8 +81,9 @@ export default function SystemSettings() {
     setFeedback({ type: '', text: '' });
   };
 
-  const save = (event) => {
+  const save = async (event) => {
     event.preventDefault();
+    if (saving) return;
     const minimumPasswordLength = Number(config.minimumPasswordLength);
     if (
       !config.institutionName.trim() ||
@@ -110,13 +112,27 @@ export default function SystemSettings() {
       setFeedback({ type: 'info', text: 'Tidak ada perubahan parameter untuk disimpan.' });
       return;
     }
+    setSaving(true);
     try {
-      setConfig(saveSystemConfig(patch, currentUser?.name || currentUser?.email || 'Admin'));
-      window.dispatchEvent(new CustomEvent('prp-admin-updated'));
-      flushPendingStorePushNow().catch(() => undefined);
-      setFeedback({ type: 'ok', text: `Konfigurasi kebijakan sistem disimpan (${patch.maintenanceMode ? 'Mode Pemeliharaan AKTIF' : 'Operasional Normal'}).` });
+      const savedLocal = saveSystemConfig(patch, currentUser?.name || currentUser?.email || 'Admin');
+      setConfig({ minimumPasswordLength: 8, ...savedLocal });
+      const pushRes = await flushPendingStorePushNow();
+      if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+        setFeedback({
+          type: 'error',
+          text: pushRes.error || 'Gagal mengonfirmasi penyimpanan kebijakan sistem ke server pusat. Silakan coba simpan ulang.',
+        });
+        return;
+      }
+      setConfig({ minimumPasswordLength: 8, ...readSystemConfig() });
+      fetchSystemDatabaseStatus().then((res) => {
+        if (res) setDbStatus({ loading: false, ...res });
+      }).catch(() => undefined);
+      setFeedback({ type: 'ok', text: `Konfigurasi kebijakan sistem disimpan ke server (${patch.maintenanceMode ? 'Mode Pemeliharaan AKTIF' : 'Operasional Normal'}).` });
     } catch {
-      setFeedback({ type: 'error', text: 'Penyimpanan gagal. Periksa ketersediaan penyimpanan peramban.' });
+      setFeedback({ type: 'error', text: 'Penyimpanan gagal. Periksa ketersediaan penyimpanan peramban atau koneksi server.' });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -400,8 +416,8 @@ export default function SystemSettings() {
         )}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button className="ent-btn ent-btn-primary" type="submit" style={{ minHeight: '44px' }}>
-            <Check size={15} /> Simpan Kebijakan Sistem
+          <button className="ent-btn ent-btn-primary" type="submit" disabled={saving} style={{ minHeight: '44px' }}>
+            <Check size={15} /> {saving ? 'Menyimpan ke Server...' : 'Simpan Kebijakan Sistem'}
           </button>
         </div>
       </div>

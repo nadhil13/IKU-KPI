@@ -10,7 +10,8 @@ import KPISubmissionInbox from '../../kpi/components/KPISubmissionInbox';
 import AllSubmissionsTable from '../components/AllSubmissionsTable';
 import SystemSettings from '../components/SystemSettings';
 import { readAudit, readSystemConfig, writeAudit } from '../adminStore';
-import { removeKpiFormsForDeletedPeriod } from '../../kpi/kpiWorkflowStore';
+import { ensureKpiFormForPeriod, removeKpiFormsForDeletedPeriod } from '../../kpi/kpiWorkflowStore';
+import { KPI_SECTIONS_CONFIG } from '../../kpi/kpiTemplateConfig';
 import {
   pushRealtimeNotification,
   readEmailOutbox,
@@ -40,6 +41,24 @@ const CANONICAL_AUDIT_ACTIONS = [
   'PERIODE_EVALUASI',
   'EXPORT_AUDIT',
 ];
+
+const getLocalTodayIso = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const toLocalDateKey = (isoStr) => {
+  if (!isoStr || typeof isoStr !== 'string') return '';
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return isoStr.slice(0, 10);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
 
 const DEFAULT_PERIODS = [
   { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
@@ -213,7 +232,11 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
                   setDraft((prev) => ({
                     ...prev,
                     status: nextStatus,
-                    ...(nextStatus === 'Archived' ? { inputOpen: false } : {}),
+                    ...(nextStatus === 'Archived'
+                      ? { inputOpen: false }
+                      : nextStatus === 'Active'
+                        ? { inputOpen: true }
+                        : {}),
                   }));
                 }}
               >
@@ -321,6 +344,9 @@ export default function PRPGovernance() {
   const [feedback, setFeedback] = useState('');
   const [search, setSearch] = useState('');
   const [auditFilter, setAuditFilter] = useState({ action: '', actor: '', from: '', to: '' });
+  const [serverFilteredAudit, setServerFilteredAudit] = useState(null);
+  const [submissionsStatusFilter, setSubmissionsStatusFilter] = useState('');
+  const [submissionsSearch, setSubmissionsSearch] = useState('');
   const [kpiSelected, setKpiSelected] = useState(null);
   const [showAllLoginSummary, setShowAllLoginSummary] = useState(true);
   const [usersTick, setUsersTick] = useState(0);
@@ -370,6 +396,9 @@ export default function PRPGovernance() {
   useEffect(() => {
     if (activeTab !== 'audit') return undefined;
     let active = true;
+    const hasActiveAuditFilter = Boolean(
+      auditFilter.action || auditFilter.actor || search.trim() || auditFilter.from || auditFilter.to,
+    );
     fetchAuditFromBackend({
       action: auditFilter.action,
       actor: auditFilter.actor,
@@ -378,17 +407,16 @@ export default function PRPGovernance() {
       to: auditFilter.to,
       limit: 500,
     }).then((res) => {
-      if (!active || !res?.ok) return;
-      if (Array.isArray(res.entries) && !auditFilter.action && !auditFilter.actor && !search.trim() && !auditFilter.from && !auditFilter.to) {
+      if (!active || !res?.ok) {
+        if (active && !hasActiveAuditFilter) setServerFilteredAudit(null);
+        return;
+      }
+      if (Array.isArray(res.entries) && !hasActiveAuditFilter) {
         setAudit(res.entries);
+        setServerFilteredAudit(null);
       } else if (Array.isArray(res.entries)) {
-        setAudit((prev) => {
-          const byId = new Map();
-          [...res.entries, ...prev].forEach((entry) => {
-            if (entry?.id && !byId.has(entry.id)) byId.set(entry.id, entry);
-          });
-          return [...byId.values()].sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 500);
-        });
+        // Simpan hasil filter server secara terpisah agar entri tanggal lama tidak terbuang oleh .slice(0, 500)
+        setServerFilteredAudit(res.entries);
       }
       if (Array.isArray(res.availableActions)) {
         setServerAuditActions(res.availableActions);
@@ -484,16 +512,26 @@ export default function PRPGovernance() {
     [audit, serverAuditActions],
   );
   const auditActors = useMemo(() => [...new Set(audit.map((item) => item.actor).filter(Boolean))].sort(), [audit]);
-  const filteredAudit = audit.filter((item) => {
-    const day = typeof item.at === 'string' ? item.at.slice(0, 10) : '';
-    return (
-      [item.action, item.detail, item.actor, item.at].join(' ').toLowerCase().includes(search.toLowerCase()) &&
-      (!auditFilter.action || item.action === auditFilter.action) &&
-      (!auditFilter.actor || item.actor === auditFilter.actor) &&
-      (!auditFilter.from || day >= auditFilter.from) &&
-      (!auditFilter.to || day <= auditFilter.to)
-    );
-  });
+  const hasAuditFilter = Boolean(
+    auditFilter.action || auditFilter.actor || search.trim() || auditFilter.from || auditFilter.to,
+  );
+  const filteredAudit = useMemo(() => {
+    if (hasAuditFilter && Array.isArray(serverFilteredAudit)) {
+      return serverFilteredAudit;
+    }
+    const actorFilterLower = String(auditFilter.actor || '').trim().toLowerCase();
+    const qLower = search.trim().toLowerCase();
+    return audit.filter((item) => {
+      const localDay = toLocalDateKey(item.at);
+      return (
+        (!qLower || [item.action, item.detail, item.actor, item.at].join(' ').toLowerCase().includes(qLower)) &&
+        (!auditFilter.action || item.action === auditFilter.action) &&
+        (!actorFilterLower || String(item.actor || '').trim().toLowerCase() === actorFilterLower) &&
+        (!auditFilter.from || localDay >= auditFilter.from) &&
+        (!auditFilter.to || localDay <= auditFilter.to)
+      );
+    });
+  }, [audit, auditFilter.action, auditFilter.actor, auditFilter.from, auditFilter.to, hasAuditFilter, search, serverFilteredAudit]);
 
   /** Unduh audit terfilter sebagai berkas CSV siap buka di Microsoft Excel (aman terhadap koma/kutip & formula injection). */
   const downloadAuditCsv = () => {
@@ -698,11 +736,15 @@ export default function PRPGovernance() {
       setFeedback('Periode berstatus Arsip terkunci dari pengubahan data. Ubah status ke Draft atau Active terlebih dahulu bila ingin mengubahnya.');
       return false;
     }
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getLocalTodayIso();
     const defaultYearEnd = `${new Date().getFullYear()}-12-31`;
+    const isActivatingPeriod = updatedRow.status === 'Active' && existing?.status !== 'Active';
     const normalizedRow = {
       ...updatedRow,
-      inputOpen: updatedRow.status === 'Archived' ? false : Boolean(updatedRow.inputOpen),
+      inputOpen: updatedRow.status === 'Archived'
+        ? false
+        : (isActivatingPeriod && updatedRow.inputOpen === undefined ? true : Boolean(updatedRow.inputOpen)),
+      ...(updatedRow.status === 'Active' ? { syncedAt: new Date().toISOString() } : {}),
     };
     if (
       (normalizedRow.inputOpen === true || normalizedRow.status === 'Active')
@@ -732,7 +774,13 @@ export default function PRPGovernance() {
     if (effectiveDeadline) {
       detailParts.push(`Tenggat: ${formatDeadlineDisplay(effectiveDeadline)}`);
     }
-    return savePeriods(nextList, detailParts.join(' · '), { notify: true });
+    const saved = savePeriods(nextList, detailParts.join(' · '), { notify: true });
+    if (saved && normalizedRow.status === 'Active') {
+      // Pastikan periode aktif langsung memiliki formulir distribusi KPI agar seluruh PIC unit bisa segera mengisi
+      ensureKpiFormForPeriod(normalizedRow, currentUser, KPI_SECTIONS_CONFIG);
+      flushPendingStorePushNow().catch(() => undefined);
+    }
+    return saved;
   };
 
   const requestDeletePeriod = (id) => {
@@ -765,7 +813,7 @@ export default function PRPGovernance() {
   };
 
   const addPeriod = () => {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getLocalTodayIso();
     const currentYear = new Date().getFullYear();
     const defaultEndIso = `${currentYear}-12-31` >= todayIso ? `${currentYear}-12-31` : todayIso;
     const newId = `PER-${Date.now().toString(36).toUpperCase()}`;
@@ -1198,7 +1246,7 @@ export default function PRPGovernance() {
 
       <div className="gov-layout">
         <div className="gov-tabs gov-reveal">
-          <div ref={tabBarRef} role="tablist" aria-label="Sub-modul tata kelola PRP" className="gov-tabs-list">
+          <div ref={tabBarRef} role="tablist" aria-label="Sub-modul tata kelola KPI" className="gov-tabs-list">
             {TABS.map(({ idx, id, label, icon: TabIcon }, tabIdx) => {
               const isSelected = activeTab === id;
               return (
@@ -1267,8 +1315,21 @@ export default function PRPGovernance() {
                   <span>Buka Panel Notifikasi Global ({globalNotifs.length})</span>
                 </button>
               </div>
-              <AllSubmissionsTable onReviewKpi={(target) => setKpiSelected({ ...target })} />
-              <KPISubmissionInbox selected={kpiSelected} onSelect={setKpiSelected} />
+              <AllSubmissionsTable
+                onReviewKpi={(target) => setKpiSelected({ ...target })}
+                statusFilter={submissionsStatusFilter}
+                onStatusFilterChange={setSubmissionsStatusFilter}
+                searchQuery={submissionsSearch}
+                onSearchQueryChange={setSubmissionsSearch}
+              />
+              <KPISubmissionInbox
+                selected={kpiSelected}
+                onSelect={setKpiSelected}
+                statusFilter={submissionsStatusFilter}
+                onStatusFilterChange={setSubmissionsStatusFilter}
+                searchQuery={submissionsSearch}
+                onSearchQueryChange={setSubmissionsSearch}
+              />
             </div>
           )}
 

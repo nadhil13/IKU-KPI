@@ -20,6 +20,8 @@ const REMOTE_STATE_KEY = 'performa:itpln:state_snapshot:v1';
 const REMOTE_BLOB_PREFIX = 'performa:itpln:evblob:v1:';
 const REMOTE_WRITE_LOCK_KEY = 'performa:itpln:write_lock:v1';
 const REMOTE_SESSION_HB_PREFIX = 'performa:itpln:sess_hb:v1:';
+const REMOTE_LOGIN_FAIL_PREFIX = 'performa:itpln:login_fail:v1:';
+const REMOTE_LOGIN_LOCK_PREFIX = 'performa:itpln:login_lock:v1:';
 const TURSO_META_TABLE = '_performa_remote_meta';
 const TURSO_SNAP_TABLE = '_performa_remote_snapshots';
 const TURSO_BLOB_TABLE = '_performa_remote_blobs';
@@ -367,11 +369,29 @@ export async function acquireRemoteWriteLock({ ttlMs = 15000, waitTimeoutMs = 90
   return { acquired: false, remote: true, error: lastSyncError, release: async () => {} };
 }
 
-export async function touchRemoteSessionHeartbeat(jti, ttlSec = 45) {
+export async function getRemoteRevision() {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg) return null;
+  try {
+    if (cfg.provider === 'remote-kv-synced') {
+      const rev = await kvCommand(cfg, ['GET', REMOTE_REV_KEY]);
+      return rev ? String(rev) : '';
+    }
+    await ensureTursoTables(cfg);
+    const [revRes] = await tursoPipeline(cfg, [
+      { sql: `SELECT v FROM ${TURSO_META_TABLE} WHERE k = 'state_rev' LIMIT 1` },
+    ]);
+    return String(tursoFirstCell(revRes) || '');
+  } catch {
+    return null;
+  }
+}
+
+export async function touchRemoteSessionHeartbeat(jti, ttlSec = 75) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !jti || cfg.provider !== 'remote-kv-synced') return false;
   try {
-    await kvCommand(cfg, ['SET', `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`, String(Math.floor(Date.now() / 1000)), 'EX', String(Math.max(20, Number(ttlSec) || 45))]);
+    await kvCommand(cfg, ['SET', `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`, String(Math.floor(Date.now() / 1000)), 'EX', String(Math.max(25, Number(ttlSec) || 75))]);
     return true;
   } catch {
     return false;
@@ -404,6 +424,87 @@ export async function deleteRemoteSessionHeartbeatsBatch(jtis = []) {
   const list = [...new Set((Array.isArray(jtis) ? jtis : []).map((v) => String(v || '').trim()).filter(Boolean))];
   if (list.length === 0) return;
   await Promise.all(list.map((jti) => deleteRemoteSessionHeartbeat(jti).catch(() => false)));
+}
+
+function normalizeRemoteLoginKey(email) {
+  return String(email || '').trim().toLowerCase();
+}
+
+export async function getRemoteLoginLockout(email, maxFailures = 5) {
+  const cfg = getRemotePersistenceConfig();
+  const cleanEmail = normalizeRemoteLoginKey(email);
+  if (!cfg || !cleanEmail || cfg.provider !== 'remote-kv-synced') return null;
+  try {
+    const lockKey = `${REMOTE_LOGIN_LOCK_PREFIX}${cleanEmail}`;
+    const failKey = `${REMOTE_LOGIN_FAIL_PREFIX}${cleanEmail}`;
+    const lockedUntilRaw = await kvCommand(cfg, ['GET', lockKey]);
+    const now = Date.now();
+    if (lockedUntilRaw) {
+      const lockedUntilMs = Number(lockedUntilRaw);
+      if (Number.isFinite(lockedUntilMs) && lockedUntilMs > now) {
+        const retryAfterSec = Math.max(1, Math.ceil((lockedUntilMs - now) / 1000));
+        return { locked: true, retryAfterSec, remainingAttempts: 0 };
+      }
+      await kvCommand(cfg, ['DEL', lockKey]).catch(() => undefined);
+    }
+    const failRaw = await kvCommand(cfg, ['GET', failKey]);
+    const failures = Math.max(0, Number(failRaw) || 0);
+    return {
+      locked: false,
+      retryAfterSec: 0,
+      failures,
+      remainingAttempts: Math.max(0, maxFailures - failures),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function recordRemoteLoginFailure(email, maxFailures = 5, lockoutMs = 5 * 60 * 1000) {
+  const cfg = getRemotePersistenceConfig();
+  const cleanEmail = normalizeRemoteLoginKey(email);
+  if (!cfg || !cleanEmail || cfg.provider !== 'remote-kv-synced') return null;
+  try {
+    const lockKey = `${REMOTE_LOGIN_LOCK_PREFIX}${cleanEmail}`;
+    const failKey = `${REMOTE_LOGIN_FAIL_PREFIX}${cleanEmail}`;
+    const failures = Number(await kvCommand(cfg, ['INCR', failKey])) || 1;
+    await kvCommand(cfg, ['EXPIRE', failKey, String(600)]).catch(() => undefined);
+    if (failures >= maxFailures) {
+      const lockoutSec = Math.max(30, Math.ceil(lockoutMs / 1000));
+      const lockedUntilMs = Date.now() + lockoutSec * 1000;
+      await kvCommand(cfg, ['SET', lockKey, String(lockedUntilMs), 'EX', String(lockoutSec)]);
+      await kvCommand(cfg, ['DEL', failKey]).catch(() => undefined);
+      return {
+        failures,
+        locked: true,
+        retryAfterSec: lockoutSec,
+        remainingAttempts: 0,
+      };
+    }
+    return {
+      failures,
+      locked: false,
+      retryAfterSec: 0,
+      remainingAttempts: Math.max(0, maxFailures - failures),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearRemoteLoginFailures(email) {
+  const cfg = getRemotePersistenceConfig();
+  const cleanEmail = normalizeRemoteLoginKey(email);
+  if (!cfg || !cleanEmail || cfg.provider !== 'remote-kv-synced') return false;
+  try {
+    await Promise.all([
+      kvCommand(cfg, ['DEL', `${REMOTE_LOGIN_FAIL_PREFIX}${cleanEmail}`]),
+      kvCommand(cfg, ['DEL', `${REMOTE_LOGIN_LOCK_PREFIX}${cleanEmail}`]),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function exportOperationalSnapshot(db) {

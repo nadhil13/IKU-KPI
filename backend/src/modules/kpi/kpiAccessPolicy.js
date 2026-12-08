@@ -4,7 +4,8 @@
  * serta menyinkronkan penambahan/perubahan baris indikator ke formulir aktif seluruh unit secara realtime.
  */
 import { appendAuditLog } from '../../services/database.js';
-import { validateKpiSubrowValue } from '../../../../src/features/kpi/kpiSchema.js';
+import { normalizeKpiSections, validateKpiSubrowValue } from '../../../../src/features/kpi/kpiSchema.js';
+import { KPI_SECTIONS_CONFIG } from '../../../../src/features/kpi/kpiTemplateConfig.js';
 
 export function normalizePicList(raw) {
   if (!raw) return [];
@@ -64,7 +65,7 @@ function keyEmailLabel(entryKey) {
  * Ketika Superadmin PRP menerbitkan atau menyinkronkan prp_kpi_config,
  * perbarui sections pada formulir aktif di prp_kpi_distribution_v1 tanpa menghapus submission/draf/bukti unit.
  */
-export function syncActiveFormWithPublishedSections(existingWorkflow, nextSections, actorEmail = 'Superadmin PRP') {
+export function syncActiveFormWithPublishedSections(existingWorkflow, nextSections, actorEmail = 'Admin') {
   if (!Array.isArray(nextSections) || nextSections.length === 0) return null;
   const base = existingWorkflow && typeof existingWorkflow === 'object'
     ? existingWorkflow
@@ -318,7 +319,7 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
             ip,
           );
           throw Object.assign(
-            new Error('Pelanggaran keamanan: Hanya Superadmin PRP yang berhak menyetujui atau mengunci submission.'),
+            new Error('Pelanggaran keamanan: Hanya Admin yang berhak menyetujui atau mengunci submission.'),
             { status: 403 },
           );
         }
@@ -662,5 +663,129 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
     evidence: filterByOwnEmail(workflow.evidence),
     drafts: filterByOwnEmail(workflow.drafts),
     adminOverrides: scopedAdminOverrides,
+  };
+}
+
+function buildFormIdForPeriod(periodObj) {
+  const raw = String(periodObj?.id || periodObj?.label || 'periode')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return `form_kpi_${raw || Date.now().toString(36)}`;
+}
+
+function doesServerFormMatchPeriodObj(form, periodObj) {
+  if (!form || !periodObj) return false;
+  const pId = String(periodObj.id || '').trim().toLowerCase();
+  const pLabel = String(periodObj.label || '').trim().toLowerCase();
+  const fPid = String(form.periodId || '').trim().toLowerCase();
+  const fPer = String(form.period || '').trim().toLowerCase();
+  const fLab = String(form.periodLabel || '').trim().toLowerCase();
+  if (pId && (fPid === pId || fPer === pId)) return true;
+  if (pLabel && (fLab === pLabel || fPer === pLabel)) return true;
+  // Kompatibilitas mundur hanya untuk form bawaan tanpa periodId yang tahunnya identik (mis. form_kpi_2026 & PER-2026)
+  if (!fPid && pId === 'per-2026' && (fPer === '2026' || fPer.includes('2026'))) return true;
+  return false;
+}
+
+/**
+ * Memastikan setiap periode berstatus Active di prp_periods memiliki formulir distribusi KPI aktif
+ * pada prp_kpi_distribution_v1 sehingga seluruh akun unit kerja (PIC & SPI) dapat langsung mengisi
+ * saat Admin mengaktifkan periode baru.
+ */
+export function ensureKpiFormsForActivePeriods(
+  existingWorkflow,
+  periodsList = [],
+  kpiConfig = null,
+  activeUsers = [],
+  actorEmail = 'Admin',
+) {
+  if (!Array.isArray(periodsList) || periodsList.length === 0) return null;
+  const activePeriods = periodsList.filter((p) => p && String(p.status || '') === 'Active');
+  if (activePeriods.length === 0) return null;
+
+  const base = existingWorkflow && typeof existingWorkflow === 'object'
+    ? existingWorkflow
+    : { forms: [], submissions: {}, evidence: {}, drafts: {}, revisions: {}, adminOverrides: {} };
+  const forms = Array.isArray(base.forms) ? [...base.forms] : [];
+
+  const templateSections = Array.isArray(kpiConfig?.sections) && kpiConfig.sections.length > 0
+    ? kpiConfig.sections
+    : (forms[forms.length - 1]?.sections?.length > 0 ? forms[forms.length - 1].sections : KPI_SECTIONS_CONFIG);
+  const normalizedSections = normalizeKpiSections(JSON.parse(JSON.stringify(templateSections)));
+
+  const kpiUnits = (Array.isArray(activeUsers) ? activeUsers : [])
+    .filter((u) => u && u.status !== 'Nonaktif' && ['kpi_only', 'dual', 'spi'].includes(u.role))
+    .map((u) => ({
+      email: String(u.email || '').trim().toLowerCase(),
+      name: u.name || u.unit || u.email,
+      unit: u.unit || u.name || u.email,
+      role: u.role,
+      picCodes: normalizePicList(u.picCodes || (u.role === 'spi' ? ['SPI'] : [])),
+    }));
+
+  let changed = false;
+  let nextActiveFormId = base.activeFormId || '';
+  const nowIso = new Date().toISOString();
+
+  for (const periodObj of activePeriods) {
+    const existingIdx = forms.findIndex((f) => doesServerFormMatchPeriodObj(f, periodObj));
+    if (existingIdx >= 0) {
+      const existing = forms[existingIdx];
+      const nextDeadline = periodObj.submissionDeadline || periodObj.end || existing.deadline || '';
+      const needMetaSync = (!existing.periodId && periodObj.id)
+        || (periodObj.label && existing.periodLabel !== periodObj.label)
+        || (nextDeadline && existing.deadline !== nextDeadline)
+        || !existing.version;
+      if (needMetaSync) {
+        forms[existingIdx] = {
+          ...existing,
+          version: existing.version || existing.structureRevision || 1,
+          periodId: existing.periodId || periodObj.id,
+          periodLabel: periodObj.label || existing.periodLabel || existing.period,
+          deadline: nextDeadline,
+          updatedAt: nowIso,
+        };
+        changed = true;
+      }
+      if (String(nextActiveFormId) !== String(forms[existingIdx].id)) {
+        nextActiveFormId = forms[existingIdx].id;
+        changed = true;
+      }
+      continue;
+    }
+
+    let candidateId = buildFormIdForPeriod(periodObj);
+    while (forms.some((f) => String(f?.id) === candidateId)) {
+      candidateId = `${candidateId}_${Math.random().toString(36).slice(2, 5)}`;
+    }
+    const newForm = {
+      id: candidateId,
+      version: 1,
+      periodId: periodObj.id,
+      period: periodObj.id || periodObj.label,
+      periodLabel: periodObj.label || periodObj.id,
+      title: `Lembar Evaluasi KPI ITPLN - ${periodObj.label || periodObj.id}`,
+      deadline: periodObj.submissionDeadline || periodObj.end || '',
+      sections: normalizedSections,
+      units: kpiUnits,
+      structureRevision: 1,
+      publishedBy: actorEmail,
+      publishedAt: nowIso,
+      updatedAt: nowIso,
+      updatedBy: actorEmail,
+    };
+    forms.push(newForm);
+    nextActiveFormId = newForm.id;
+    changed = true;
+  }
+
+  if (!changed) return null;
+  return {
+    ...base,
+    activeFormId: nextActiveFormId || base.activeFormId,
+    forms,
   };
 }

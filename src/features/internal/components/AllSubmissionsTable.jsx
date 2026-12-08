@@ -61,11 +61,9 @@ function collectRows() {
         const em = String(unit?.email || '').trim().toLowerCase();
         if (!em) return false;
         if (activeEmails.has(em)) return true;
-        return Boolean(
-          readUnitSubmission(form.id, em, kpi)
-          || readUnitDraft(form.id, em, kpi)
-          || readUnitEvidence(form.id, em, kpi).length > 0,
-        );
+        // Hanya tampilkan akun yang telah dihapus jika memiliki pengajuan resmi (bukan draf yatim)
+        const rec = readUnitSubmission(form.id, em, kpi);
+        return Boolean(rec && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(rec.status));
       })
       .map((unit) => {
       const record = readUnitSubmission(form.id, unit.email, kpi);
@@ -91,7 +89,7 @@ function collectRows() {
         picBadge,
         assignedCount,
         email: unit.email,
-        period: `${form.period} · v${form.version}`,
+        period: `${form.periodLabel || form.period} · v${form.version ?? form.structureRevision ?? 1}`,
         status: effectiveStatus,
         updatedAt: record?.history?.at(-1)?.at || record?.submittedAt || draft?.updatedAt || '',
         filled: record
@@ -108,11 +106,21 @@ function collectRows() {
   return kpiRows.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 }
 
-export default function AllSubmissionsTable({ onReviewKpi }) {
+export default function AllSubmissionsTable({
+  onReviewKpi,
+  statusFilter,
+  onStatusFilterChange,
+  searchQuery,
+  onSearchQueryChange,
+}) {
   const { currentUser } = useAuth();
   const [tick, setTick] = useState(0);
-  const [status, setStatus] = useState('');
-  const [search, setSearch] = useState('');
+  const [internalStatus, setInternalStatus] = useState('');
+  const [internalSearch, setInternalSearch] = useState('');
+  const status = statusFilter !== undefined ? statusFilter : internalStatus;
+  const setStatus = onStatusFilterChange || setInternalStatus;
+  const search = searchQuery !== undefined ? searchQuery : internalSearch;
+  const setSearch = onSearchQueryChange || setInternalSearch;
   const [visibleLimit, setVisibleLimit] = useState(30);
   const [unapproveTarget, setUnapproveTarget] = useState(null);
   const [unapproveNote, setUnapproveNote] = useState('');

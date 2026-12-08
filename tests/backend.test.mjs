@@ -166,14 +166,23 @@ test('PBKDF2-SHA512 password hashing, JWT HMAC-SHA256 verification, and prototyp
 });
 
 test('Anti-brute-force login lockout dan Anti-Overload concurrency shield', async () => {
-  // 5 percobaan login gagal berturut-turut memicu kunci sementara (HTTP 429)
-  for (let i = 1; i <= 5; i += 1) {
+  // 4 percobaan gagal pertama menghasilkan HTTP 401 dengan sisa percobaan monotonik 4 -> 3 -> 2 -> 1;
+  // percobaan gagal ke-5 langsung mengunci akun dengan HTTP 429 + Retry-After
+  for (let i = 1; i <= 4; i += 1) {
     const failRes = await invokeApi('POST', '/api/v1/auth/login', {
       ip: '10.0.0.77',
       body: { email: 'bakt@itpln.ac.id', password: 'salah-password' },
     });
     assert.equal(failRes.status, 401);
+    assert.equal(failRes.json.remainingAttempts, 5 - i);
   }
+  const fifthFailLock = await invokeApi('POST', '/api/v1/auth/login', {
+    ip: '10.0.0.77',
+    body: { email: 'bakt@itpln.ac.id', password: 'salah-password' },
+  });
+  assert.equal(fifthFailLock.status, 429);
+  assert.equal(fifthFailLock.json.remainingAttempts, 0);
+  assert.ok(fifthFailLock.headers['retry-after']);
 
   const lockedRes = await invokeApi('POST', '/api/v1/auth/login', {
     ip: '10.0.0.77',
@@ -3325,4 +3334,422 @@ test('Regresi Batch 5 (#2 sleep/logout sesi ganda, #3 anti duplikasi submit, #7/
     (n) => String(n.actorEmail || '').toLowerCase() === 'bakt@itpln.ac.id' && /^Pengajuan KPI/i.test(String(n.title || '')),
   );
   assert.equal(submitNotifs.length, 1, '#3: Setiap submit PIC wajib menghasilkan tepat 1 notifikasi untuk Admin (nol duplikasi)');
+});
+
+test('Regresi Batch 6 (#1 periode aktif, #2 sesi & revoke-others, #3 audit WIB satu hari, #4 maintenance 503, #6 catatan SPI, #7 notif submit ulang, #12f hapus draf yatim, #13 arsip ZIP eviden)', async () => {
+  const { getDatabase, writeKvStore } = await import('../backend/src/services/database.js');
+  const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    ip: '10.6.0.1',
+    body: { email: 'admin@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.json.accessToken;
+
+  // #1: Aktivasi periode baru (prp_periods) wajib otomatis mendistribusikan formulir KPI aktif untuk sisi PIC
+  const activatePeriodRes = await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_periods: [
+          {
+            id: '2026',
+            label: 'Tahun Akademik 2025/2026',
+            start: '2025-08-01',
+            end: '2026-12-31',
+            status: 'Archived',
+            inputOpen: false,
+          },
+          {
+            id: 'PER-QA6',
+            label: 'Periode Uji QA Batch 6',
+            start: '2026-01-01',
+            end: '2026-12-31',
+            status: 'Active',
+            inputOpen: true,
+            submissionDeadline: '2026-12-31T23:59:00',
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(activatePeriodRes.status, 200);
+  const wfAfterPeriod = activatePeriodRes.json.stores.prp_kpi_distribution_v1;
+  const qa6Form = (wfAfterPeriod?.forms || []).find(
+    (f) => String(f.periodId || f.period) === 'PER-QA6' || String(f.periodLabel || '') === 'Periode Uji QA Batch 6',
+  );
+  assert.ok(qa6Form, '#1: Aktivasi periode baru wajib otomatis membuat formulir KPI untuk PER-QA6');
+  assert.ok((qa6Form.sections || []).length >= 4, '#1: Formulir periode baru wajib mewarisi struktur perspektif KPI');
+  assert.ok(
+    (qa6Form.units || []).some((u) => String(u.email || '').toLowerCase() === 'bakt@itpln.ac.id'),
+    '#1: Formulir periode baru wajib mendistribusikan unit aktif (BAKT)',
+  );
+
+  // #2: Konsistensi hitungan sesi aktif vs revoke-others & anti positif palsu login ulang di tab yang sama
+  const bkuLogin1 = await invokeApi('POST', '/api/v1/auth/login', {
+    ip: '10.6.0.2',
+    body: { email: 'bku@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(bkuLogin1.status, 200);
+  const bkuToken1 = bkuLogin1.json.accessToken;
+  // Tidurkan sesi 1 (simulasi tab ditutup)
+  const sleep1 = await invokeApi('POST', '/api/v1/auth/sessions/sleep', { token: bkuToken1, ip: '10.6.0.2' });
+  assert.equal(sleep1.status, 200);
+
+  // Login baru #2 (harus 1 sesi aktif, tanpa positif palsu dari sesi #1 yang tidur)
+  const bkuLogin2 = await invokeApi('POST', '/api/v1/auth/login', {
+    ip: '10.6.0.3',
+    body: { email: 'bku@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(bkuLogin2.status, 200);
+  assert.equal(bkuLogin2.json.concurrentSessions?.detected, false, '#2: Sesi tidur tidak boleh memicu banner sesi ganda palsu');
+  assert.equal(bkuLogin2.json.concurrentSessions?.count, 1);
+  const bkuToken2 = bkuLogin2.json.accessToken;
+
+  // Login ulang di tab yang sama dengan priorAccessToken -> sesi lama dicabut otomatis, tetap 1 sesi
+  const bkuReloginSameTab = await invokeApi('POST', '/api/v1/auth/login', {
+    ip: '10.6.0.3',
+    body: { email: 'bku@itpln.ac.id', password: 'password', priorAccessToken: bkuToken2 },
+  });
+  assert.equal(bkuReloginSameTab.status, 200);
+  assert.equal(bkuReloginSameTab.json.concurrentSessions?.detected, false, '#2: Login ulang di tab sama wajib mencabut token lama');
+  const bkuToken2Fresh = bkuReloginSameTab.json.accessToken;
+
+  // Buka sesi aktif sejati #3 -> banner harus 2 sesi aktif, dan revoke-others melaporkan tepat 1 sesi aktif diakhiri
+  const bkuLogin3 = await invokeApi('POST', '/api/v1/auth/login', {
+    ip: '10.6.0.4',
+    body: { email: 'bku@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(bkuLogin3.status, 200);
+  assert.equal(bkuLogin3.json.concurrentSessions?.detected, true);
+  assert.equal(bkuLogin3.json.concurrentSessions?.count, 2);
+  const bkuToken3 = bkuLogin3.json.accessToken;
+
+  const revokeOthersRes = await invokeApi('POST', '/api/v1/auth/sessions/revoke-others', {
+    token: bkuToken3,
+    ip: '10.6.0.4',
+  });
+  assert.equal(revokeOthersRes.status, 200);
+  assert.equal(revokeOthersRes.json.revokedCount, 1, '#2: Hitungan revokedCount wajib sama persis dengan jumlah sesi aktif lain di banner (2 - 1 = 1)');
+  assert.equal(revokeOthersRes.json.revokedLiveCount, 1);
+  assert.ok(revokeOthersRes.json.revokedTotalCount >= 2, '#2: Token tidur historis tetap ikut dibersihkan di latar belakang');
+  assert.equal((await invokeApi('GET', '/api/v1/auth/me', { token: bkuToken2Fresh })).status, 401);
+
+  // #3: Filter tanggal satu hari Audit Trail dengan tzOffset WIB (-420) wajib menangkap entri dini hari 01:30 WIB (18:30Z hari sebelumnya)
+  const db = getDatabase();
+  db.prepare(
+    'INSERT INTO audit_logs (id, action, detail, actor, ip, at, prev_hash, entry_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    'aud_batch6_wib_test',
+    'PERIODE_EVALUASI',
+    'Uji filter tanggal satu hari WIB',
+    'admin@itpln.ac.id',
+    '10.6.0.1',
+    '2026-12-07T18:30:00.000Z',
+    'prev_test',
+    'hash_test',
+  );
+  const wibSameDayRes = await invokeApi(
+    'GET',
+    '/api/v1/audit?from=2026-12-08&to=2026-12-08&tzOffset=-420&q=Uji%20filter%20tanggal%20satu%20hari%20WIB',
+    { token: adminToken },
+  );
+  assert.equal(wibSameDayRes.status, 200);
+  assert.ok(
+    wibSameDayRes.json.entries.some((e) => e.id === 'aud_batch6_wib_test'),
+    '#3: Filter satu hari 2026-12-08 (WIB -420) wajib menemukan entri 2026-12-07T18:30:00.000Z',
+  );
+  const wibPrevDayRes = await invokeApi(
+    'GET',
+    '/api/v1/audit?from=2026-12-07&to=2026-12-07&tzOffset=-420&q=Uji%20filter%20tanggal%20satu%20hari%20WIB',
+    { token: adminToken },
+  );
+  assert.equal(wibPrevDayRes.status, 200);
+  assert.equal(
+    wibPrevDayRes.json.entries.some((e) => e.id === 'aud_batch6_wib_test'),
+    false,
+    '#3: Entri 01:30 WIB 8 Des tidak boleh masuk rentang 7 Des WIB',
+  );
+
+  // #4: Login non-Admin saat Mode Pemeliharaan wajib langsung ditolak HTTP 503 + pesan jelas (bahkan sebelum cek sandi)
+  writeKvStore('prp_system_config', {
+    institutionName: 'Institut Teknologi PLN',
+    maintenanceMode: true,
+    maintenanceMessage: 'Pemeliharaan uji Batch 6 aktif.',
+    minimumPasswordLength: 8,
+  }, 'admin@itpln.ac.id');
+  const maintWrongPassRes = await invokeApi('POST', '/api/v1/auth/login', {
+    ip: '10.6.0.5',
+    body: { email: 'bku@itpln.ac.id', password: 'sandi-apapun-saat-maint' },
+  });
+  assert.equal(maintWrongPassRes.status, 503, '#4: Non-Admin saat maintenance wajib selalu menerima HTTP 503');
+  assert.equal(maintWrongPassRes.json.maintenanceMode, true);
+  assert.match(String(maintWrongPassRes.json.error || ''), /Pemeliharaan/i);
+  writeKvStore('prp_system_config', {
+    institutionName: 'Institut Teknologi PLN',
+    maintenanceMode: false,
+    maintenanceMessage: '',
+    minimumPasswordLength: 8,
+  }, 'admin@itpln.ac.id');
+
+  // #7: Submit ulang dalam < 60 detik wajib menghasilkan notifikasi baru yang BELUM dibaca Admin dan tidak menghapus notifikasi submit ke-1
+  const lppmLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    ip: '10.6.0.6',
+    body: { email: 'lppm@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(lppmLogin.status, 200);
+  const lppmToken = lppmLogin.json.accessToken;
+  const bootLppm = await invokeApi('GET', '/api/v1/bootstrap', { token: lppmToken });
+  const lppmWf = bootLppm.json.stores.prp_kpi_distribution_v1;
+  const lppmForm = (lppmWf.forms || []).find((f) => f.id === qa6Form.id) || lppmWf.forms[lppmWf.forms.length - 1];
+  const lppmItem = (lppmForm.sections || [])
+    .flatMap((s) => s.items || [])
+    .find((it) => String(it.primaryPic || it.pics?.[0] || '').toUpperCase() === 'LPPM' && it.subrows?.length > 0);
+  const lppmKey = `${lppmForm.id}:lppm@itpln.ac.id`;
+  const firstSubAt = new Date().toISOString();
+  const sub1Res = await invokeApi('POST', '/api/v1/sync/push', {
+    token: lppmToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          ...lppmWf,
+          submissions: {
+            [lppmKey]: {
+              formId: lppmForm.id,
+              email: 'lppm@itpln.ac.id',
+              unit: 'LPPM',
+              picCodes: ['LPPM'],
+              status: 'SUBMITTED',
+              values: { [lppmItem.subrows[0].key]: '5' },
+              notes: {},
+              submittedAt: firstSubAt,
+            },
+          },
+        },
+        prp_notifications_v1: [
+          {
+            id: `notif-lppm-sub1-${Date.now()}`,
+            dedupeKey: `submit:${lppmForm.id}:lppm@itpln.ac.id:${firstSubAt}`,
+            kind: 'SUBMISSION_STATUS',
+            priority: 'HIGH',
+            title: 'Pengajuan KPI Masuk: LPPM',
+            message: 'Submit pertama LPPM.',
+            targetType: 'ROLE',
+            targetValue: 'superadmin_prp',
+            includeSuperadmin: true,
+            actorEmail: 'lppm@itpln.ac.id',
+            meta: { formId: lppmForm.id, submittedAt: firstSubAt },
+            createdAt: firstSubAt,
+            readBy: ['lppm@itpln.ac.id', 'admin@itpln.ac.id'],
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(sub1Res.status, 200);
+
+  // Admin meminta revisi LPPM
+  const adminWfPreRev = (await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken })).json.stores.prp_kpi_distribution_v1;
+  const revLppmRes = await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          ...adminWfPreRev,
+          submissions: {
+            ...adminWfPreRev.submissions,
+            [lppmKey]: {
+              ...adminWfPreRev.submissions[lppmKey],
+              status: 'NEEDS_REVISION',
+              reviewedAt: new Date().toISOString(),
+            },
+          },
+        },
+      },
+    },
+  });
+  assert.equal(revLppmRes.status, 200);
+
+  // LPPM kirim ulang segera (< 5 detik setelah submit pertama!)
+  const secondSubAt = new Date(Date.now() + 1200).toISOString();
+  const lppmWfAfterRev = (await invokeApi('GET', '/api/v1/bootstrap', { token: lppmToken })).json.stores.prp_kpi_distribution_v1;
+  const sub2Res = await invokeApi('POST', '/api/v1/sync/push', {
+    token: lppmToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          ...lppmWfAfterRev,
+          submissions: {
+            [lppmKey]: {
+              ...lppmWfAfterRev.submissions[lppmKey],
+              status: 'SUBMITTED',
+              values: { [lppmItem.subrows[0].key]: '10' },
+              submittedAt: secondSubAt,
+            },
+          },
+        },
+        prp_notifications_v1: [
+          {
+            id: `notif-lppm-sub2-${Date.now()}`,
+            dedupeKey: `submit:${lppmForm.id}:lppm@itpln.ac.id:${secondSubAt}`,
+            kind: 'SUBMISSION_STATUS',
+            priority: 'HIGH',
+            title: 'Pengajuan KPI Ulang: LPPM',
+            message: 'Submit ulang LPPM.',
+            targetType: 'ROLE',
+            targetValue: 'superadmin_prp',
+            includeSuperadmin: true,
+            actorEmail: 'lppm@itpln.ac.id',
+            meta: { formId: lppmForm.id, submittedAt: secondSubAt, isResubmit: true },
+            createdAt: secondSubAt,
+            readBy: ['lppm@itpln.ac.id'],
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(sub2Res.status, 200);
+  const adminNotifsAfterResub = (await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken }))
+    .json.stores.prp_notifications_v1
+    .filter((n) => String(n.actorEmail || '').toLowerCase() === 'lppm@itpln.ac.id' && /^Pengajuan KPI/i.test(String(n.title || '')));
+  assert.equal(adminNotifsAfterResub.length, 2, '#7: Kedua notifikasi (submit pertama dan submit ulang) wajib tetap tersimpan tanpa saling menimpa');
+  const resubmitNotif = adminNotifsAfterResub.find((n) => n.meta?.submittedAt === secondSubAt);
+  assert.ok(resubmitNotif, '#7: Notifikasi submit ulang harus ditemukan');
+  assert.equal(
+    (resubmitNotif.readBy || []).includes('admin@itpln.ac.id'),
+    false,
+    '#7: Notifikasi submit ulang tidak boleh mewarisi status readBy Admin dari submit pertama',
+  );
+
+  // #12f: Menghapus akun yang hanya memiliki draf yatim wajib membersihkan drafts[k] dan unit dari form.units
+  const createQa6Res = await invokeApi('POST', '/api/v1/users', {
+    token: adminToken,
+    body: {
+      name: 'Akun Uji QA6',
+      email: 'qa6@itpln.ac.id',
+      password: 'PasswordQA6!',
+      role: 'kpi_only',
+      picCodes: ['BAKT'],
+      unit: 'Unit Uji QA6',
+    },
+  });
+  assert.equal(createQa6Res.status, 201);
+  const wfWithQa6Draft = (await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken })).json.stores.prp_kpi_distribution_v1;
+  const qa6DraftKey = `${lppmForm.id}:qa6@itpln.ac.id`;
+  await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          ...wfWithQa6Draft,
+          forms: wfWithQa6Draft.forms.map((f) => (
+            f.id === lppmForm.id
+              ? { ...f, units: [...(f.units || []), { email: 'qa6@itpln.ac.id', name: 'Unit Uji QA6', picCodes: ['BAKT'] }] }
+              : f
+          )),
+          drafts: {
+            ...(wfWithQa6Draft.drafts || {}),
+            [qa6DraftKey]: { formId: lppmForm.id, email: 'qa6@itpln.ac.id', values: { x: '1' }, updatedAt: new Date().toISOString() },
+          },
+        },
+      },
+    },
+  });
+  const delQa6Res = await invokeApi('DELETE', '/api/v1/users/qa6@itpln.ac.id', { token: adminToken });
+  assert.equal(delQa6Res.status, 200);
+  const wfAfterDelQa6 = (await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken })).json.stores.prp_kpi_distribution_v1;
+  assert.equal(wfAfterDelQa6.drafts?.[qa6DraftKey], undefined, '#12f: Draf yatim qa6 wajib terhapus saat akun dihapus');
+  const qa6StillInUnits = (wfAfterDelQa6.forms.find((f) => f.id === lppmForm.id)?.units || [])
+    .some((u) => String(u.email || '').toLowerCase() === 'qa6@itpln.ac.id');
+  assert.equal(qa6StillInUnits, false, '#12f: Akun terhapus tanpa pengajuan resmi wajib dihapus dari form.units');
+
+  // #6 & #13: Unggah eviden PDF untuk LPPM oleh Admin (LPPM sudah SUBMITTED), sahkan LPPM, uji Catatan SPI tanpa ubah status, lalu unduh arsip ZIP eviden (.zip)
+  const samplePdfDataUrl = `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8').toString('base64')}`;
+  const uploadEvRes = await invokeApi('POST', '/api/v1/evidence/upload', {
+    token: adminToken,
+    body: {
+      dataUrl: samplePdfDataUrl,
+      fileName: 'laporan-riset-lppm.pdf',
+      period: lppmForm.period,
+      unitCode: 'LPPM',
+      ownerEmail: 'lppm@itpln.ac.id',
+      indicatorId: lppmItem.id,
+    },
+  });
+  assert.equal(uploadEvRes.status, 201);
+  const uploadedFileId = uploadEvRes.json.file.fileId;
+
+  const wfBeforeApprove = (await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken })).json.stores.prp_kpi_distribution_v1;
+  const approveLppmRes = await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          ...wfBeforeApprove,
+          submissions: {
+            ...wfBeforeApprove.submissions,
+            [lppmKey]: {
+              ...wfBeforeApprove.submissions[lppmKey],
+              status: 'APPROVED',
+              reviewedAt: new Date().toISOString(),
+            },
+          },
+          evidence: {
+            ...(wfBeforeApprove.evidence || {}),
+            [lppmKey]: [
+              {
+                id: 'ev-lppm-zip-1',
+                indicatorId: lppmItem.id,
+                kind: 'file',
+                label: 'Laporan Riset LPPM',
+                fileId: uploadedFileId,
+                fileName: 'laporan-riset-lppm.pdf',
+                mimeType: 'application/pdf',
+                status: 'VERIFIED',
+                owner: 'lppm@itpln.ac.id',
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(approveLppmRes.status, 200);
+
+  // #6: SPI menyimpan catatan tanpa mengubah status BELUM_DIPERIKSA -> status wajib tetap BELUM_DIPERIKSA
+  const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    ip: '10.6.0.7',
+    body: { email: 'spi@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(spiLogin.status, 200);
+  const spiToken = spiLogin.json.accessToken;
+  const spiNoteOnlyRes = await invokeApi('POST', '/api/v1/spi/inspection', {
+    token: spiToken,
+    body: {
+      formId: lppmForm.id,
+      period: lppmForm.period,
+      indicatorId: lppmItem.id,
+      auditNote: 'Catatan observasi awal SPI tanpa vonis status',
+    },
+  });
+  assert.equal(spiNoteOnlyRes.status, 200);
+  const spiItemRecord = spiNoteOnlyRes.json.record?.items?.[lppmItem.id];
+  assert.equal(spiItemRecord?.verificationStatus, 'BELUM_DIPERIKSA', '#6: Menyimpan catatan SPI tidak boleh otomatis mengubah status ke SESUAI_BUKTI');
+  assert.equal(spiItemRecord?.evidenceChecked, false);
+  assert.equal(spiItemRecord?.auditNote, 'Catatan observasi awal SPI tanpa vonis status');
+
+  // #13: Unduh arsip ZIP eviden tunggal untuk Admin dan SPI
+  const zipAdminRes = await invokeApi('GET', `/api/v1/evidence/archive?period=${encodeURIComponent(lppmForm.period)}`, {
+    token: adminToken,
+  });
+  assert.equal(zipAdminRes.status, 200);
+  assert.match(String(zipAdminRes.headers['content-type'] || ''), /application\/zip/i);
+  assert.equal(zipAdminRes.buffer.subarray(0, 4).toString('binary'), 'PK\x03\x04', '#13: Arsip ZIP Admin harus valid PKZIP');
+  assert.ok(zipAdminRes.buffer.includes(Buffer.from('MANIFEST_EVIDEN.csv', 'utf8')), '#13: ZIP wajib memuat MANIFEST_EVIDEN.csv');
+  assert.ok(zipAdminRes.buffer.includes(Buffer.from('laporan-riset-lppm.pdf', 'utf8')), '#13: ZIP wajib memuat berkas PDF terunggah');
+
+  const zipSpiRes = await invokeApi('GET', `/api/v1/evidence/archive?period=${encodeURIComponent(lppmForm.period)}`, {
+    token: spiToken,
+  });
+  assert.equal(zipSpiRes.status, 200);
+  assert.equal(zipSpiRes.buffer.subarray(0, 4).toString('binary'), 'PK\x03\x04', '#13: Arsip ZIP SPI harus valid PKZIP');
 });

@@ -3,6 +3,12 @@
  * Pembatas Konkurensi In-Flight, dan Perlindungan Brute-Force Login.
  */
 
+import {
+  getRemoteLoginLockout,
+  recordRemoteLoginFailure,
+  clearRemoteLoginFailures,
+} from '../services/remotePersistence.js';
+
 const ipBuckets = new Map();
 const loginAttemptBuckets = new Map();
 const emailLoginAttemptBuckets = new Map();
@@ -153,10 +159,31 @@ function incrementFailureBucket(mapObj, bucketKey, now) {
   return { failures, lockedUntil };
 }
 
-export function checkLoginLockout(ip, email) {
+export async function checkLoginLockout(ip, email) {
   const now = Date.now();
   const cleanEmail = String(email || '').trim().toLowerCase();
   const ipKey = `${ip}:${cleanEmail}`;
+
+  // Gunakan counter Redis lintas kontainer sebagai sumber kebenaran utama di deployment serverless
+  if (cleanEmail) {
+    const remoteState = await getRemoteLoginLockout(cleanEmail, RATE_LIMIT_CONFIG.maxLoginFailures);
+    if (remoteState) {
+      if (remoteState.locked) {
+        const retryAfterSec = Math.max(1, Number(remoteState.retryAfterSec) || 1);
+        return {
+          locked: true,
+          retryAfterSec,
+          remainingAttempts: 0,
+          message: `Terlalu banyak percobaan login gagal. Akun dikunci sementara selama ${retryAfterSec} detik demi keamanan.`,
+        };
+      }
+      return {
+        locked: false,
+        remainingAttempts: Math.max(0, Number(remoteState.remainingAttempts) || 0),
+      };
+    }
+  }
+
   const ipCheck = evaluateLockBucket(loginAttemptBuckets, ipKey, now);
   const emailCheck = cleanEmail
     ? evaluateLockBucket(emailLoginAttemptBuckets, cleanEmail, now)
@@ -167,6 +194,7 @@ export function checkLoginLockout(ip, email) {
     return {
       locked: true,
       retryAfterSec,
+      remainingAttempts: 0,
       message: `Terlalu banyak percobaan login gagal. Akun dikunci sementara selama ${retryAfterSec} detik demi keamanan.`,
     };
   }
@@ -176,10 +204,27 @@ export function checkLoginLockout(ip, email) {
   };
 }
 
-export function recordLoginFailure(ip, email) {
+export async function recordLoginFailure(ip, email) {
   const now = Date.now();
   const cleanEmail = String(email || '').trim().toLowerCase();
   const ipKey = `${ip}:${cleanEmail}`;
+
+  if (cleanEmail) {
+    const remoteRes = await recordRemoteLoginFailure(
+      cleanEmail,
+      RATE_LIMIT_CONFIG.maxLoginFailures,
+      RATE_LIMIT_CONFIG.loginLockoutMs,
+    );
+    if (remoteRes) {
+      return {
+        failures: remoteRes.failures,
+        locked: Boolean(remoteRes.locked),
+        retryAfterSec: Number(remoteRes.retryAfterSec) || 0,
+        remainingAttempts: Math.max(0, Number(remoteRes.remainingAttempts) || 0),
+      };
+    }
+  }
+
   const ipRes = incrementFailureBucket(loginAttemptBuckets, ipKey, now);
   const emailRes = cleanEmail
     ? incrementFailureBucket(emailLoginAttemptBuckets, cleanEmail, now)
@@ -190,14 +235,16 @@ export function recordLoginFailure(ip, email) {
     failures,
     locked: Boolean(lockedUntil),
     retryAfterSec: lockedUntil ? Math.ceil(RATE_LIMIT_CONFIG.loginLockoutMs / 1000) : 0,
+    remainingAttempts: lockedUntil ? 0 : Math.max(0, RATE_LIMIT_CONFIG.maxLoginFailures - failures),
   };
 }
 
-export function clearLoginFailures(ip, email) {
+export async function clearLoginFailures(ip, email) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   loginAttemptBuckets.delete(`${ip}:${cleanEmail}`);
   if (cleanEmail) {
     emailLoginAttemptBuckets.delete(cleanEmail);
+    await clearRemoteLoginFailures(cleanEmail).catch(() => false);
   }
 }
 

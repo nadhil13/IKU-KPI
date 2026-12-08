@@ -409,24 +409,35 @@ export async function reconcileConcurrentSessionsWithServer({ force = false } = 
     const liveJtis = Array.isArray(data.sessionJtis)
       ? data.sessionJtis
       : liveSessions.map((s) => s?.jti).filter(Boolean);
-    const liveCount = Math.max(liveSessions.length, Number(data.count) || 0);
-    if (liveCount <= 1) {
+    const serverLiveCount = Math.max(liveSessions.length, Number(data.count) || 0);
+    // Pertimbangkan juga tab saudara lokal di browser yang sama yang masih aktif agar tab baru tidak menghapus banner sesi ganda terlalu dini
+    const myTabId = getTabSessionId();
+    const cleanEmail = activeUser.email.toLowerCase();
+    const localSiblings = Object.values(readPresenceMap()).filter(
+      (entry) => entry && entry.tabId !== myTabId && entry.email === cleanEmail,
+    );
+    const localCount = localSiblings.length > 0 ? localSiblings.length + 1 : 1;
+    const effectiveCount = Math.max(serverLiveCount, localCount);
+    if (effectiveCount <= 1) {
       clearConcurrentSessionAlert({ persistDismiss: false });
-      return { count: liveCount, sessionJtis: liveJtis };
+      return { count: effectiveCount, sessionJtis: liveJtis };
     }
     const myJti = data.currentJti || extractJtiFromJwt(token);
+    const mergedJtis = [...new Set([...liveJtis, myJti, ...localSiblings.map((e) => e.jti)].filter(Boolean))];
     const other = liveSessions.find((s) => s?.jti && s.jti !== myJti) || liveSessions[0] || null;
-    const devLabel = summarizeUserAgent(other?.userAgent || '');
+    const devLabel = other?.userAgent
+      ? summarizeUserAgent(other.userAgent)
+      : (localSiblings[0]?.userAgent ? `${summarizeUserAgent(localSiblings[0].userAgent)} · Tab Lain` : 'Browser / Perangkat Lain');
     emitConcurrentSessionAlert({
       email: activeUser.email,
-      activeCount: liveCount,
-      sessionJtis: liveJtis,
+      activeCount: effectiveCount,
+      sessionJtis: mergedJtis,
       otherDevice: other?.ip ? `${devLabel} · IP ${other.ip}` : devLabel,
       otherIp: other?.ip || '',
       detectedAt: other?.createdAt || new Date().toISOString(),
-      reason: `Akun ${activeUser.email} terdeteksi aktif bersamaan pada ${liveCount} sesi (${devLabel}).`,
+      reason: `Akun ${activeUser.email} terdeteksi aktif bersamaan pada ${effectiveCount} sesi (${devLabel}).`,
     });
-    return { count: liveCount, sessionJtis: liveJtis };
+    return { count: effectiveCount, sessionJtis: mergedJtis };
   } catch {
     return null;
   }
@@ -486,7 +497,8 @@ function ensurePresenceChannel() {
     presenceChannel.unref?.();
     presenceChannel.onmessage = (event) => {
       const msg = event.data;
-      const myTabId = getTabSessionId();
+      sleepBeaconSentForToken = '';
+  const myTabId = getTabSessionId();
       if (!msg || msg.tabId === myTabId) return;
       const myUser = readTabSessionUser();
       if (!myUser?.email) return;
@@ -563,13 +575,18 @@ export function countAnyActiveLocalTabs(excludeCurrentTab = false) {
   if (!excludeCurrentTab) {
     return Object.keys(map).length;
   }
+  sleepBeaconSentForToken = '';
   const myTabId = getTabSessionId();
   return Object.keys(map).filter((tId) => tId !== myTabId).length;
 }
 
+let sleepBeaconSentForToken = '';
+
 function sendTabSleepBeacon() {
   const token = readTabAccessToken();
   if (!token || typeof fetch !== 'function') return;
+  if (sleepBeaconSentForToken === token) return;
+  sleepBeaconSentForToken = token;
   try {
     fetch(apiUrl('/api/v1/auth/sessions/sleep'), {
       method: 'POST',
@@ -589,8 +606,13 @@ function handleBeforeUnloadPresenceCleanup() {
   clearTabPresence({ notifySiblings: true, preserveDismissed: true });
 }
 
+function handlePageShowPresenceReset() {
+  sleepBeaconSentForToken = '';
+}
+
 export function registerTabPresence(user, token = '') {
   if (typeof window === 'undefined' || !user?.email) return;
+  sleepBeaconSentForToken = '';
   const myTabId = getTabSessionId();
   const cleanEmail = user.email.toLowerCase();
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -650,6 +672,7 @@ export function registerTabPresence(user, token = '') {
     unloadBound = true;
     window.addEventListener('pagehide', handleBeforeUnloadPresenceCleanup);
     window.addEventListener('beforeunload', handleBeforeUnloadPresenceCleanup);
+    window.addEventListener('pageshow', handlePageShowPresenceReset);
   }
 }
 
@@ -660,6 +683,7 @@ export function clearTabPresence({ notifySiblings = true, preserveDismissed = fa
   }
   const activeUser = readTabSessionUser();
   const cleanEmail = String(activeUser?.email || '').trim().toLowerCase();
+  sleepBeaconSentForToken = '';
   const myTabId = getTabSessionId();
   if (!preserveDismissed) {
     clearConcurrentSessionAlert({ persistDismiss: false });
@@ -691,6 +715,7 @@ export function clearTabPresence({ notifySiblings = true, preserveDismissed = fa
 export async function revokeOtherConcurrentSessions() {
   const user = readTabSessionUser();
   const token = readTabAccessToken();
+  sleepBeaconSentForToken = '';
   const myTabId = getTabSessionId();
   if (!user?.email) return { ok: false, revokedCount: 0, revokedServerCount: 0, error: 'Sesi tidak ditemukan.' };
 
@@ -740,7 +765,7 @@ export async function revokeOtherConcurrentSessions() {
           error: data?.error || `Gagal memutus sesi lain di server (HTTP ${res.status}).`,
         };
       }
-      revokedServerCount = Number(data?.revokedCount) || 0;
+      revokedServerCount = Number(data?.revokedLiveCount ?? data?.revokedCount) || 0;
     } catch {
       return {
         ok: false,

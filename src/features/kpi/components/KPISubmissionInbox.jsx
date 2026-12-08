@@ -43,7 +43,13 @@ import {
 } from '../kpiWorkflowStore';
 import { computeKpiItem, computeKpiMaxPositiveScore, formatIndonesianNumber, getKpiAchievementMeta, resolveItemPicRoles } from '../kpiSchema';
 import { downloadKpiExcelViaBackend, downloadKpiPdfViaBackend } from '../../../lib/reportClient';
-import { uploadEvidenceFileToServer, downloadProtectedEvidenceFile, hasEvidenceBinary, validateEvidenceFileSelection } from '../../../lib/evidenceClient';
+import {
+  uploadEvidenceFileToServer,
+  downloadProtectedEvidenceFile,
+  downloadEvidenceBundleAsZip,
+  hasEvidenceBinary,
+  validateEvidenceFileSelection,
+} from '../../../lib/evidenceClient';
 import {
   cancelPendingStorePush,
   dispatchEmailAuditViaBackend,
@@ -57,6 +63,7 @@ import { readMergedUsers } from '../../auth/authAccounts';
 
 const labels = {
   EMPTY: 'Belum Mengirim',
+  COPIC_ONLY: 'Co-PIC (Kolaborasi)',
   DRAFT: 'Belum Mengirim (Draft)',
   SUBMITTED: 'Menunggu review Admin',
   APPROVED: 'Disahkan Admin',
@@ -105,10 +112,18 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-export default function KPISubmissionInbox({ selected: controlledSelected, onSelect }) {
+export default function KPISubmissionInbox({
+  selected: controlledSelected,
+  onSelect,
+  statusFilter,
+  onStatusFilterChange,
+  searchQuery,
+  onSearchQueryChange,
+}) {
   const { currentUser } = useAuth();
   const rootRef = useRef(null);
   const reviewModalCardRef = useRef(null);
+  const transactionalBusyRef = useRef(false);
   const [state, setState] = useState(readKpiWorkflow);
   const [auditTick, setAuditTick] = useState(0);
   const [serverAuditEntries, setServerAuditEntries] = useState([]);
@@ -125,13 +140,18 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
   const [savedNotice, setSavedNotice] = useState('');
   const [evActionPanel, setEvActionPanel] = useState(null);
   const [newUnitEv, setNewUnitEv] = useState(null);
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('');
+  const [internalSearch, setInternalSearch] = useState('');
+  const [internalFilter, setInternalFilter] = useState('');
+  const search = searchQuery !== undefined ? searchQuery : internalSearch;
+  const setSearch = onSearchQueryChange || setInternalSearch;
+  const filter = statusFilter !== undefined ? statusFilter : internalFilter;
+  const setFilter = onStatusFilterChange || setInternalFilter;
   const [note, setNote] = useState('');
   const [complete, setComplete] = useState(false);
   const [pendingUnlock, setPendingUnlock] = useState(null);
   const [pendingResetUnit, setPendingResetUnit] = useState(null);
   const [savingTransition, setSavingTransition] = useState(false);
+  const [zipProgressLabel, setZipProgressLabel] = useState('');
   const [error, setError] = useState('');
   const [isMobileView, setIsMobileView] = useState(
     () => typeof window !== 'undefined' && window.innerWidth <= 768
@@ -163,10 +183,12 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
 
   useEffect(() => {
     const offWorkflow = subscribeKpiWorkflow(() => {
+      if (transactionalBusyRef.current) return;
       setState(readKpiWorkflow());
       setAuditTick((n) => n + 1);
     });
     const onAdmin = () => {
+      if (transactionalBusyRef.current) return;
       setState(readKpiWorkflow());
       setAuditTick((n) => n + 1);
     };
@@ -300,23 +322,24 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
   }, [selectedModalKey]);
 
   useEffect(() => {
-    if (!selected || !form) return undefined;
+    if (!selected && !pendingUnlock && !pendingResetUnit) return undefined;
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
+        if (savingTransition) return;
         if (pendingResetUnit) {
           event.stopPropagation();
           setPendingResetUnit(null);
         } else if (pendingUnlock) {
           event.stopPropagation();
           setPendingUnlock(null);
-        } else if (!previewDoc && !(typeof document !== 'undefined' && document.querySelector('[data-top-modal="true"]'))) {
+        } else if (selected && form && !previewDoc && !(typeof document !== 'undefined' && document.querySelector('[data-top-modal="true"]'))) {
           updateSelected(null);
         }
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [selected, form, previewDoc, pendingUnlock, pendingResetUnit, updateSelected]);
+  }, [selected, form, previewDoc, pendingUnlock, pendingResetUnit, savingTransition, updateSelected]);
 
   const mutate = async (action) => {
     setError('');
@@ -338,18 +361,27 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       setError('Silakan masuk kembali.');
       return false;
     }
-    if (savingTransition) return false;
+    if (savingTransition || transactionalBusyRef.current) return false;
+    transactionalBusyRef.current = true;
     setSavingTransition(true);
     clearPendingDeferredEmails();
     const snapshot = captureWorkflowMutationSnapshot();
     try {
       await mutationFn();
       if (getAccessToken()) {
-        const pushRes = await flushPendingStorePushNow();
+        const pushRes = await Promise.race([
+          flushPendingStorePushNow(),
+          new Promise((resolve) => setTimeout(() => resolve({
+            ok: false,
+            outcome: 'timeout',
+            error: 'Waktu tunggu penyimpanan ke server pusat habis. Silakan coba ulang.',
+          }), 22000)),
+        ]);
         if (!pushRes?.ok) {
           clearPendingDeferredEmails();
           cancelPendingStorePush(['prp_kpi_distribution_v1', 'prp_notifications_v1', 'prp_email_outbox_v1']);
           restoreWorkflowMutationSnapshot(snapshot);
+          transactionalBusyRef.current = false;
           setState(readKpiWorkflow());
           setError(
             `Gagal menyimpan perubahan secara persisten di server pusat: ${pushRes?.error || 'Koneksi atau penyimpanan jarak jauh gagal.'} Status belum berubah; silakan coba ulang.`,
@@ -358,7 +390,9 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         }
       }
       const pendingEmails = takePendingDeferredEmails();
+      transactionalBusyRef.current = false;
       setState(readKpiWorkflow());
+      setAuditTick((n) => n + 1);
       setComplete(false);
       if (successMessage) setSavedNotice(successMessage);
       // Kirim audit email secara asinkron di latar belakang setelah state server terkonfirmasi 200 OK
@@ -375,10 +409,12 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       clearPendingDeferredEmails();
       cancelPendingStorePush(['prp_kpi_distribution_v1', 'prp_notifications_v1', 'prp_email_outbox_v1']);
       restoreWorkflowMutationSnapshot(snapshot);
+      transactionalBusyRef.current = false;
       setState(readKpiWorkflow());
       setError(err?.message || 'Gagal memperbarui status pengajuan KPI.');
       return false;
     } finally {
+      transactionalBusyRef.current = false;
       setSavingTransition(false);
     }
   };
@@ -458,22 +494,51 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
     })
   ), [allPeriodEvidence, vaultUnitFilter, vaultStatusFilter]);
 
-  const handleDownloadAllAttachedFiles = () => {
+  const handleDownloadAllAttachedFiles = async () => {
+    if (zipProgressLabel) return;
     const files = filteredVaultEvidence.filter((ev) => ev.kind === 'file' && hasEvidenceBinary(ev));
     if (!files.length) {
       setSavedNotice('Tidak ada berkas PDF/gambar terlampir pada filter aktif (hanya tautan Drive/HTTP). Gunakan tombol Unduh Rekap Daftar Bukti (.csv).');
       return;
     }
-    files.forEach((ev, idx) => {
-      setTimeout(() => {
-        const safeUnit = (ev.unitPicCodes?.[0] || ev.unitName || 'UNIT').replace(/[^a-z0-9_-]/gi, '_');
-        const downloadName = `${safeUnit}_${ev.fileName || `${ev.label}.pdf`}`;
-        downloadProtectedEvidenceFile(ev, downloadName).catch((err) => {
-          setError(err?.message || `Gagal mengunduh berkas ${ev.fileName || ev.label}.`);
-        });
-      }, idx * 240);
-    });
-    setSavedNotice(`Mengunduh ${files.length} berkas bukti PDF/gambar unit secara berurutan dari server privat...`);
+    setError('');
+    setZipProgressLabel(`Mengemas ${files.length} berkas ke arsip ZIP...`);
+    try {
+      const normalizedFiles = files.map((ev) => ({
+        ...ev,
+        owner: ev.unitEmail || ev.owner,
+        ownerUnit: ev.unitName || ev.ownerUnit,
+        picCodes: ev.unitPicCodes || ev.picCodes || [],
+        indicatorCode: ev.indicatorLabel?.split(' ')?.[0] || ev.indicatorId,
+      }));
+      const normalizedAll = filteredVaultEvidence.map((ev) => ({
+        ...ev,
+        owner: ev.unitEmail || ev.owner,
+        ownerUnit: ev.unitName || ev.ownerUnit,
+        picCodes: ev.unitPicCodes || ev.picCodes || [],
+        indicatorCode: ev.indicatorLabel?.split(' ')?.[0] || ev.indicatorId,
+      }));
+      const res = await downloadEvidenceBundleAsZip({
+        files: normalizedFiles,
+        allEvidence: normalizedAll,
+        period: latestForm?.periodLabel || latestForm?.period || selectedPeriod || '2026',
+        scopeLabel: vaultUnitFilter ? vaultUnitFilter.split('@')[0] : 'Gudang-Eviden-Admin',
+        filters: {
+          unitEmail: vaultUnitFilter || 'ALL',
+          status: vaultStatusFilter || 'ALL',
+        },
+        onProgress: (p) => {
+          if (p?.label) setZipProgressLabel(p.label);
+        },
+      });
+      setSavedNotice(
+        `Arsip ZIP "${res.filename}" berhasil diunduh (${res.fileCount} berkas bukti + MANIFEST_EVIDEN.csv).`,
+      );
+    } catch (err) {
+      setError(err?.message || 'Gagal mengemas berkas bukti ke dalam arsip ZIP.');
+    } finally {
+      setZipProgressLabel('');
+    }
   };
 
   const handleDownloadEvidenceManifestCsv = () => {
@@ -483,7 +548,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
       const safe = /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
       return `"${safe.replace(/"/g, '""')}"`;
     };
-    const headers = ['No', 'Unit Kerja', 'Email PIC', 'Kode PIC', 'Status Submission', 'Indikator', 'Jenis Bukti', 'Judul Dokumen', 'Nama Berkas / Tautan HTTPS', 'Folder Privat Server', 'Status Verifikasi', 'Catatan PRP'];
+    const headers = ['No', 'Unit Kerja', 'Email PIC', 'Kode PIC', 'Status Submission', 'Indikator', 'Jenis Bukti', 'Judul Dokumen', 'Nama Berkas / Tautan HTTPS', 'Folder Privat Server', 'Status Verifikasi', 'Catatan Admin'];
     const rows = filteredVaultEvidence.map((ev, idx) => [
       idx + 1,
       ev.unitName,
@@ -759,7 +824,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             <div>
               <h2>Tabel Final KPI Terkonsolidasi &amp; Gudang Berkas Unit</h2>
               <span>
-                Rekonsiliasi hasil revisi &amp; konfirmasi seluruh unit kerja pada Periode {latestForm.period} (Versi v{latestForm.version}). Ekspor full Excel/PDF dan unduh semua bukti unit.
+                Rekonsiliasi hasil revisi &amp; konfirmasi seluruh unit kerja pada Periode {latestForm.periodLabel || latestForm.period} (Versi v{latestForm.version ?? latestForm.structureRevision ?? 1}). Ekspor full Excel/PDF dan unduh semua bukti unit.
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -955,14 +1020,18 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                         <button
                           type="button"
                           disabled={savingTransition}
-                          onClick={() => runTransactionalWorkflowAction(
-                            () => {
-                              setRenbangFinalValidation(latestForm.id, false, currentUser, {
-                                note: 'Status pengesahan rekapitulasi periode dibatalkan oleh Admin',
-                              });
-                            },
-                            'Status pengesahan rekapitulasi periode berhasil dibatalkan dan disimpan ke server pusat.',
-                          )}
+                          onClick={() => {
+                            setError('');
+                            setPendingUnlock({
+                              isPeriodUnapprove: true,
+                              formId: latestForm.id,
+                              title: 'Batal Sahkan Rekapitulasi Periode',
+                              message: `Batalkan status pengesahan rekapitulasi final untuk Periode ${latestForm.periodLabel || latestForm.period}? Akses tabel rekapitulasi audit pada akun SPI akan dikunci kembali sampai Admin mengesahkan ulang.`,
+                              confirmLabel: 'Ya, Batal Sahkan Periode',
+                              danger: true,
+                              nextNote: 'Status pengesahan rekapitulasi periode dibatalkan oleh Admin untuk peninjauan ulang.',
+                            });
+                          }}
                           className="ent-btn"
                           style={{ minHeight: '44px', borderColor: '#B91C1C', color: '#B91C1C', background: '#FFFFFF' }}
                         >
@@ -1006,11 +1075,14 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                     type="button"
                     className="ent-btn ent-btn-teal"
                     style={{ minHeight: '44px' }}
-                    disabled={!filteredVaultEvidence.some((ev) => ev.kind === 'file' && hasEvidenceBinary(ev))}
+                    disabled={Boolean(zipProgressLabel) || !filteredVaultEvidence.some((ev) => ev.kind === 'file' && hasEvidenceBinary(ev))}
                     onClick={handleDownloadAllAttachedFiles}
                   >
                     <FolderDown size={14} />
-                    <span>Unduh Semua Berkas PDF/Gambar ({filteredVaultEvidence.filter((ev) => ev.kind === 'file' && hasEvidenceBinary(ev)).length})</span>
+                    <span>
+                      {zipProgressLabel
+                        || `Unduh Arsip ZIP Eviden (${filteredVaultEvidence.filter((ev) => ev.kind === 'file' && hasEvidenceBinary(ev)).length} berkas)`}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1082,7 +1154,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                         </div>
                         {ev.note && (
                           <div style={{ fontSize: '0.68rem', color: ev.status === 'NEEDS_REVISION' ? '#92400E' : '#475569', fontWeight: 600, overflowWrap: 'anywhere' }}>
-                            Catatan PRP: {ev.note}
+                            Catatan Admin: {ev.note}
                           </div>
                         )}
 
@@ -1290,20 +1362,16 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             const em = String(u?.email || '').trim().toLowerCase();
             if (!em) return false;
             if (activeUserEmails.has(em)) return true;
-            const hasSub = Boolean(readUnitSubmission(f.id, em, state));
-            const hasDraft = Boolean(readUnitDraft(f.id, em, state));
-            const hasEv = readUnitEvidence(f.id, em, state).length > 0;
-            return hasSub || hasDraft || hasEv;
+            // Akun yang telah dihapus tidak boleh memunculkan draf hantu di Pusat Review
+            const subRec = readUnitSubmission(f.id, em, state);
+            return Boolean(subRec && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(subRec.status));
           });
           const unitEntries = visibleFormUnits
-            .filter((u) => `${u.name} ${u.email} ${(u.picCodes || []).join(' ')} ${f.period}`.toLowerCase().includes(search.toLowerCase()))
+            .filter((u) => `${u.name} ${u.email} ${(u.picCodes || []).join(' ')} ${f.periodLabel || f.period}`.toLowerCase().includes(search.toLowerCase()))
             .map((u) => {
               const r = readUnitSubmission(f.id, u.email, state);
               const d = readUnitDraft(f.id, u.email, state);
               const evList = readUnitEvidence(f.id, u.email, state);
-              const effectiveStatus = r?.status || (d || evList.length > 0 ? 'DRAFT' : 'EMPTY');
-              if (filter && effectiveStatus !== filter) return null;
-
               const isSpiUnit = u.email?.toLowerCase() === 'spi@itpln.ac.id';
               const assignedCount = getEditableItemsForUser(f, {
                 role: isSpiUnit ? 'spi' : 'kpi_only',
@@ -1312,6 +1380,8 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 picCodes: u.picCodes,
                 unit: u.name,
               }).length;
+              const effectiveStatus = r?.status || (d || evList.length > 0 ? 'DRAFT' : (assignedCount === 0 ? 'COPIC_ONLY' : 'EMPTY'));
+              if (filter && effectiveStatus !== filter) return null;
               const verifiedCount = evList.filter((e) => e.status === 'VERIFIED').length;
               const fileCount = evList.filter((e) => e.kind === 'file').length;
               const linkCount = evList.length - fileCount;
@@ -1347,7 +1417,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
           <section key={f.id} className="inbox-unit-card" style={{ borderBottom: '1px solid #D8E4EA' }}>
             <div style={{ padding: '0.8rem 1.3rem', background: '#F7FAFB', borderBottom: '1px solid #D8E4EA', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
               <h3 style={{ margin: 0, fontSize: '0.84rem', fontWeight: 700, color: '#072534', fontFamily: 'Outfit, sans-serif' }}>
-                {`Periode ${f.period} · Versi v${f.version}`}
+                {`Periode ${f.periodLabel || f.period} · Versi v${f.version ?? f.structureRevision ?? 1}`}
               </h3>
               <span className="ent-badge">
                 {coPicOnlyTotal > 0
@@ -1579,7 +1649,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
         <div className="gov-table-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
           <div>
             <h2>Rekap Audit Trail KPI Terpusat</h2>
-            <span>Jejak aktivitas pengiriman unit, verifikasi bukti dukung, perubahan struktur tabel, dan aturan validasi PRP</span>
+            <span>Jejak aktivitas pengiriman unit, verifikasi bukti dukung, perubahan struktur tabel, dan aturan validasi Admin</span>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             {kpiAuditEntries.length >= 15 && (
@@ -1844,7 +1914,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1.15rem', minWidth: 0 }}>
                   <div className="ent-card" style={{ padding: '1.2rem', minWidth: 0 }}>
                     <label style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.78rem', fontWeight: 700, color: '#334155' }}>
-                      Catatan pemeriksaan &amp; instruksi revisi PRP (berlaku saat meminta revisi, edit langsung, atau menolak)
+                      Catatan pemeriksaan &amp; instruksi revisi Admin untuk {unitDisplayName} (berlaku saat meminta revisi, edit langsung, atau menolak)
                       <textarea
                         name="unit_review_note"
                         className="ent-textarea"
@@ -1920,7 +1990,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                               {status === 'LOCKED' && <Lock size={14} />}
                               {status === 'NEEDS_REVISION' && (isUnapproveBtn ? <Undo2 size={14} /> : <MessageSquareWarning size={14} />)}
                               {status === 'REJECTED' && <X size={14} />}
-                              <span>{actionLabel(record.status, status)}</span>
+                              <span>{savingTransition ? 'Menyimpan ke Server...' : actionLabel(record.status, status)}</span>
                             </button>
                           );
                         })
@@ -2168,7 +2238,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
 
                     {!unitEvidenceList.length && (
                       <p style={{ color: '#475569', fontSize: '0.78rem', margin: 0 }}>
-                        Belum ada bukti capaian yang dilampirkan unit ini. Admin PRP dapat menekan Tambah Bukti atau unggah langsung pada baris tabel di bawah.
+                        Belum ada bukti capaian yang dilampirkan unit ini. Admin dapat menekan Tambah Bukti atau unggah langsung pada baris tabel di bawah.
                       </p>
                     )}
 
@@ -2309,7 +2379,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                     targetEmail,
                                     e.id,
                                     'VERIFIED',
-                                    note.trim() || 'Bukti capaian sesuai dan terverifikasi oleh PRP',
+                                    note.trim() || 'Bukti capaian sesuai dan terverifikasi oleh Admin',
                                     currentUser,
                                   ))}
                                 >
@@ -2498,7 +2568,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                                       });
                                       flushPendingStorePushNow().catch(() => undefined);
                                       setEvActionPanel(null);
-                                      setSavedNotice(`Bukti "${updated.label}" berhasil diedit Admin PRP.`);
+                                      setSavedNotice(`Bukti "${updated.label}" berhasil diedit Admin.`);
                                     })}
                                   >
                                     <Save size={12} /> Simpan Perubahan Bukti
@@ -2608,7 +2678,7 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
             const updated = updateUnitEvidenceByAdmin(fId, em, currentUser, ev.id, finalMeta);
             flushPendingStorePushNow().catch(() => undefined);
             setPreviewDoc({ ...updated, _formId: fId, _email: em });
-            setSavedNotice(`Bukti "${updated.label}" berhasil diperbarui Admin PRP.`);
+            setSavedNotice(`Bukti "${updated.label}" berhasil diperbarui Admin.`);
           },
         } : null}
       />
@@ -2673,16 +2743,18 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                   {error}
                 </div>
               )}
-              {pendingUnlock.isUnapprove && (
+              {(pendingUnlock.isUnapprove || pendingUnlock.isPeriodUnapprove) && (
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginBottom: '1rem', fontSize: '0.76rem', fontWeight: 700, color: '#072534' }}>
-                  Catatan Perbaikan untuk Unit
+                  {pendingUnlock.isPeriodUnapprove ? 'Catatan Pembatalan Pengesahan Rekapitulasi Periode' : 'Catatan Perbaikan untuk Unit'}
                   <textarea
                     name="unlock_unit_note"
                     className="ent-textarea"
                     rows={3}
                     value={pendingUnlock.nextNote || ''}
                     onChange={(e) => setPendingUnlock((prev) => ({ ...prev, nextNote: e.target.value }))}
-                    placeholder="Jelaskan berkas bukti yang perlu diperbaiki..."
+                    placeholder={pendingUnlock.isPeriodUnapprove
+                      ? 'Tuliskan alasan pembatalan pengesahan rekapitulasi periode...'
+                      : 'Jelaskan berkas bukti yang perlu diperbaiki...'}
                   />
                 </label>
               )}
@@ -2708,6 +2780,12 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                     const target = pendingUnlock;
                     const ok = await runTransactionalWorkflowAction(
                       () => {
+                        if (target.isPeriodUnapprove) {
+                          setRenbangFinalValidation(target.formId, false, currentUser, {
+                            note: String(target.nextNote || '').trim() || 'Status pengesahan rekapitulasi periode dibatalkan oleh Admin',
+                          });
+                          return;
+                        }
                         if (target.pendingEdits) {
                           saveUnitKpiByAdmin(target.formId, target.email, currentUser, {
                             values: target.pendingEdits.values,
@@ -2721,16 +2799,18 @@ export default function KPISubmissionInbox({ selected: controlledSelected, onSel
                         }
                         setAdminUnitEdits(null);
                       },
-                      target.isUnapprove
-                        ? `Pengesahan unit ${target.email} berhasil dibatalkan di server pusat dan ditarik dari SPI.`
-                        : `Status unit ${target.email} berhasil tersimpan permanen sebagai ${labels[target.status] || target.status}.`,
+                      target.isPeriodUnapprove
+                        ? 'Status pengesahan rekapitulasi periode berhasil dibatalkan dan disimpan ke server pusat.'
+                        : target.isUnapprove
+                          ? `Pengesahan unit ${target.email} berhasil dibatalkan di server pusat dan ditarik dari SPI.`
+                          : `Status unit ${target.email} berhasil tersimpan permanen sebagai ${labels[target.status] || target.status}.`,
                     );
                     if (ok) {
                       setPendingUnlock(null);
                     }
                   }}
                 >
-                  {pendingUnlock.isUnapprove ? <Undo2 size={14} /> : pendingUnlock.danger ? <X size={14} /> : <Check size={14} />}
+                  {(pendingUnlock.isUnapprove || pendingUnlock.isPeriodUnapprove) ? <Undo2 size={14} /> : pendingUnlock.danger ? <X size={14} /> : <Check size={14} />}
                   <span>{savingTransition ? 'Menyimpan ke Server...' : (pendingUnlock.confirmLabel || 'Ya, Lanjutkan')}</span>
                 </button>
               </div>

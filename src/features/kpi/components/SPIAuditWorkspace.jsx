@@ -47,7 +47,11 @@ import {
   verifyEvidenceLinkLocally,
 } from '../../../lib/reportClient';
 import { getAccessToken, saveSpiInspectionViaBackend } from '../../../lib/realtimeSync';
-import { downloadProtectedEvidenceFile, hasEvidenceBinary } from '../../../lib/evidenceClient';
+import {
+  downloadProtectedEvidenceFile,
+  downloadEvidenceBundleAsZip,
+  hasEvidenceBinary,
+} from '../../../lib/evidenceClient';
 import KPIDataEntrySheet, { EvidencePreviewModal } from './KPIDataEntrySheet';
 
 function escapeHtml(value, isExcel = false) {
@@ -145,6 +149,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
   const [savingSpiIndicatorId, setSavingSpiIndicatorId] = useState('');
   const [editingSpiNoteRowId, setEditingSpiNoteRowId] = useState('');
   const [spiNoteDraft, setSpiNoteDraft] = useState('');
+  const [zipDownloadLabel, setZipDownloadLabel] = useState('');
 
   const localPeriod = onPeriodChange
     ? String(period || '2026')
@@ -358,7 +363,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     }
   };
 
-  const handleUpdateSpiInspection = async (row, nextStatus, nextNote = row?.spiAuditNote || '') => {
+  const handleUpdateSpiInspection = async (row, nextStatus, nextNote = row?.spiAuditNote || '', { noteOnly = false } = {}) => {
     if (!row || !periodForm) return false;
     if (currentUser?.role !== 'spi') {
       setActionError('Hanya akun Auditor SPI yang berwenang menetapkan Status Pemeriksaan SPI.');
@@ -368,13 +373,14 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     setActionNotice('');
     setSavingSpiIndicatorId(row.id);
     try {
-      const statusLabel = SPI_STATUS_META[nextStatus]?.label || nextStatus;
+      const effectiveStatus = nextStatus === 'MENUNGGU_ADMIN' ? 'BELUM_DIPERIKSA' : nextStatus;
+      const statusLabel = SPI_STATUS_META[effectiveStatus]?.label || effectiveStatus;
       if (getAccessToken()) {
         const res = await saveSpiInspectionViaBackend({
           formId: periodForm.id,
           period: periodForm.period || localPeriod,
           indicatorId: row.id,
-          verificationStatus: nextStatus,
+          verificationStatus: effectiveStatus,
           auditNote: nextNote,
         });
         if (!res?.ok) {
@@ -385,13 +391,22 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           periodForm.id,
           periodForm.period || localPeriod,
           row.id,
-          { verificationStatus: nextStatus, auditNote: nextNote },
+          { verificationStatus: effectiveStatus, auditNote: nextNote },
           currentUser,
         );
       }
       setTick((t) => t + 1);
       setEditingSpiNoteRowId('');
-      setActionNotice(`Status pemeriksaan SPI indikator ${row.code} ditetapkan menjadi "${statusLabel}".`);
+      if (noteOnly) {
+        const cleanNote = String(nextNote || '').trim();
+        setActionNotice(
+          cleanNote
+            ? `Catatan pemeriksaan SPI indikator ${row.code} berhasil disimpan (status tetap "${statusLabel}").`
+            : `Catatan pemeriksaan SPI indikator ${row.code} berhasil dihapus (status tetap "${statusLabel}").`,
+        );
+      } else {
+        setActionNotice(`Status pemeriksaan SPI indikator ${row.code} ditetapkan menjadi "${statusLabel}".`);
+      }
       return true;
     } catch (err) {
       setActionError(err?.message || 'Gagal memperbarui Status Pemeriksaan SPI.');
@@ -632,17 +647,37 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     }
   };
 
-  const handleDownloadAllEvidenceFiles = () => {
+  const handleDownloadAllEvidenceFiles = async () => {
+    if (zipDownloadLabel) return;
     if (!downloadableFiles.length) {
       setActionNotice(
         'Belum ada berkas PDF atau gambar unggahan lokal dari unit yang telah disahkan Admin pada periode ini.',
       );
       return;
     }
-    downloadableFiles.forEach((ev, idx) => {
-      window.setTimeout(() => triggerEvidenceDownload(ev), idx * 180);
-    });
-    setActionNotice(`Mengunduh ${downloadableFiles.length} berkas bukti dukung tervalidasi secara berurutan.`);
+    setActionError('');
+    setZipDownloadLabel(`Mengemas ${downloadableFiles.length} berkas ke arsip ZIP...`);
+    try {
+      const res = await downloadEvidenceBundleAsZip({
+        files: downloadableFiles,
+        allEvidence: allBoardEvidence,
+        period: periodForm?.periodLabel || periodForm?.period || localPeriod || '2026',
+        scopeLabel: picFilter !== 'ALL' ? `SPI-Eviden-${picFilter}` : 'SPI-Eviden-Tervalidasi',
+        filters: {
+          picCode: picFilter || 'ALL',
+        },
+        onProgress: (p) => {
+          if (p?.label) setZipDownloadLabel(p.label);
+        },
+      });
+      setActionNotice(
+        `Arsip ZIP "${res.filename}" berhasil diunduh (${res.fileCount} berkas bukti tervalidasi + MANIFEST_EVIDEN.csv).`,
+      );
+    } catch (err) {
+      setActionError(err?.message || 'Gagal mengemas berkas eviden ke dalam arsip ZIP.');
+    } finally {
+      setZipDownloadLabel('');
+    }
   };
 
   useEffect(() => {
@@ -725,9 +760,15 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
             <Download size={15} />
             <span>Manifest Eviden (.csv)</span>
           </button>
-          <button type="button" className="ent-btn" style={{ minHeight: '44px' }} onClick={handleDownloadAllEvidenceFiles}>
+          <button
+            type="button"
+            className="ent-btn"
+            style={{ minHeight: '44px' }}
+            disabled={Boolean(zipDownloadLabel)}
+            onClick={handleDownloadAllEvidenceFiles}
+          >
             <FolderDown size={15} />
-            <span>Unduh Berkas Eviden ({downloadableFiles.length})</span>
+            <span>{zipDownloadLabel || `Unduh Berkas Eviden (.zip · ${downloadableFiles.length})`}</span>
           </button>
         </div>
       </div>
@@ -1155,8 +1196,9 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                                     disabled={savingSpiIndicatorId === row.id}
                                     onClick={() => handleUpdateSpiInspection(
                                       row,
-                                      row.spiStatusMeta.code === 'BELUM_DIPERIKSA' ? 'SESUAI_BUKTI' : row.spiStatusMeta.code,
+                                      row.spiStatusMeta.code === 'MENUNGGU_ADMIN' ? 'BELUM_DIPERIKSA' : row.spiStatusMeta.code,
                                       spiNoteDraft,
+                                      { noteOnly: true },
                                     )}
                                   >
                                     Simpan
