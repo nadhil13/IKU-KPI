@@ -52,6 +52,7 @@ import {
   validateEvidenceFileSelection,
 } from '../../../lib/evidenceClient';
 import {
+  bootstrapFromBackend,
   cancelPendingStorePush,
   dispatchEmailAuditViaBackend,
   fetchAuditFromBackend,
@@ -188,20 +189,14 @@ export default function KPISubmissionInbox({
   }, [onSelect, currentUserEmail]);
 
   useEffect(() => {
+    // subscribeKpiWorkflow sudah mencakup prp-kpi-workflow-updated, prp-admin-updated, dan storage
     const offWorkflow = subscribeKpiWorkflow(() => {
       if (transactionalBusyRef.current) return;
       setState(readKpiWorkflow());
       setAuditTick((n) => n + 1);
     });
-    const onAdmin = () => {
-      if (transactionalBusyRef.current) return;
-      setState(readKpiWorkflow());
-      setAuditTick((n) => n + 1);
-    };
-    window.addEventListener('prp-admin-updated', onAdmin);
     return () => {
       offWorkflow();
-      window.removeEventListener('prp-admin-updated', onAdmin);
     };
   }, []);
 
@@ -359,8 +354,9 @@ export default function KPISubmissionInbox({
   };
 
   // Jalur tulis transaksional untuk status kritis (Sahkan / Kunci Final / Revisi / Tolak / Batal Sahkan / Validasi Final):
-  // Status baru dan email audit hanya dikonfirmasi SETELAH penyimpanan persisten di server mengembalikan 200 OK.
-  const runTransactionalWorkflowAction = async (mutationFn, successMessage) => {
+  // Status baru dan email audit hanya dikonfirmasi SETELAH penyimpanan persisten di server mengembalikan 200 OK
+  // atau terverifikasi sudah ter-commit di server saat terjadi timeout jaringan sisi klien.
+  const runTransactionalWorkflowAction = async (mutationFn, successMessage, { verifyCommitted } = {}) => {
     setError('');
     setSavedNotice('');
     if (!currentUser) {
@@ -374,25 +370,48 @@ export default function KPISubmissionInbox({
     const snapshot = captureWorkflowMutationSnapshot();
     try {
       await mutationFn();
+      // Perbarui Daftar Kedua & Panel Konsolidasi serentak dengan Daftar Pertama agar tidak pernah tertinggal
+      setState(readKpiWorkflow());
       if (getAccessToken()) {
         const pushRes = await Promise.race([
           flushPendingStorePushNow(),
           new Promise((resolve) => setTimeout(() => resolve({
             ok: false,
             outcome: 'timeout',
-            error: 'Waktu tunggu penyimpanan ke server pusat habis. Silakan coba ulang.',
-          }), 22000)),
+            error: 'Waktu tunggu penyimpanan ke server pusat habis. Memeriksa status terakhir di server...',
+          }), 28000)),
         ]);
         if (!pushRes?.ok) {
-          clearPendingDeferredEmails();
-          cancelPendingStorePush(['prp_kpi_distribution_v1', 'prp_notifications_v1', 'prp_email_outbox_v1']);
-          restoreWorkflowMutationSnapshot(snapshot);
-          transactionalBusyRef.current = false;
-          setState(readKpiWorkflow());
-          setError(
-            `Gagal menyimpan perubahan secara persisten di server pusat: ${pushRes?.error || 'Koneksi atau penyimpanan jarak jauh gagal.'} Status belum berubah; silakan coba ulang.`,
-          );
-          return false;
+          // Bila timeout atau gangguan respons (status 0 / 503), rekonsiliasi dengan server terlebih dahulu
+          // sebelum menampilkan galat agar mutasi yang sebenarnya sudah tersimpan tidak memunculkan banner keliru.
+          const isAmbiguousTransport = pushRes?.outcome === 'timeout'
+            || pushRes?.outcome === 'retry'
+            || pushRes?.status === 0
+            || pushRes?.status === 503;
+          let confirmedOnServer = false;
+          if (isAmbiguousTransport && typeof verifyCommitted === 'function') {
+            cancelPendingStorePush(['prp_kpi_distribution_v1', 'prp_notifications_v1', 'prp_email_outbox_v1']);
+            const synced = await bootstrapFromBackend({ force: true }).catch(() => false);
+            if (synced) {
+              try {
+                confirmedOnServer = Boolean(verifyCommitted(readKpiWorkflow()));
+              } catch {
+                confirmedOnServer = false;
+              }
+            }
+          }
+          if (!confirmedOnServer) {
+            clearPendingDeferredEmails();
+            cancelPendingStorePush(['prp_kpi_distribution_v1', 'prp_notifications_v1', 'prp_email_outbox_v1']);
+            restoreWorkflowMutationSnapshot(snapshot);
+            transactionalBusyRef.current = false;
+            setState(readKpiWorkflow());
+            setAuditTick((n) => n + 1);
+            setError(
+              `Gagal menyimpan perubahan secara persisten di server pusat: ${pushRes?.error || 'Koneksi atau penyimpanan jarak jauh gagal.'} Status belum berubah; silakan coba ulang.`,
+            );
+            return false;
+          }
         }
       }
       const pendingEmails = takePendingDeferredEmails();
@@ -417,6 +436,7 @@ export default function KPISubmissionInbox({
       restoreWorkflowMutationSnapshot(snapshot);
       transactionalBusyRef.current = false;
       setState(readKpiWorkflow());
+      setAuditTick((n) => n + 1);
       setError(err?.message || 'Gagal memperbarui status pengajuan KPI.');
       return false;
     } finally {
@@ -430,7 +450,9 @@ export default function KPISubmissionInbox({
     const statuses = integratedBoard.unitStatuses || [];
     const submittedCount = statuses.filter((u) => u.status === 'SUBMITTED').length;
     const approvedCount = statuses.filter((u) => u.status === 'APPROVED' || u.status === 'LOCKED').length;
-    const draftCount = statuses.filter((u) => u.status === 'DRAFT' || u.status === 'NEEDS_REVISION').length;
+    const revisionCount = statuses.filter((u) => u.status === 'NEEDS_REVISION').length;
+    const rejectedCount = statuses.filter((u) => u.status === 'REJECTED').length;
+    const draftCount = statuses.filter((u) => u.status === 'DRAFT').length;
     const totalEvidence = statuses.reduce((sum, u) => sum + u.evidenceCount, 0);
     const verifiedEvidence = statuses.reduce((sum, u) => sum + u.verifiedEvidenceCount, 0);
     let belowTargetCount = 0;
@@ -450,6 +472,8 @@ export default function KPISubmissionInbox({
     return {
       submittedCount,
       approvedCount,
+      revisionCount,
+      rejectedCount,
       draftCount,
       totalEvidence,
       verifiedEvidence,
@@ -941,7 +965,9 @@ export default function KPISubmissionInbox({
           >
             <div style={{ paddingLeft: '0.75rem', borderLeft: '2px solid #094E68' }}>
               <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                {resolvedBoardMode === 'confirmed' ? 'Skor Final Terkonfirmasi' : 'Skor Institusi (Progres Live)'}
+                {resolvedBoardMode === 'confirmed'
+                  ? (latestForm?.renbangExplicitlyLocked ? 'Skor Rekapitulasi SPI (Dikunci Admin)' : 'Skor Final Terkonfirmasi')
+                  : 'Skor Institusi (Progres Live)'}
               </div>
               <div style={{ fontSize: '1.35rem', fontWeight: 800, fontFamily: 'Outfit, sans-serif', color: '#072534', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}>
                 {`${formatIndonesianNumber(activeBoard.totalScore, 2)} `}
@@ -949,11 +975,16 @@ export default function KPISubmissionInbox({
                   / {formatIndonesianNumber(activeBoard.maxPositiveScore ?? computeKpiMaxPositiveScore(latestForm.sections), 0)} Poin
                 </span>
               </div>
+              {resolvedBoardMode === 'confirmed' && latestForm?.renbangExplicitlyLocked && integratedBoard && (
+                <div style={{ fontSize: '0.7rem', fontWeight: 600, color: '#92400E', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}>
+                  Progres per-unit: {formatIndonesianNumber(integratedBoard.totalScore, 2)} / {formatIndonesianNumber(integratedBoard.maxPositiveScore ?? computeKpiMaxPositiveScore(latestForm.sections), 0)} (rekap SPI ditahan)
+                </div>
+              )}
             </div>
 
             <div style={{ paddingLeft: '0.75rem', borderLeft: '2px solid #D8E4EA' }}>
               <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                Cakupan Indikator ({resolvedBoardMode === 'confirmed' ? 'Final' : 'Live'})
+                Cakupan Indikator ({resolvedBoardMode === 'confirmed' ? (latestForm?.renbangExplicitlyLocked ? 'Rekap Dikunci' : 'Final') : 'Live'})
               </div>
               <div style={{ fontSize: '1.35rem', fontWeight: 800, fontFamily: 'Outfit, sans-serif', color: '#094E68', marginTop: '0.2rem', fontVariantNumeric: 'tabular-nums' }}>
                 {activeBoard.filledIndicatorCount} / {activeBoard.totalIndicatorCount} <span style={{ fontSize: '0.82rem', color: '#475569', fontWeight: 600 }}>Baris</span>
@@ -965,7 +996,7 @@ export default function KPISubmissionInbox({
                 Status Pengajuan Unit PIC
               </div>
               <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#072534', marginTop: '0.35rem', lineHeight: 1.45 }}>
-                {boardMetrics.submittedCount} Menunggu Review · {boardMetrics.approvedCount} Terkonfirmasi · {boardMetrics.draftCount} Draft
+                {boardMetrics.submittedCount} Menunggu Review · {boardMetrics.approvedCount} Terkonfirmasi · {boardMetrics.revisionCount} Perlu Revisi · {boardMetrics.draftCount} Draft{boardMetrics.rejectedCount > 0 ? ` · ${boardMetrics.rejectedCount} Ditolak` : ''}
               </div>
             </div>
 
@@ -1014,20 +1045,26 @@ export default function KPISubmissionInbox({
                         {hasBulkValidation ? <CheckCircle2 size={14} /> : <Lock size={14} />}
                         {renbangStatus.isValidated100
                           ? 'Status Pengesahan Final Admin: Tervalidasi 100%'
-                          : renbangStatus.renbangValidatedFinal
-                            ? 'Status Pengesahan Admin: Pengajuan Terkirim Disahkan (Parsial)'
-                            : 'Status Pengesahan Final Admin: Dalam Proses Konsolidasi'}
+                          : renbangStatus.renbangExplicitlyLocked
+                            ? 'Status Pengesahan Final Admin: Rekapitulasi Periode Dibatalkan (Dikunci dari SPI)'
+                            : renbangStatus.renbangValidatedFinal
+                              ? 'Status Pengesahan Admin: Pengajuan Terkirim Disahkan (Parsial)'
+                              : 'Status Pengesahan Final Admin: Dalam Proses Konsolidasi'}
                       </span>
                       <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#072534', fontVariantNumeric: 'tabular-nums' }}>
-                        {`· Progres pengesahan PIC Utama: ${renbangStatus.validatedUnits}/${renbangStatus.totalUnits} Unit (${renbangStatus.progressPercent}%)`}
+                        {renbangStatus.renbangExplicitlyLocked
+                          ? `· Persetujuan per-unit: ${renbangStatus.validatedUnits}/${renbangStatus.totalUnits} Unit (Rekap SPI dikunci)`
+                          : `· Progres pengesahan PIC Utama: ${renbangStatus.validatedUnits}/${renbangStatus.totalUnits} Unit (${renbangStatus.progressPercent}%)`}
                       </span>
                     </div>
                     <span style={{ fontSize: '0.75rem', color: '#334155' }}>
                       {renbangStatus.isValidated100
                         ? 'Seluruh pengajuan KPI periode ini telah disahkan Admin. Data tervalidasi dan bukti dukung telah diteruskan ke akun SPI.'
-                        : renbangStatus.renbangValidatedFinal
-                          ? `Seluruh pengajuan yang sudah masuk (${renbangStatus.validatedUnits} dari ${renbangStatus.totalUnits} unit) telah disahkan dan diteruskan ke SPI. ${renbangStatus.pendingUnits} unit lainnya belum mengirim.`
-                          : 'Hanya unit yang sudah disahkan Admin yang tampil di akun SPI. Gunakan tombol Batal Sahkan jika ada unit yang perlu memperbaiki berkas.'}
+                        : renbangStatus.renbangExplicitlyLocked
+                          ? 'Persetujuan per-unit dan kunci final tetap tersimpan, tetapi tabel rekapitulasi audit SPI dikunci kembali hingga Admin mengesahkan ulang periode.'
+                          : renbangStatus.renbangValidatedFinal
+                            ? `Seluruh pengajuan yang sudah masuk (${renbangStatus.validatedUnits} dari ${renbangStatus.totalUnits} unit) telah disahkan dan diteruskan ke SPI. ${renbangStatus.pendingUnits} unit lainnya belum mengirim.`
+                            : 'Hanya unit yang sudah disahkan Admin yang tampil di akun SPI. Gunakan tombol Batal Sahkan jika ada unit yang perlu memperbaiki berkas.'}
                     </span>
                   </div>
 
@@ -1045,6 +1082,12 @@ export default function KPISubmissionInbox({
                               });
                             },
                             'Seluruh pengajuan terkirim berhasil disahkan dan disimpan ke server pusat.',
+                            {
+                              verifyCommitted: (wf) => {
+                                const targetF = wf?.forms?.find((f) => f.id === latestForm.id);
+                                return Boolean(targetF && targetF.renbangValidatedFinal && !targetF.renbangExplicitlyLocked);
+                              },
+                            },
                           )}
                           className="ent-btn ent-btn-teal"
                           style={{ minHeight: '44px' }}
@@ -1852,6 +1895,9 @@ export default function KPISubmissionInbox({
               setAdminUnitEdits(null);
             },
             `Status unit ${unitDisplayName} berhasil diperbarui dan tersimpan permanen sebagai ${labels[status] || status}.`,
+            {
+              verifyCommitted: (wf) => readUnitSubmission(form.id, targetEmail, wf)?.status === status,
+            },
           );
         };
 
@@ -2134,6 +2180,12 @@ export default function KPISubmissionInbox({
                                   }
                                 },
                                 `${pendingCount} bukti capaian unit berhasil diverifikasi sekaligus dan tersimpan ke server pusat.`,
+                                {
+                                  verifyCommitted: (wf) => {
+                                    const evList = readUnitEvidence(form.id, targetEmail, wf);
+                                    return evList.length > 0 && evList.every((e) => (e.status || 'PENDING') === 'VERIFIED');
+                                  },
+                                },
                               );
                             }}
                           >
@@ -2873,6 +2925,15 @@ export default function KPISubmissionInbox({
                         : target.isUnapprove
                           ? `Pengesahan unit ${target.email} berhasil dibatalkan di server pusat dan ditarik dari SPI.`
                           : `Status unit ${target.email} berhasil tersimpan permanen sebagai ${labels[target.status] || target.status}.`,
+                      {
+                        verifyCommitted: (wf) => {
+                          if (target.isPeriodUnapprove) {
+                            return Boolean(wf?.forms?.find((f) => f.id === target.formId)?.renbangExplicitlyLocked);
+                          }
+                          const expectedStatus = target.isUnapprove ? 'NEEDS_REVISION' : target.status;
+                          return readUnitSubmission(target.formId, target.email, wf)?.status === expectedStatus;
+                        },
+                      },
                     );
                     if (ok) {
                       setPendingUnlock(null);

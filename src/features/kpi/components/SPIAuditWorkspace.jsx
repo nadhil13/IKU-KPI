@@ -780,8 +780,10 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
               <span>·</span>
               <span>
                 Pengesahan Admin:{' '}
-                <strong style={{ color: renbangValidation.validatedUnits > 0 ? '#166534' : '#92400E', fontWeight: 800 }}>
-                  {renbangValidation.validatedUnits}/{renbangValidation.totalUnits} UNIT DISAHKAN ({renbangValidation.progressPercent}%)
+                <strong style={{ color: renbangValidation.renbangExplicitlyLocked ? '#92400E' : (renbangValidation.validatedUnits > 0 ? '#166534' : '#92400E'), fontWeight: 800 }}>
+                  {renbangValidation.renbangExplicitlyLocked
+                    ? `0/${renbangValidation.totalUnits} UNIT DISAHKAN (0% · Rekap Dikunci Admin)`
+                    : `${renbangValidation.validatedUnits}/${renbangValidation.totalUnits} UNIT DISAHKAN (${renbangValidation.progressPercent}%)`}
                 </strong>
               </span>
               <span>·</span>

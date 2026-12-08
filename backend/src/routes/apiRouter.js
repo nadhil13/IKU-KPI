@@ -104,6 +104,9 @@ import {
   validateAndMergeKpiWorkflowForUnit,
   syncActiveFormWithPublishedSections,
   ensureKpiFormsForActivePeriods,
+  pruneDeletedPeriodFormsFromWorkflow,
+  doesServerFormMatchPeriodObj,
+  evaluateRenbangValidationForForm,
   filterKpiWorkflowForCaller,
   canCallerEditKpiRow,
 } from '../modules/kpi/kpiAccessPolicy.js';
@@ -330,24 +333,30 @@ function checkPeriodClosedForUnitWrite(periodLabel = '') {
   return { closed: false };
 }
 
-function checkPeriodArchivedForSpi(periodLabel = '') {
-  const target = String(periodLabel || '').trim();
+function checkPeriodArchivedForSpi(periodCandidates = '') {
+  const rawTokens = Array.isArray(periodCandidates) ? periodCandidates : [periodCandidates];
+  const tokens = [...new Set(rawTokens.map((v) => String(v || '').trim()).filter(Boolean))];
+  if (tokens.length === 0) return { archived: false };
   const periodsRaw = readKvStore('prp_periods', []).value;
   const periods = Array.isArray(periodsRaw) ? periodsRaw : [];
-  const targetLower = target.toLowerCase();
-  const targetYears = target.match(/\b(20\d{2})\b/g) || [];
   const matched = periods.find((p) => {
     const pId = String(p?.id || '').trim().toLowerCase();
     const pLabel = String(p?.label || '').trim().toLowerCase();
     if (!pId && !pLabel) return false;
-    if (targetLower && (pId === targetLower || pLabel === targetLower)) return true;
-    if (targetYears.length > 0 && targetYears.length === 1 && pId === targetYears[0]) return true;
-    return false;
+    const pIdYear = pId.match(/^per-(20\d{2})$/i)?.[1] || '';
+    return tokens.some((tok) => {
+      const tokLower = tok.toLowerCase();
+      if (pId === tokLower || pLabel === tokLower) return true;
+      if (pIdYear && tokLower === pIdYear) return true;
+      const tokYears = tokLower.match(/\b(20\d{2})\b/g) || [];
+      if (tokYears.length === 1 && (pId === tokYears[0] || pIdYear === tokYears[0])) return true;
+      return false;
+    });
   });
-  if (matched && (matched.status === 'Archived' || matched.inputOpen === false)) {
+  if (matched && (matched.status !== 'Active' || matched.inputOpen === false)) {
     return {
       archived: true,
-      reason: `Periode ${matched.label || matched.id} berstatus Arsip / Terkunci sehingga status pemeriksaan SPI tidak dapat diubah.`,
+      reason: `Periode ${matched.label || matched.id} berstatus ${matched.status === 'Draft' ? 'Draft / Belum Aktif' : 'Arsip / Terkunci'} sehingga status pemeriksaan SPI tidak dapat diubah.`,
     };
   }
   return { archived: false };
@@ -2796,7 +2805,8 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 400, { ok: false, error: 'Identitas indikator wajib diisi.' });
         return true;
       }
-      const auditNote = String(body.auditNote ?? '').trim().slice(0, 500);
+      const hasAuditNoteField = Object.prototype.hasOwnProperty.call(body, 'auditNote');
+      const rawAuditNoteInput = hasAuditNoteField ? String(body.auditNote ?? '').trim().slice(0, 500) : null;
 
       const wf = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {} }).value || {};
       const forms = Array.isArray(wf.forms) ? wf.forms : [];
@@ -2804,21 +2814,24 @@ export async function handleApiRequest(req, res) {
       const reqPeriod = String(body.period || '').trim();
       const targetForm = reqFormId
         ? (forms.find((f) => String(f?.id || '') === reqFormId) || null)
-        : (
-          forms.find((f) => reqPeriod && (
-            String(f?.periodId || '').trim() === reqPeriod
-            || String(f?.period || '').trim() === reqPeriod
-            || String(f?.periodLabel || '').trim() === reqPeriod
-          ))
-          || forms[forms.length - 1]
-          || null
-        );
+        : (reqPeriod
+          ? (forms.find((f) => (
+            String(f?.periodId || '').trim().toLowerCase() === reqPeriod.toLowerCase()
+            || String(f?.period || '').trim().toLowerCase() === reqPeriod.toLowerCase()
+            || String(f?.periodLabel || '').trim().toLowerCase() === reqPeriod.toLowerCase()
+          )) || null)
+          : (forms[forms.length - 1] || null));
       if (!targetForm) {
         sendJson(res, 404, { ok: false, error: 'Formulir evaluasi KPI periode target tidak ditemukan.' });
         return true;
       }
 
-      const archivedCheck = checkPeriodArchivedForSpi(targetForm.periodId || targetForm.period || reqPeriod);
+      const archivedCheck = checkPeriodArchivedForSpi([
+        targetForm.periodId,
+        targetForm.period,
+        targetForm.periodLabel,
+        reqPeriod,
+      ]);
       if (archivedCheck.archived) {
         sendJson(res, 403, {
           ok: false,
@@ -2828,8 +2841,12 @@ export async function handleApiRequest(req, res) {
       }
 
       // Bila hanya menyimpan catatan tanpa mengirim status baru, pertahankan status pemeriksaan SPI saat ini (default BELUM_DIPERIKSA)
+      // dan bila auditNote tidak disertakan pada payload, pertahankan catatan SPI yang sudah tersimpan.
       const existingSpiItems = readSpiAuditRecords()?.byForm?.[targetForm.id]?.items || {};
       const existingStatus = String(existingSpiItems[indicatorId]?.verificationStatus || 'BELUM_DIPERIKSA').trim().toUpperCase();
+      const auditNote = hasAuditNoteField
+        ? rawAuditNoteInput
+        : String(existingSpiItems[indicatorId]?.auditNote ?? '').trim().slice(0, 500);
       const verificationStatus = rawStatusInput || (ALLOWED_SPI_INSPECTION_STATUSES.has(existingStatus) ? existingStatus : 'BELUM_DIPERIKSA');
       if (!ALLOWED_SPI_INSPECTION_STATUSES.has(verificationStatus)) {
         sendJson(res, 400, {
@@ -2876,7 +2893,6 @@ export async function handleApiRequest(req, res) {
       };
 
       let hasApprovedDataForIndicator = false;
-      let hasUnlockedApprovedContributor = false;
       let hasLockedContributor = false;
 
       for (const [entryKey, subVal] of Object.entries(wf.submissions || {})) {
@@ -2884,6 +2900,10 @@ export async function handleApiRequest(req, res) {
         if (!['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
         const cand = resolveCandidateForEntryKey(entryKey, subVal);
         if (!canCallerEditKpiRow(targetItem, cand)) continue;
+        // Jika unit PIC utama pemilik indikator telah dikunci final (LOCKED), indikator wajib terkunci bahkan bila nilainya diisi lewat override Admin
+        if (subVal.status === 'LOCKED') {
+          hasLockedContributor = true;
+        }
         const vals = subVal.values || {};
         const hasVal = [...subKeysForItem].some((sk) => vals[sk] !== undefined && vals[sk] !== null && String(vals[sk]).trim() !== '');
         const evList = Array.isArray(wf.evidence?.[entryKey]) ? wf.evidence[entryKey] : [];
@@ -2891,36 +2911,32 @@ export async function handleApiRequest(req, res) {
         if (!hasVal && !hasEv) continue;
 
         hasApprovedDataForIndicator = true;
-        if (subVal.status === 'LOCKED') {
-          hasLockedContributor = true;
-        } else if (subVal.status === 'APPROVED') {
-          hasUnlockedApprovedContributor = true;
-        }
       }
 
+      const formValidationSummary = evaluateRenbangValidationForForm(targetForm, wf);
+      const canUseAdminOverridesForSpi = Boolean(
+        (targetForm.renbangValidatedFinal || formValidationSummary.isValidated100) && !targetForm.renbangExplicitlyLocked,
+      );
       const adminOvrVals = wf.adminOverrides?.[targetForm.id]?.values || {};
-      const hasAdminOverrideData = [...subKeysForItem].some(
+      const hasAdminOverrideData = canUseAdminOverridesForSpi && [...subKeysForItem].some(
         (sk) => adminOvrVals[sk] !== undefined && adminOvrVals[sk] !== null && String(adminOvrVals[sk]).trim() !== '',
       );
       if (hasAdminOverrideData) {
         hasApprovedDataForIndicator = true;
-        if (!hasLockedContributor) {
-          hasUnlockedApprovedContributor = true;
-        }
+      }
+
+      if (hasLockedContributor) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Status pemeriksaan SPI tidak dapat diubah karena unit pemilik indikator telah dikunci final (LOCKED) oleh Admin.',
+        });
+        return true;
       }
 
       if (!hasApprovedDataForIndicator) {
         sendJson(res, 403, {
           ok: false,
           error: 'Status pemeriksaan SPI hanya dapat ditetapkan pada indikator yang sudah disahkan Admin.',
-        });
-        return true;
-      }
-
-      if (hasLockedContributor && !hasUnlockedApprovedContributor) {
-        sendJson(res, 403, {
-          ok: false,
-          error: 'Status pemeriksaan SPI tidak dapat diubah karena unit pemilik indikator telah dikunci final (LOCKED) oleh Admin.',
         });
         return true;
       }
@@ -3122,7 +3138,7 @@ export async function handleApiRequest(req, res) {
           const cleanedNotifs = existingNotifs.filter((n) => {
             if (!n || typeof n !== 'object') return false;
             const kind = String(n.kind || '').toUpperCase();
-            if (kind === 'BROADCAST') return true;
+            if (kind === 'BROADCAST' || kind === 'BROADCAST_ACK') return true;
             if (n.meta?.formId && String(n.meta.formId) === targetFormId) return false;
             const notifPeriod = String(n.period || n.meta?.period || '').trim().toLowerCase();
             if (
@@ -3486,6 +3502,9 @@ export async function handleApiRequest(req, res) {
                 }
               });
             }
+            const previousPeriodsForSync = storeKey === 'prp_periods'
+              ? readKvStore('prp_periods', []).value
+              : null;
             const result = writeKvStore(storeKey, valueToPersist, caller.email);
             if (result.changed) {
               updatedKeys.push(storeKey);
@@ -3502,19 +3521,35 @@ export async function handleApiRequest(req, res) {
                 }
               }
             }
-            // Pastikan setiap periode berstatus Active langsung memiliki formulir distribusi KPI aktif untuk seluruh PIC unit
-            if (storeKey === 'prp_periods' && Array.isArray(valueToPersist) && !incomingStores.prp_kpi_distribution_v1) {
-              const existingWorkflow = readKvStore('prp_kpi_distribution_v1', null).value;
-              const currentKpiConfig = readKvStore('prp_kpi_config', null).value;
-              const provisionedWorkflow = ensureKpiFormsForActivePeriods(
-                existingWorkflow,
+            // Pastikan periode terhapus dibersihkan dari prp_kpi_distribution_v1 DAN periode Active memiliki formulir aktif
+            if (storeKey === 'prp_periods' && Array.isArray(valueToPersist)) {
+              let workingWorkflow = readKvStore('prp_kpi_distribution_v1', null).value;
+              let workflowMutatedByPeriods = false;
+              const prunedWorkflow = pruneDeletedPeriodFormsFromWorkflow(
+                workingWorkflow,
+                Array.isArray(previousPeriodsForSync) ? previousPeriodsForSync : [],
                 valueToPersist,
-                currentKpiConfig,
-                listAllUsers(),
-                caller.email,
               );
-              if (provisionedWorkflow) {
-                const wfRes = writeKvStore('prp_kpi_distribution_v1', provisionedWorkflow, caller.email);
+              if (prunedWorkflow) {
+                workingWorkflow = prunedWorkflow;
+                workflowMutatedByPeriods = true;
+              }
+              if (!incomingStores.prp_kpi_distribution_v1) {
+                const currentKpiConfig = readKvStore('prp_kpi_config', null).value;
+                const provisionedWorkflow = ensureKpiFormsForActivePeriods(
+                  workingWorkflow,
+                  valueToPersist,
+                  currentKpiConfig,
+                  listAllUsers(),
+                  caller.email,
+                );
+                if (provisionedWorkflow) {
+                  workingWorkflow = provisionedWorkflow;
+                  workflowMutatedByPeriods = true;
+                }
+              }
+              if (workflowMutatedByPeriods && workingWorkflow) {
+                const wfRes = writeKvStore('prp_kpi_distribution_v1', workingWorkflow, caller.email);
                 if (wfRes.changed && !updatedKeys.includes('prp_kpi_distribution_v1')) {
                   updatedKeys.push('prp_kpi_distribution_v1');
                 }
@@ -3625,11 +3660,14 @@ export async function handleApiRequest(req, res) {
                     }
                     return incForm;
                   });
-                  // Pertahankan form historis periode lain di server yang tidak ada di payload masuk (letakkan sebelum form aktif terbaru)
+                  // Pertahankan form historis periode lain di server yang masih terdaftar di prp_periods (tidak menghidupkan kembali periode terhapus)
+                  const activePeriodsList = readKvStore('prp_periods', []).value;
+                  const hasPeriodRegistry = Array.isArray(activePeriodsList) && activePeriodsList.length > 0;
                   const preservedHistorical = existingForms.filter(
                     (ef) => ef?.id
                       && !fullResetFormIds.has(String(ef.id))
-                      && !reconciledForms.some((rf) => String(rf?.id) === String(ef.id) || samePeriodForm(rf, ef)),
+                      && !reconciledForms.some((rf) => String(rf?.id) === String(ef.id) || samePeriodForm(rf, ef))
+                      && (!hasPeriodRegistry || !ef.periodId || activePeriodsList.some((p) => doesServerFormMatchPeriodObj(ef, p))),
                   );
                   reconciledForms = [...preservedHistorical, ...reconciledForms];
                 }
@@ -3911,6 +3949,7 @@ export async function handleApiRequest(req, res) {
       const { stores: rawStoresAfterPush, meta: rawMetaAfterPush } = readAllKvStores();
       if (updatedKeys.length > 0) {
         const pushSnapshotStores = Object.fromEntries(updatedKeys.map((k) => [k, rawStoresAfterPush[k]]));
+        const pushSnapshotMeta = Object.fromEntries(updatedKeys.map((k) => [k, rawMetaAfterPush[k]]));
         const pushUsersSnapshot = updatedKeys.includes('prp_users') ? listAllUsers() : undefined;
         const pushAuditSnapshot = listAuditLogs(80);
         schedulePostCommit(() => {
@@ -3919,6 +3958,7 @@ export async function handleApiRequest(req, res) {
             actor: { email: caller.email, name: caller.name, role: caller.role, picCodes: caller.picCodes },
             originClientId: clientId,
             stores: pushSnapshotStores,
+            meta: pushSnapshotMeta,
             users: pushUsersSnapshot,
             audit: pushAuditSnapshot,
             at: new Date().toISOString(),
@@ -4042,6 +4082,55 @@ export async function handleApiRequest(req, res) {
         return true;
       }
       const { alreadyAcknowledged, ...cleanBroadcast } = ackResult;
+      let updatedNotifsForGlobal = null;
+      let updatedNotifMeta = null;
+      if (!alreadyAcknowledged) {
+        const callerEmailLower = String(caller.email || '').trim().toLowerCase();
+        const actorDisplay = caller.name && caller.unit && String(caller.name).trim() !== String(caller.unit).trim()
+          ? `${caller.name} (${caller.unit})`
+          : (caller.unit || caller.name || callerEmailLower);
+        const adminEmails = listAllUsers()
+          .filter((u) => u && u.role === 'superadmin_prp' && u.email)
+          .map((u) => String(u.email).trim().toLowerCase());
+        const preReadBy = Array.from(new Set(['admin@itpln.ac.id', ...adminEmails, callerEmailLower].filter(Boolean)));
+        const ackNotif = {
+          id: `notif_bcast_ack_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          dedupeKey: `broadcast_ack:${broadcastId}:${callerEmailLower}`,
+          kind: 'BROADCAST_ACK',
+          priority: 'NORMAL',
+          title: `Konfirmasi Baca Siaran: ${cleanBroadcast.title}`,
+          message: `${actorDisplay} telah mengonfirmasi penerimaan siaran "${cleanBroadcast.title}".`,
+          targetType: 'ADMIN_LOG',
+          targetValue: 'Admin',
+          includeSuperadmin: false,
+          actionUrl: '/internal/admin/governance?tab=audit',
+          actionLabel: 'Lihat Audit Trail',
+          actorName: actorDisplay,
+          actorEmail: callerEmailLower,
+          createdAt: new Date().toISOString(),
+          readBy: preReadBy,
+          meta: {
+            broadcastId,
+            broadcastAck: true,
+            broadcastTitle: cleanBroadcast.title,
+            ackedBy: callerEmailLower,
+          },
+        };
+        const existingNotifs = readKvStore('prp_notifications_v1', []).value;
+        const mergedNotifs = dedupeNotificationsList([
+          ackNotif,
+          ...(Array.isArray(existingNotifs) ? existingNotifs : []),
+        ]);
+        const notifWriteRes = writeKvStore('prp_notifications_v1', mergedNotifs, caller.email);
+        updatedNotifsForGlobal = mergedNotifs;
+        updatedNotifMeta = {
+          prp_notifications_v1: {
+            version: notifWriteRes.version,
+            updatedAt: new Date().toISOString(),
+            updatedBy: caller.email,
+          },
+        };
+      }
       const recentAuditOnAck = listAuditLogs(25);
       schedulePostCommit(() => {
         publishRealtimeEvent('broadcast:acknowledged', {
@@ -4051,6 +4140,17 @@ export async function handleApiRequest(req, res) {
         });
         if (!alreadyAcknowledged) {
           publishAuditLogEvent(recentAuditOnAck);
+          if (updatedNotifsForGlobal) {
+            publishRealtimeEvent('state:updated', {
+              updatedKeys: ['prp_notifications_v1'],
+              actor: { email: caller.email, name: caller.name, role: caller.role },
+              originClientId: String(req.headers?.['x-client-id'] || ''),
+              stores: { prp_notifications_v1: updatedNotifsForGlobal },
+              meta: updatedNotifMeta,
+              audit: recentAuditOnAck,
+              at: new Date().toISOString(),
+            });
+          }
         }
       });
       sendJson(res, 200, {

@@ -16,7 +16,9 @@ export default async function handler(req, res) {
   const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || 'GET');
   // Mutasi disinkronkan di dalam kunci tulis terdistribusi oleh handleApiRequest agar anti lost-update
   if (!isMutation && isRemotePersistenceEnabled()) {
-    await syncFromRemoteIfNeeded(db);
+    const reqPath = String(req.url || '').split('?')[0];
+    const forceFreshBootstrap = reqPath === '/api/v1/bootstrap';
+    await syncFromRemoteIfNeeded(db, forceFreshBootstrap ? { force: true } : undefined);
     req._remotePreSynced = true;
   }
   const handled = await handleApiRequest(req, res);

@@ -1784,6 +1784,7 @@ export default function InternalLayout() {
                         const kindLabel = {
                           REVISION: 'CATATAN REVISI EVIDEN',
                           BROADCAST: 'SIARAN ADMIN',
+                          BROADCAST_ACK: 'KONFIRMASI SIARAN',
                           STRUCTURE_SYNC: 'SINKRONISASI TABEL',
                           TABLE_SYNC: 'SINKRONISASI TABEL',
                           WORKFLOW: 'ALUR PENGAJUAN',

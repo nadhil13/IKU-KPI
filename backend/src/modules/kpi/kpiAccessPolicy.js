@@ -446,9 +446,12 @@ export function evaluateRenbangValidationForForm(form, workflow) {
   const isExplicitlyLocked = Boolean(form.renbangExplicitlyLocked);
   const renbangValidatedFinal = Boolean(form.renbangValidatedFinal && !isExplicitlyLocked);
   const isValidated100 = !isExplicitlyLocked && totalUnits > 0 && validatedUnits === totalUnits;
-  const progressPercent = isValidated100
-    ? 100
-    : (totalUnits > 0 ? Math.min(99, Math.floor((validatedUnits / totalUnits) * 100)) : 0);
+  const spiValidatedUnits = isExplicitlyLocked ? 0 : validatedUnits;
+  const progressPercent = isExplicitlyLocked
+    ? 0
+    : (isValidated100
+      ? 100
+      : (totalUnits > 0 ? Math.min(99, Math.floor((validatedUnits / totalUnits) * 100)) : 0));
 
   return {
     formId,
@@ -460,13 +463,16 @@ export function evaluateRenbangValidationForForm(form, workflow) {
     renbangValidatedBy: form.renbangValidatedBy || null,
     totalUnits,
     validatedUnits,
+    spiValidatedUnits,
     pendingUnits: Math.max(0, totalUnits - validatedUnits),
     progressPercent,
     statusLabel: isValidated100
       ? 'Tervalidasi Final 100% oleh Renbang (Akses Terbuka)'
-      : renbangValidatedFinal
-        ? `Pengajuan Terkirim Disahkan (${validatedUnits}/${totalUnits} Unit)`
-        : 'Akses masih tertutup',
+      : isExplicitlyLocked
+        ? 'Rekapitulasi Periode Dikunci Admin (Menunggu Pengesahan Ulang)'
+        : renbangValidatedFinal
+          ? `Pengajuan Terkirim Disahkan (${validatedUnits}/${totalUnits} Unit)`
+          : 'Akses masih tertutup',
   };
 }
 
@@ -676,7 +682,7 @@ function buildFormIdForPeriod(periodObj) {
   return `form_kpi_${raw || Date.now().toString(36)}`;
 }
 
-function doesServerFormMatchPeriodObj(form, periodObj) {
+export function doesServerFormMatchPeriodObj(form, periodObj) {
   if (!form || !periodObj) return false;
   const pId = String(periodObj.id || '').trim().toLowerCase();
   const pLabel = String(periodObj.label || '').trim().toLowerCase();
@@ -688,6 +694,58 @@ function doesServerFormMatchPeriodObj(form, periodObj) {
   // Kompatibilitas mundur hanya untuk form bawaan tanpa periodId yang tahunnya identik (mis. form_kpi_2026 & PER-2026)
   if (!fPid && pId === 'per-2026' && (fPer === '2026' || fPer.includes('2026'))) return true;
   return false;
+}
+
+/**
+ * Menghapus formulir distribusi KPI (beserta draf/pengajuan/eviden terkait) yang periodenya telah dihapus
+ * dari daftar prp_periods agar periode terhapus tidak muncul kembali sebagai opsi basi di pemilih periode PIC.
+ */
+export function pruneDeletedPeriodFormsFromWorkflow(existingWorkflow, previousPeriods = [], nextPeriods = []) {
+  if (!existingWorkflow || typeof existingWorkflow !== 'object') return null;
+  if (!Array.isArray(previousPeriods) || previousPeriods.length === 0 || !Array.isArray(nextPeriods)) return null;
+
+  const nextIds = new Set(nextPeriods.map((p) => String(p?.id || '').trim().toLowerCase()).filter(Boolean));
+  const nextLabels = new Set(nextPeriods.map((p) => String(p?.label || '').trim().toLowerCase()).filter(Boolean));
+  const deletedPeriods = previousPeriods.filter((prev) => {
+    if (!prev) return false;
+    const prevId = String(prev.id || '').trim().toLowerCase();
+    const prevLabel = String(prev.label || '').trim().toLowerCase();
+    return (!prevId || !nextIds.has(prevId)) && (!prevLabel || !nextLabels.has(prevLabel));
+  });
+  if (deletedPeriods.length === 0) return null;
+
+  const forms = Array.isArray(existingWorkflow.forms) ? existingWorkflow.forms : [];
+  const removedFormIds = new Set();
+  const remainingForms = forms.filter((f) => {
+    const matchesDeleted = deletedPeriods.some((dp) => doesServerFormMatchPeriodObj(f, dp));
+    const stillInNext = nextPeriods.some((np) => doesServerFormMatchPeriodObj(f, np));
+    if (matchesDeleted && !stillInNext) {
+      if (f?.id) removedFormIds.add(String(f.id));
+      return false;
+    }
+    return true;
+  });
+  if (removedFormIds.size === 0) return null;
+
+  const isRemovedKey = (k) => {
+    const sep = String(k).lastIndexOf(':');
+    const fId = sep > 0 ? String(k).slice(0, sep) : String(k);
+    return removedFormIds.has(fId);
+  };
+  const nextActiveFormId = removedFormIds.has(String(existingWorkflow.activeFormId || ''))
+    ? (remainingForms[remainingForms.length - 1]?.id || '')
+    : existingWorkflow.activeFormId;
+
+  return {
+    ...existingWorkflow,
+    activeFormId: nextActiveFormId,
+    forms: remainingForms,
+    drafts: Object.fromEntries(Object.entries(existingWorkflow.drafts || {}).filter(([k]) => !isRemovedKey(k))),
+    submissions: Object.fromEntries(Object.entries(existingWorkflow.submissions || {}).filter(([k]) => !isRemovedKey(k))),
+    evidence: Object.fromEntries(Object.entries(existingWorkflow.evidence || {}).filter(([k]) => !isRemovedKey(k))),
+    adminOverrides: Object.fromEntries(Object.entries(existingWorkflow.adminOverrides || {}).filter(([fId]) => !removedFormIds.has(fId))),
+    revisions: Object.fromEntries(Object.entries(existingWorkflow.revisions || {}).filter(([fId]) => !removedFormIds.has(fId))),
+  };
 }
 
 /**

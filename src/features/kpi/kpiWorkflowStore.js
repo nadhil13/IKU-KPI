@@ -308,6 +308,10 @@ export function restoreWorkflowMutationSnapshot(snapshot) {
       if (snapshot.auditRaw === null) localStorage.removeItem('prp_audit');
       else localStorage.setItem('prp_audit', snapshot.auditRaw);
     }
+    if (typeof window !== 'undefined') {
+      // Beri tahu seluruh komponen (termasuk Daftar Pertama / AllSubmissionsTable) agar serentak kembali ke snapshot tanpa memicu push ulang
+      window.dispatchEvent(new CustomEvent('prp-kpi-workflow-updated', { detail: { localOnly: true } }));
+    }
   } catch {
     // Abaikan kesalahan pemulihan storage
   }
@@ -1618,13 +1622,21 @@ export function ensureKpiFormForPeriod(periodObj, actor = null, fallbackSections
 }
 
 export function removeKpiFormsForDeletedPeriod(periodLabelOrId, actor = null) {
-  const target = String(periodLabelOrId || '').trim();
-  if (!target) return false;
+  const rawTargets = Array.isArray(periodLabelOrId)
+    ? periodLabelOrId
+    : (periodLabelOrId && typeof periodLabelOrId === 'object'
+      ? [periodLabelOrId.id, periodLabelOrId.label, periodLabelOrId.year]
+      : [periodLabelOrId]);
+  const targets = [...new Set(rawTargets.map((v) => String(v || '').trim()).filter(Boolean))];
+  if (targets.length === 0) return false;
+  const targetDisplay = targets[targets.length - 1] || targets[0];
+  const matchesDeletedPeriod = (f) => targets.some((t) => doesFormMatchPeriod(f, t));
+
   const state = readKpiWorkflow();
   const forms = Array.isArray(state.forms) ? state.forms : [];
-  const remainingForms = forms.filter((f) => !doesFormMatchPeriod(f, target));
+  const remainingForms = forms.filter((f) => !matchesDeletedPeriod(f));
   const removedFormIds = new Set(
-    forms.filter((f) => doesFormMatchPeriod(f, target)).map((f) => String(f.id)),
+    forms.filter((f) => matchesDeletedPeriod(f)).map((f) => String(f.id)),
   );
   if (removedFormIds.size === 0) return false;
 
@@ -1653,7 +1665,7 @@ export function removeKpiFormsForDeletedPeriod(periodLabelOrId, actor = null) {
     {
       auditEntry: {
         action: 'KPI_WORKFLOW',
-        detail: `Formulir periode terhapus (${target}) dibersihkan dari daftar aktif`,
+        detail: `Formulir periode terhapus (${targetDisplay}) dibersihkan dari daftar aktif`,
         actor: actor?.email || 'admin@itpln.ac.id',
       },
     },
@@ -3429,6 +3441,7 @@ export function reviewUnitKpi(formId, email, status, note = '', actor, { deferEm
     status,
     revisionNote: note.trim(),
     reviewedAt,
+    lockedAt: status === 'LOCKED' ? reviewedAt : (status === 'APPROVED' ? (record.lockedAt || null) : null),
     history: history(record, status, note.trim(), actor, evidence),
   };
   const nextDrafts = { ...(state.drafts || {}) };
@@ -3525,6 +3538,7 @@ export function unapproveUnitKpi(formId, email, note = '', actor, { deferEmailDi
     revisionNote: `[Batal Sahkan] ${effectiveNote}`,
     reviewedAt,
     reviewedBy: actor?.email || 'admin@itpln.ac.id',
+    lockedAt: null,
     history: history(record, 'NEEDS_REVISION', `Batal Sahkan oleh Admin: ${effectiveNote}`, actor, evidence),
   };
 
@@ -3614,8 +3628,10 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
       period: '2026',
       totalUnits: 0,
       validatedUnits: 0,
+      spiValidatedUnits: 0,
       submittedUnits: 0,
       draftUnits: 0,
+      revisionUnits: 0,
       pendingUnits: 0,
       progressPercent: 0,
       isValidated100: false,
@@ -3667,11 +3683,15 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
   let totalUnits = unitBreakdown.length;
   let validatedUnits = unitBreakdown.filter((u) => u.isValidated).length;
   const submittedUnits = unitBreakdown.filter((u) => u.status === 'SUBMITTED').length;
-  const draftUnits = unitBreakdown.filter((u) => u.status === 'DRAFT' || u.status === 'NEEDS_REVISION').length;
+  const draftUnits = unitBreakdown.filter((u) => u.status === 'DRAFT').length;
+  const revisionUnits = unitBreakdown.filter((u) => u.status === 'NEEDS_REVISION').length;
 
-  // Jika state.submissions disaring oleh backend karena SPI belum tervalidasi, gunakan ringkasan otoritatif server
-  const hasAnyLocalSub = Object.keys(state.submissions || {}).some((k) => k.startsWith(`${form.id}:`));
-  if (!hasAnyLocalSub && serverSummary && typeof serverSummary === 'object') {
+  // Jika state.submissions disaring oleh backend (mis. akun SPI hanya menyimpan pengajuan miliknya sendiri saat rekap dikunci),
+  // gunakan ringkasan otoritatif server agar angka total/validasi tidak salah hitung.
+  const localFormSubKeys = Object.keys(state.submissions || {}).filter((k) => k.startsWith(`${form.id}:`));
+  const hasOnlySpiOrNoneLocalSub = localFormSubKeys.length === 0
+    || (localFormSubKeys.length === 1 && localFormSubKeys[0].toLowerCase().endsWith(':spi@itpln.ac.id'));
+  if (hasOnlySpiOrNoneLocalSub && serverSummary && typeof serverSummary === 'object') {
     totalUnits = Number(serverSummary.totalUnits) || totalUnits;
     validatedUnits = Number(serverSummary.validatedUnits) || 0;
   }
@@ -3680,21 +3700,26 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
   const renbangValidatedFinal = Boolean(form.renbangValidatedFinal && !isExplicitlyLocked);
   const isValidated100 = !isExplicitlyLocked && (
     (totalUnits > 0 && validatedUnits === totalUnits)
-    || Boolean(serverSummary?.isValidated100 && !hasAnyLocalSub)
+    || Boolean(serverSummary?.isValidated100 && hasOnlySpiOrNoneLocalSub)
   );
 
   const pendingUnits = Math.max(0, totalUnits - validatedUnits);
-  const progressPercent = isValidated100
-    ? 100
-    : (totalUnits > 0 ? Math.min(99, Math.floor((validatedUnits / totalUnits) * 100)) : 0);
+  const spiValidatedUnits = isExplicitlyLocked ? 0 : validatedUnits;
+  const progressPercent = isExplicitlyLocked
+    ? 0
+    : (isValidated100
+      ? 100
+      : (totalUnits > 0 ? Math.min(99, Math.floor((validatedUnits / totalUnits) * 100)) : 0));
 
   return {
     formId: form.id,
     period: String(form.period || '2026'),
     totalUnits,
     validatedUnits,
+    spiValidatedUnits,
     submittedUnits,
     draftUnits,
+    revisionUnits,
     pendingUnits,
     progressPercent,
     isValidated100,
@@ -3705,9 +3730,11 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
     renbangValidationNote: form.renbangValidationNote || '',
     statusLabel: isValidated100
       ? 'Terbuka (100% Tervalidasi Renbang)'
-      : renbangValidatedFinal
-        ? `Pengajuan Terkirim Disahkan (${validatedUnits}/${totalUnits} Unit)`
-        : 'Akses masih tertutup',
+      : isExplicitlyLocked
+        ? 'Rekapitulasi Periode Dikunci Admin (Menunggu Pengesahan Ulang)'
+        : renbangValidatedFinal
+          ? `Pengajuan Terkirim Disahkan (${validatedUnits}/${totalUnits} Unit)`
+          : 'Akses masih tertutup',
     unitBreakdown,
   };
 }

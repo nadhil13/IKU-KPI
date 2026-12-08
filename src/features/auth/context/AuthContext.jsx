@@ -3,6 +3,7 @@ import { Wrench, LogOut, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { minimumPasswordLength, notifyAdminUpdated, readSystemConfig, writeAudit } from '../../internal/adminStore';
 import {
   bootstrapFromBackend,
+  clearLocalKpiEntryCachesForForm,
   connectRealtimeEngine,
   flushPendingStorePushNow,
   loginViaBackend,
@@ -105,6 +106,7 @@ function clearSensitiveLocalCachesWhenIdle(hadBackendToken = false) {
       // Abaikan kegagalan penghapusan item storage
     }
   });
+  clearLocalKpiEntryCachesForForm();
 }
 
 export function AuthProvider({ children }) {
@@ -409,6 +411,10 @@ export function AuthProvider({ children }) {
       }
       const mergedUser = { ...(matchedUser || {}), ...(backendRes.user || {}), hasServerPassword: true };
       delete mergedUser.password;
+      // Bersihkan sisa cache sesi/antrean/formulir tab sebelumnya sebelum bootstrap agar akun baru
+      // tidak pernah menampilkan kilasan snapshot lama (mis. pra-reset) sesaat setelah login.
+      resetRealtimeSessionState();
+      clearLocalKpiEntryCachesForForm();
       // Tulis konteks sesi tab terlebih dahulu lalu tarik state pusat otoritatif dari SQLite SEBELUM
       // memicu setCurrentUser & navigasi agar seluruh dashboard/tabel selalu dirender dengan data server penuh.
       writeTabSessionUser({
@@ -416,9 +422,9 @@ export function AuthProvider({ children }) {
         lastLoginAt: mergedUser.lastLoginAt || new Date().toISOString(),
         allowedPortals: ['kpi'],
       });
-      const hydrated = await bootstrapFromBackend().catch(() => false);
+      const hydrated = await bootstrapFromBackend({ force: true }).catch(() => false);
       if (!hydrated) {
-        await bootstrapFromBackend().catch(() => false);
+        await bootstrapFromBackend({ force: true }).catch(() => false);
       }
       const result = finalizeSessionForUser(mergedUser, backendRes.accessToken, backendRes.concurrentSessions);
       return result;

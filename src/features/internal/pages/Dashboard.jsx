@@ -54,6 +54,11 @@ import {
   downloadKpiExcelViaBackend,
   downloadKpiPdfViaBackend,
 } from '../../../lib/reportClient';
+import {
+  getAccessToken,
+  isBootstrapHydratedForCurrentTab,
+  subscribeRealtimeStatus,
+} from '../../../lib/realtimeSync';
 import KPIDataEntrySheet from '../../kpi/components/KPIDataEntrySheet';
 import SPIAuditWorkspace from '../../kpi/components/SPIAuditWorkspace';
 
@@ -436,10 +441,12 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
   useEffect(() => {
     ensureDefaultKpiDistribution(KPI_SECTIONS_CONFIG, '2026', { silent: true });
     const offKpi = subscribeKpiWorkflow(() => setTick((n) => n + 1));
+    const offRealtime = subscribeRealtimeStatus(() => setTick((n) => n + 1));
     const onAdmin = () => setTick((n) => n + 1);
     window.addEventListener('prp-admin-updated', onAdmin);
     return () => {
       offKpi();
+      offRealtime();
       window.removeEventListener('prp-admin-updated', onAdmin);
     };
   }, []);
@@ -448,6 +455,27 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
     periods.length && !periods.some((period) => String(period.year) === String(selectedYear) || String(period.id) === String(selectedYear))
       ? activePeriod?.year || activePeriod?.id || selectedYear
       : selectedYear;
+
+  // Bersihkan parameter URL ?period= yang basi apabila periode terkait sudah dihapus oleh Admin
+  useEffect(() => {
+    if (!periods.length || !urlPeriod) return;
+    const urlStillValid = Boolean(resolveMatchingPeriodYear(urlPeriod, periods));
+    if (!urlStillValid && effectiveYear) {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set('period', effectiveYear);
+          return next;
+        },
+        { replace: true },
+      );
+    }
+  }, [periods, urlPeriod, effectiveYear, setSearchParams]);
+
+  const isHydratingInitialServerState = useMemo(() => {
+    void tick;
+    return Boolean(getAccessToken()) && !isBootstrapHydratedForCurrentTab();
+  }, [tick]);
   const selectedPeriod =
     periods.find((period) => String(period.year) === String(effectiveYear) || String(period.id) === String(effectiveYear))
     || activePeriod;
@@ -866,6 +894,22 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               </div>
             </div>
           )}
+        </div>
+      ) : isHydratingInitialServerState ? (
+        <div
+          role="status"
+          style={{
+            marginTop: '1.35rem',
+            padding: '1.15rem 1.3rem',
+            borderRadius: '8px',
+            background: '#F7FAFB',
+            border: '1px solid #D8E4EA',
+            color: '#094E68',
+            fontSize: '0.84rem',
+            fontWeight: 700,
+          }}
+        >
+          Menyinkronkan data capaian KPI terbaru dari server pusat...
         </div>
       ) : unitAnalytics ? (
         <div style={{ marginTop: '1.35rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>

@@ -1761,3 +1761,99 @@ test('Regresi Batch 7 (#1 guard lokal SPI & renbangExplicitlyLocked, #2 verifika
   assert.equal(Object.keys(wfClean.submissions || {}).length, 0);
   assert.equal(Object.keys(store.readSpiAuditForForm(form.id, wfClean)?.items || {}).length, 0, '#5: Cache SPI lokal wajib ikut bersih saat reset periode');
 });
+
+test('Regresi Batch 8 (#4 U2 progressPercent=0 saat rekap dikunci & SPI self-sub, #10 pisah Draft vs Perlu Revisi, #11e removeKpiFormsForDeletedPeriod multi-token, #12 lockedAt)', async () => {
+  memory.clear();
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin', role: 'superadmin_prp', status: 'Aktif' };
+  const baktUser = { email: 'bakt@itpln.ac.id', name: 'BAKT', unit: 'BAKT', role: 'kpi_only', status: 'Aktif', picCodes: ['BAKT'] };
+  const bkuUser = { email: 'bku@itpln.ac.id', name: 'BKU', unit: 'BKU', role: 'kpi_only', status: 'Aktif', picCodes: ['BKU'] };
+  const spiUser = { email: 'spi@itpln.ac.id', name: 'SPI', unit: 'SPI', role: 'spi', status: 'Aktif', picCodes: ['SPI'] };
+  memory.set('prp_users', JSON.stringify([adminUser, baktUser, bkuUser, spiUser]));
+  memory.set('prp_periods', JSON.stringify([{ id: '2026', label: 'Tahun Akademik 2025/2026', status: 'Active', inputOpen: true }]));
+
+  const form = store.ensureDefaultKpiDistribution(KPI_SECTIONS_CONFIG, '2026', { silent: true });
+
+  // #10: Unit DRAFT (bku) vs unit NEEDS_REVISION (bakt) harus dihitung terpisah
+  store.saveUnitKpiDraft(form.id, bkuUser, { a_5_num: '80', a_5_den: '100' });
+  const baktItems = store.getEditableItemsForUser(form, baktUser);
+  const baktVals = {};
+  baktItems.forEach(({ item }) => {
+    (item.subrows || []).forEach((sr) => {
+      baktVals[sr.key] = sr.isTextInput ? '2026-11-28' : '100';
+    });
+    store.addUnitEvidence(form.id, baktUser, {
+      indicatorId: item.id,
+      kind: 'link',
+      label: `Bukti ${item.id}`,
+      url: 'https://drive.google.com/file/d/batch8-bakt/view',
+    });
+  });
+  store.submitUnitKpi(form.id, baktUser, baktVals);
+  store.reviewUnitKpi(form.id, baktUser.email, 'NEEDS_REVISION', 'Lengkapi lampiran', adminUser);
+
+  const valMixed = store.evaluateRenbangValidationStatus(form.id);
+  assert.equal(valMixed.draftUnits, 1, '#10: draftUnits hanya menghitung unit berstatus DRAFT');
+  assert.equal(valMixed.revisionUnits, 1, '#10: revisionUnits menghitung unit berstatus NEEDS_REVISION secara terpisah');
+
+  // #12: Kirim ulang BAKT, sahkan, lalu Kunci Final -> lockedAt tercatat dan terhapus saat Batal Sahkan
+  store.submitUnitKpi(form.id, baktUser, baktVals);
+  store.verifyAllPendingUnitEvidence(form.id, baktUser.email, adminUser);
+  store.reviewUnitKpi(form.id, baktUser.email, 'APPROVED', 'Sah', adminUser);
+  const afterApproved = store.readUnitSubmission(form.id, baktUser.email);
+  assert.equal(afterApproved.lockedAt, null, '#12: APPROVED belum mengisi lockedAt');
+
+  const lockedRec = store.reviewUnitKpi(form.id, baktUser.email, 'LOCKED', 'Kunci Final Batch 8', adminUser);
+  assert.ok(lockedRec.lockedAt, '#12: LOCKED wajib mencatat stempel waktu lockedAt');
+  assert.equal(lockedRec.lockedAt, lockedRec.reviewedAt);
+
+  // #4 U2: Batal Sahkan Rekapitulasi Periode -> progressPercent wajib 0 (tidak 99% dan tidak 5% pada sisi SPI)
+  store.setRenbangFinalValidation(form.id, false, adminUser);
+  const valAfterPeriodUnlock = store.evaluateRenbangValidationStatus(form.id);
+  assert.equal(valAfterPeriodUnlock.renbangExplicitlyLocked, true);
+  assert.equal(valAfterPeriodUnlock.progressPercent, 0, '#4 U2: progressPercent wajib 0 saat renbangExplicitlyLocked=true');
+  assert.equal(valAfterPeriodUnlock.spiValidatedUnits, 0, '#4 U2: spiValidatedUnits wajib 0 saat renbangExplicitlyLocked=true');
+
+  // Simulasi state sisi SPI yang hanya menyimpan submission miliknya sendiri + serverSummary saat rekap dikunci
+  const spiScopedState = {
+    ...store.readKpiWorkflow(),
+    forms: store.readKpiWorkflow().forms.map((f) => (
+      f.id === form.id
+        ? {
+            ...f,
+            renbangExplicitlyLocked: true,
+            renbangValidationSummary: {
+              totalUnits: 17,
+              validatedUnits: 17,
+              spiValidatedUnits: 0,
+              progressPercent: 0,
+              isValidated100: false,
+              renbangExplicitlyLocked: true,
+            },
+          }
+        : f
+    )),
+    submissions: {
+      [`${form.id}:${spiUser.email}`]: { status: 'APPROVED', values: { d_6_spi_val: '100' } },
+    },
+  };
+  const spiEval = store.evaluateRenbangValidationStatus(form.id, spiScopedState);
+  assert.equal(spiEval.totalUnits, 17);
+  assert.equal(spiEval.spiValidatedUnits, 0, '#4 U2: SPI tidak boleh menghitung self-submission menjadi 1/17 (5%)');
+  assert.equal(spiEval.progressPercent, 0);
+
+  // Batal sahkan unit LOCKED -> lockedAt dibersihkan menjadi null
+  const unapprovedRec = store.unapproveUnitKpi(form.id, baktUser.email, 'Buka kembali untuk perbaikan', adminUser);
+  assert.equal(unapprovedRec.lockedAt, null, '#12: unapproveUnitKpi wajib membersihkan lockedAt');
+
+  // #11e: removeKpiFormsForDeletedPeriod mendukung pencocokan multi-token [id, label]
+  const customForm = store.ensureKpiFormForPeriod(
+    { id: 'PER-DEL-TEST', label: 'Periode Uji Hapus', start: '2026-01-01', end: '2026-12-31', status: 'Active', inputOpen: true },
+    adminUser,
+    KPI_SECTIONS_CONFIG,
+  );
+  assert.ok(store.readKpiWorkflow().forms.some((f) => f.id === customForm.id));
+  const removed = store.removeKpiFormsForDeletedPeriod(['PER-DEL-TEST', 'Label Sudah Diubah'], adminUser);
+  assert.equal(removed, true, '#11e: removeKpiFormsForDeletedPeriod harus cocok lewat periodId meski label berubah');
+  assert.equal(store.readKpiWorkflow().forms.some((f) => f.id === customForm.id), false);
+  assert.ok(memory.size > 0);
+});

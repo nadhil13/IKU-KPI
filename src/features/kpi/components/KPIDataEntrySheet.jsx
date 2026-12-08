@@ -67,7 +67,7 @@ import {
   isServerStoredEvidence,
   validateEvidenceFileSelection,
 } from '../../../lib/evidenceClient';
-import { flushPendingStorePushNow } from '../../../lib/realtimeSync';
+import { flushPendingStorePushNow, getAccessToken } from '../../../lib/realtimeSync';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -120,6 +120,7 @@ const WORKFLOW_STATUS = {
   SUBMITTED: 'SUBMITTED',
   NEEDS_REVISION: 'NEEDS_REVISION',
   APPROVED: 'APPROVED',
+  LOCKED: 'LOCKED',
   OVERDUE: 'OVERDUE',
 };
 
@@ -129,6 +130,7 @@ const WORKFLOW_LABELS = {
   [WORKFLOW_STATUS.SUBMITTED]: 'Menunggu Review Admin',
   [WORKFLOW_STATUS.NEEDS_REVISION]: 'Perlu Revisi',
   [WORKFLOW_STATUS.APPROVED]: 'Disahkan Admin',
+  [WORKFLOW_STATUS.LOCKED]: 'Dikunci Final',
   [WORKFLOW_STATUS.OVERDUE]: 'Terlambat',
 };
 
@@ -208,15 +210,33 @@ export default function KPIDataEntrySheet(props) {
     void revision;
     const allPeriods = listKpiPeriodsWithStatus(workflowState);
     const targetYr = requestedPeriod || activeForm?.period || '2026';
+    const targetLower = String(targetYr).trim().toLowerCase();
     const ym = String(targetYr).match(/\b(20\d{2})\b/);
     const yearKey = ym ? ym[1] : String(targetYr);
-    return allPeriods.find((p) => String(p.year) === yearKey || String(p.id) === String(targetYr)) || {
+    const matched = allPeriods.find((p) => (
+      String(p.id || '').trim().toLowerCase() === targetLower
+      || String(p.year || '').trim().toLowerCase() === targetLower
+      || String(p.label || '').trim().toLowerCase() === targetLower
+      || String(p.year) === yearKey
+    ));
+    if (matched) return matched;
+    if (allPeriods.length > 0 && requestedPeriod) {
+      return {
+        year: yearKey,
+        label: `Periode ${targetYr}`,
+        status: 'Archived',
+        inputOpen: false,
+        isLocked: true,
+        lockReason: 'Periode sudah dihapus atau tidak terdaftar',
+      };
+    }
+    return allPeriods.find((p) => p.status === 'Active') || {
       year: yearKey,
       label: `Periode Evaluasi ${yearKey}`,
-      status: 'Active',
-      inputOpen: true,
-      isLocked: false,
-      lockReason: 'Terbuka untuk Pengisian',
+      status: 'Archived',
+      inputOpen: false,
+      isLocked: true,
+      lockReason: 'Tidak ada periode aktif saat ini',
     };
   }, [workflowState, requestedPeriod, activeForm?.period, revision]);
 
@@ -1959,6 +1979,8 @@ function KPIEntryContent({
   const [activeSectionTab, setActiveSectionTab] = useState('ALL');
   const [focusedKey, setFocusedKey] = useState(null);
   const [lastSaved, setLastSaved] = useState('Siap');
+  const [uploadingEvidenceCount, setUploadingEvidenceCount] = useState(0);
+  const pendingEvidencePushRef = useRef(null);
   const [workflow, setWorkflow] = useState(() => {
     if (submission) return { ...submission, history: submission.history || [] };
     if (unitDraft) return { status: WORKFLOW_STATUS.DRAFT, submittedAt: null, submittedBy: unitUser?.name || 'PIC Unit', revisionNote: '', history: [] };
@@ -2013,7 +2035,10 @@ function KPIEntryContent({
     }
     if (!persist) return emptyDefaults;
     const hasBoardValues = Boolean(integratedBoard?.values && Object.keys(integratedBoard.values).length > 0);
-    if (activeForm?.resetAt && !unitDraft && !submission && !hasBoardValues) {
+    const shouldInvalidateLocalCache = isUnitMode
+      ? Boolean((activeForm?.resetAt || getAccessToken()) && !unitDraft && !submission)
+      : Boolean(activeForm?.resetAt && !unitDraft && !submission && !hasBoardValues);
+    if (shouldInvalidateLocalCache) {
       try {
         localStorage.removeItem(valuesKey);
       } catch {
@@ -2047,7 +2072,10 @@ function KPIEntryContent({
     }
     if (!persist) return {};
     const hasBoardNotes = Boolean(integratedBoard?.notes && Object.keys(integratedBoard.notes).length > 0);
-    if (activeForm?.resetAt && !unitDraft && !submission && !hasBoardNotes) {
+    const shouldInvalidateLocalNotes = isUnitMode
+      ? Boolean((activeForm?.resetAt || getAccessToken()) && !unitDraft && !submission)
+      : Boolean(activeForm?.resetAt && !unitDraft && !submission && !hasBoardNotes);
+    if (shouldInvalidateLocalNotes) {
       try {
         localStorage.removeItem(notesKey);
       } catch {
@@ -2187,10 +2215,18 @@ function KPIEntryContent({
     }
     if (Array.isArray(evidenceOverride)) return evidenceOverride;
     if (isUnitMode && unitForm && unitUser?.email) {
-      return readUnitEvidence(unitForm.id, unitUser.email);
+      const latestWorkflow = readKpiWorkflow();
+      const resolvedUnitForm = latestWorkflow.forms?.find((f) => f.id === unitForm.id)
+        || getFormForPeriod(unitForm.period || activeForm?.period || '2026', latestWorkflow)
+        || unitForm;
+      const primaryEv = readUnitEvidence(resolvedUnitForm.id, unitUser.email, latestWorkflow);
+      if (primaryEv.length > 0 || resolvedUnitForm.id === unitForm.id) {
+        return primaryEv;
+      }
+      return readUnitEvidence(unitForm.id, unitUser.email, latestWorkflow);
     }
     return localEvidenceList;
-  }, [evidenceOverride, isAdminUnitReview, adminUnitContext?.formId, adminUnitContext?.email, isUnitMode, unitForm, unitUser, localEvidenceList, workflowRevision]);
+  }, [evidenceOverride, isAdminUnitReview, adminUnitContext?.formId, adminUnitContext?.email, isUnitMode, unitForm, activeForm?.period, unitUser, localEvidenceList, workflowRevision]);
 
   const ownEvidenceByItem = useMemo(() => {
     const map = {};
@@ -2844,77 +2880,84 @@ function KPIEntryContent({
 
   const handleAddRowEvidence = async (payload) => {
     setSubmitValidationError('');
-    let finalPayload = payload;
-    if (payload?.kind === 'file' && (payload.dataUrl || payload.rawFile) && !payload.fileId) {
-      const targetEmail = isAdminUnitReview && adminUnitContext?.email
-        ? adminUnitContext.email
-        : (unitUser?.email || '');
-      const targetUnitCode = isAdminUnitReview
-        ? (adminUnitContext?.picCodes?.[0] || adminUnitContext?.unit || 'ADMIN')
-        : (unitUser?.picCodes?.[0] || unitUser?.unit || 'UNIT');
-      const uploaded = await uploadEvidenceFileToServer(payload, {
-        period: activeForm?.period || unitForm?.period || '2026',
-        unitCode: targetUnitCode,
-        ownerEmail: targetEmail,
-        indicatorId: payload.indicatorId || 'UMUM',
-      });
-      const { rawFile: _omitRawFile, ...restPayload } = payload;
-      finalPayload = { ...restPayload, ...uploaded };
-    }
+    setUploadingEvidenceCount((c) => c + 1);
+    try {
+      let finalPayload = payload;
+      if (payload?.kind === 'file' && (payload.dataUrl || payload.rawFile) && !payload.fileId) {
+        const targetEmail = isAdminUnitReview && adminUnitContext?.email
+          ? adminUnitContext.email
+          : (unitUser?.email || '');
+        const targetUnitCode = isAdminUnitReview
+          ? (adminUnitContext?.picCodes?.[0] || adminUnitContext?.unit || 'ADMIN')
+          : (unitUser?.picCodes?.[0] || unitUser?.unit || 'UNIT');
+        const uploaded = await uploadEvidenceFileToServer(payload, {
+          period: activeForm?.period || unitForm?.period || '2026',
+          unitCode: targetUnitCode,
+          ownerEmail: targetEmail,
+          indicatorId: payload.indicatorId || 'UMUM',
+        });
+        const { rawFile: _omitRawFile, ...restPayload } = payload;
+        finalPayload = { ...restPayload, ...uploaded };
+      }
 
-    if (isAdminUnitReview && adminUnitContext?.formId && adminUnitContext?.email) {
-      addUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, finalPayload);
-      // Jalankan sinkronisasi ke server tanpa menahan panel unggah tetap tersangkut setelah kartu bukti sudah tampil
-      flushPendingStorePushNow().catch(() => undefined);
-      return;
-    }
-    if (isUnitMode && unitForm) {
-      // Ambil formId terbaru dari store jika bootstrap mengganti form.id selama unggah berlangsung
-      const latestWorkflow = readKpiWorkflow();
-      const latestFormForUnit = latestWorkflow.forms?.find((f) => f.id === unitForm.id)
-        || getFormForPeriod(unitForm.period || activeForm?.period || '2026', latestWorkflow)
-        || unitForm;
-      addUnitEvidence(latestFormForUnit.id, unitUser, finalPayload);
-      // Jalankan sinkronisasi latar belakang tanpa memblokir penutupan panel unggah setelah biner & metadata tersimpan
-      flushPendingStorePushNow().catch(() => undefined);
-      return;
-    }
-    if (!finalPayload.label?.trim()) {
-      throw new Error('Judul bukti wajib diisi.');
-    }
-    if (finalPayload.kind !== 'file') {
-      let parsed;
-      try {
-        parsed = new URL(finalPayload.url);
-      } catch {
-        throw new Error('URL bukti tidak valid.');
+      if (isAdminUnitReview && adminUnitContext?.formId && adminUnitContext?.email) {
+        addUnitEvidenceByAdmin(adminUnitContext.formId, adminUnitContext.email, unitUser, finalPayload);
+        // Jalankan sinkronisasi ke server tanpa menahan panel unggah tetap tersangkut setelah kartu bukti sudah tampil
+        const pushPromise = flushPendingStorePushNow().catch(() => undefined);
+        pendingEvidencePushRef.current = pushPromise;
+        return;
       }
-      if (parsed.protocol !== 'https:') {
-        throw new Error('Gunakan URL HTTPS yang valid.');
+      if (isUnitMode && unitForm) {
+        // Ambil formId terbaru dari store jika bootstrap mengganti form.id selama unggah berlangsung
+        const latestWorkflow = readKpiWorkflow();
+        const latestFormForUnit = latestWorkflow.forms?.find((f) => f.id === unitForm.id)
+          || getFormForPeriod(unitForm.period || activeForm?.period || '2026', latestWorkflow)
+          || unitForm;
+        addUnitEvidence(latestFormForUnit.id, unitUser, finalPayload);
+        // Jalankan sinkronisasi latar belakang tanpa memblokir penutupan panel unggah setelah biner & metadata tersimpan
+        const pushPromise = flushPendingStorePushNow().catch(() => undefined);
+        pendingEvidencePushRef.current = pushPromise;
+        return;
       }
+      if (!finalPayload.label?.trim()) {
+        throw new Error('Judul bukti wajib diisi.');
+      }
+      if (finalPayload.kind !== 'file') {
+        let parsed;
+        try {
+          parsed = new URL(finalPayload.url);
+        } catch {
+          throw new Error('URL bukti tidak valid.');
+        }
+        if (parsed.protocol !== 'https:') {
+          throw new Error('Gunakan URL HTTPS yang valid.');
+        }
+      }
+      setLocalEvidenceList((prev) => [
+        ...prev,
+        {
+          id: createId('local_ev'),
+          indicatorId: finalPayload.indicatorId,
+          kind: finalPayload.kind,
+          label: finalPayload.label.trim(),
+          url: finalPayload.url || '',
+          fileName: finalPayload.fileName || '',
+          mimeType: finalPayload.mimeType || '',
+          fileSize: finalPayload.fileSize || 0,
+          dataUrl: finalPayload.dataUrl || '',
+          fileId: finalPayload.fileId || '',
+          fileUrl: finalPayload.fileUrl || '',
+          folderPath: finalPayload.folderPath || '',
+          sha256: finalPayload.sha256 || '',
+          storageMode: finalPayload.storageMode || '',
+          status: 'PENDING',
+          ownerUnit: unitUser?.unit || unitUser?.name || 'Simulasi PRP',
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    } finally {
+      setUploadingEvidenceCount((c) => Math.max(0, c - 1));
     }
-    setLocalEvidenceList((prev) => [
-      ...prev,
-      {
-        id: createId('local_ev'),
-        indicatorId: finalPayload.indicatorId,
-        kind: finalPayload.kind,
-        label: finalPayload.label.trim(),
-        url: finalPayload.url || '',
-        fileName: finalPayload.fileName || '',
-        mimeType: finalPayload.mimeType || '',
-        fileSize: finalPayload.fileSize || 0,
-        dataUrl: finalPayload.dataUrl || '',
-        fileId: finalPayload.fileId || '',
-        fileUrl: finalPayload.fileUrl || '',
-        folderPath: finalPayload.folderPath || '',
-        sha256: finalPayload.sha256 || '',
-        storageMode: finalPayload.storageMode || '',
-        status: 'PENDING',
-        ownerUnit: unitUser?.unit || unitUser?.name || 'Simulasi PRP',
-        createdAt: new Date().toISOString(),
-      },
-    ]);
   };
 
   const [actionConfirmDialog, setActionConfirmDialog] = useState(null);
@@ -3290,6 +3333,13 @@ function KPIEntryContent({
   const executeSubmitNow = async () => {
     if (unitForm && isUnitMode) {
       try {
+        // Pastikan push bukti latar belakang yang sedang berjalan selesai sebelum pengiriman final
+        if (pendingEvidencePushRef.current) {
+          await Promise.race([
+            pendingEvidencePushRef.current.catch(() => undefined),
+            new Promise((resolve) => setTimeout(resolve, 6000)),
+          ]);
+        }
         const sanitized = {};
         editableSubKeys.forEach((k) => { sanitized[k] = effectiveValues[k] ?? ''; });
         const sanitizedNotes = {};
@@ -3328,6 +3378,10 @@ function KPIEntryContent({
 
   const handleSubmit = () => {
     if (readOnly || ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(workflow.status)) return;
+    if (uploadingEvidenceCount > 0) {
+      revealSubmitValidationError('Unggahan bukti capaian masih berlangsung. Tunggu beberapa detik hingga kartu bukti selesai tersimpan lalu kirim ulang.');
+      return;
+    }
 
     const invalidCount = isUnitMode ? calculated.picInvalidInputs : calculated.totalInvalidInputs;
     const filledCount = isUnitMode ? calculated.picFilledInputs : calculated.totalFilledInputs;
@@ -3336,6 +3390,26 @@ function KPIEntryContent({
     if (isUnitMode && calculated.picTotalIndicators === 0) {
       revealSubmitValidationError('Pengajuan belum dapat dikirim: Akun ini belum memiliki penugasan baris indikator PIC Utama.');
       return;
+    }
+
+    // Baca bukti langsung dari workflow store terbaru agar tidak terblokir oleh memo yang belum sempat merender ulang
+    let liveMissingEvidenceIndicators = calculated.missingEvidenceIndicators;
+    if (isUnitMode && unitForm && unitUser?.email && liveMissingEvidenceIndicators.length > 0) {
+      const freshWf = readKpiWorkflow();
+      const freshForm = freshWf.forms?.find((f) => f.id === unitForm.id)
+        || getFormForPeriod(unitForm.period || activeForm?.period || '2026', freshWf)
+        || unitForm;
+      const freshEv = readUnitEvidence(freshForm.id, unitUser.email, freshWf);
+      const freshEvIds = new Set(freshEv.map((ev) => String(ev?.indicatorId || '')).filter(Boolean));
+      const freshMissing = [];
+      (sections || []).forEach((sec) => {
+        (sec.items || []).forEach((it) => {
+          if (editableItemIds.includes(it.id) && !freshEvIds.has(String(it.id))) {
+            freshMissing.push(`${sec.code}.${it.no}`);
+          }
+        });
+      });
+      liveMissingEvidenceIndicators = freshMissing;
     }
 
     const problems = [];
@@ -3352,9 +3426,9 @@ function KPIEntryContent({
     if (isUnitMode && calculated.incompleteFormulaIndicators.length > 0) {
       problems.push(`Perhitungan rumus belum terdefinisi (pastikan pembagi tidak nol) pada indikator: ${calculated.incompleteFormulaIndicators.join(', ')}.`);
     }
-    if (isUnitMode && calculated.missingEvidenceIndicators.length > 0) {
-      const evDetail = calculated.missingEvidenceIndicators.slice(0, 8).join(', ');
-      const evMore = calculated.missingEvidenceIndicators.length > 8 ? ` (+${calculated.missingEvidenceIndicators.length - 8} lainnya)` : '';
+    if (isUnitMode && liveMissingEvidenceIndicators.length > 0) {
+      const evDetail = liveMissingEvidenceIndicators.slice(0, 8).join(', ');
+      const evMore = liveMissingEvidenceIndicators.length > 8 ? ` (+${liveMissingEvidenceIndicators.length - 8} lainnya)` : '';
       problems.push(`${showExcelFormulaColumn ? 'Bukti capaian wajib [L]' : 'Bukti capaian wajib'} belum dilampirkan pada indikator: ${evDetail}${evMore}.`);
     }
 
@@ -4372,11 +4446,15 @@ function KPIEntryContent({
                   : isAdminPrp && !isUnitMode
                     ? `Menampilkan seluruh ${calculated.totalIndicatorsCount} indikator dari semua unit kerja. Admin dapat mengedit langsung nilai/keterangan (Override Edit) dan memberi catatan revisi per baris atau bagian.`
                     : isLocked
-                      ? (workflow.submittedAt
-                        ? `Terintegrasi ke sistem pusat pada ${new Date(workflow.submittedAt).toLocaleString('id-ID')}.`
-                        : periodStatusMeta?.isLocked
-                          ? `Periode evaluasi sedang dikunci (${periodStatusMeta.lockReason || 'Nonaktif'}).`
-                          : 'Data pengajuan sedang ditinjau oleh Admin dan terkunci sementara dari pengeditan.')
+                      ? (workflow.status === WORKFLOW_STATUS.LOCKED && (workflow.lockedAt || workflow.reviewedAt || workflow.submittedAt)
+                        ? `Terintegrasi dan dikunci final ke sistem pusat pada ${new Date(workflow.lockedAt || workflow.reviewedAt || workflow.submittedAt).toLocaleString('id-ID')}.`
+                        : workflow.status === WORKFLOW_STATUS.APPROVED && (workflow.reviewedAt || workflow.submittedAt)
+                          ? `Disahkan dan terintegrasi ke sistem pusat pada ${new Date(workflow.reviewedAt || workflow.submittedAt).toLocaleString('id-ID')}.`
+                          : workflow.submittedAt
+                            ? `Terintegrasi ke sistem pusat pada ${new Date(workflow.submittedAt).toLocaleString('id-ID')}.`
+                            : periodStatusMeta?.isLocked
+                              ? `Periode evaluasi sedang dikunci (${periodStatusMeta.lockReason || 'Nonaktif'}).`
+                              : 'Data pengajuan sedang ditinjau oleh Admin dan terkunci sementara dari pengeditan.')
                       : `Menampilkan khusus ${calculated.picTotalIndicators} indikator kinerja milik unit/PIC Anda (${calculated.picFilledInputs}/${calculated.picTotalInputs} isian terisi). Data antar-unit terisolasi secara penuh.`}
               {isUnitMode && (periodStatusMeta?.deadline || periodStatusMeta?.end) && (
                 <span style={{ display: 'block', color: periodStatusMeta?.isLocked ? '#991B1B' : '#094E68', fontWeight: 700, marginTop: '0.18rem' }}>
@@ -4432,11 +4510,12 @@ function KPIEntryContent({
             <button
               type="button"
               onClick={handleSubmit}
+              disabled={uploadingEvidenceCount > 0}
               className="clean-btn clean-btn-primary"
               style={!isReadyToSubmit ? { background: '#0E7480', borderColor: '#0E7480' } : undefined}
             >
               <Send size={14} />
-              <span>Submit ke Sistem Pusat</span>
+              <span>{uploadingEvidenceCount > 0 ? 'Menyimpan Bukti...' : 'Submit ke Sistem Pusat'}</span>
             </button>
           )}
           {!isLocked && !isUnitMode && !isAdminPrp && !isSpiMode && (

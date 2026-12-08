@@ -289,6 +289,7 @@ export default function AdminPRPDashboard() {
 
     return {
       hasSnapshot: Boolean(periodForm),
+      renbangExplicitlyLocked: Boolean(periodForm?.renbangExplicitlyLocked),
       formVersion: periodForm?.version || null,
       sections,
       board,
@@ -325,7 +326,9 @@ export default function AdminPRPDashboard() {
       code: 'QUEUE.REV',
       label: 'Pengajuan Menunggu Review',
       value: kpiPending,
-      meta: `${kpiApproved} unit telah disahkan ke SPI`,
+      meta: execDashboard.renbangExplicitlyLocked
+        ? `${kpiApproved} unit disetujui (rekap SPI dikunci)`
+        : `${kpiApproved} unit telah disahkan ke SPI`,
       to: '/internal/admin/governance?tab=submissions',
     },
     {
@@ -1089,6 +1092,11 @@ export default function AdminPRPDashboard() {
               <strong style={{ color: execDashboard.penaltyScore < 0 ? '#B91C1C' : '#334155' }}>
                 {formatIndonesianNumber(execDashboard.penaltyScore, 2)}
               </strong>
+              {execDashboard.renbangExplicitlyLocked && (
+                <span style={{ display: 'block', marginTop: '0.2rem', color: '#92400E', fontWeight: 700, fontSize: '0.7rem' }}>
+                  Progres per-unit · Rekapitulasi SPI sedang dikunci Admin
+                </span>
+              )}
             </div>
           </div>
 

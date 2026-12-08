@@ -49,12 +49,13 @@ function ensureRemoteRevWatcher() {
         const synced = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
         if (synced?.synced) {
           lastObservedRemoteRev = remoteRev;
-          const { stores } = readAllKvStores();
+          const { stores, meta } = readAllKvStores();
           const updatedKeys = Object.keys(stores || {}).filter((k) => !INTERNAL_KV_KEYS.has(k));
           publishRealtimeEvent('state:updated', {
             updatedKeys,
             originClientId: '',
             stores,
+            meta,
             audit: listAuditLogs(80),
             at: new Date().toISOString(),
           });

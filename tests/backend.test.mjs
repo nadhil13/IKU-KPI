@@ -4275,3 +4275,349 @@ test('Regresi Batch 7 (#1 SPI lock/archive guard, #2 merge bukti Bagian D, #3 ta
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Regresi Batch 8 (#1 H1 SPI edge bypasses & auditNote, #2 H4 BROADCAST_ACK global notif tanpa spam badge, #4 U2 renbangExplicitlyLocked=0%, #11e prune periode terhapus)', async () => {
+  const {
+    getDatabase,
+    closeDatabase,
+    verifyAuditChain,
+  } = await import('../backend/src/services/database.js');
+  const { EventEmitter } = await import('node:events');
+  const { handleApiRequest } = await import('../backend/src/routes/apiRouter.js');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-batch8-'));
+  const dbPath = path.join(tmpDir, 'b8.sqlite');
+  closeDatabase();
+  getDatabase(dbPath);
+
+  const invokeApi = (method, urlPath, { token = '', body = null, ip = '10.8.0.1', headers = {} } = {}) =>
+    new Promise((resolve, reject) => {
+      const payload = body ? JSON.stringify(body) : '';
+      const req = new EventEmitter();
+      req.method = method;
+      req.url = urlPath;
+      req.headers = {
+        host: 'localhost:8000',
+        origin: 'http://localhost:5173',
+        'user-agent': 'Batch8-QA-Runner/1.0',
+        ...(payload ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...headers,
+      };
+      req.socket = { remoteAddress: ip };
+      const resHeaders = {};
+      const chunks = [];
+      const res = {
+        statusCode: 200,
+        writableEnded: false,
+        setHeader(k, v) { resHeaders[String(k).toLowerCase()] = v; },
+        getHeader(k) { return resHeaders[String(k).toLowerCase()]; },
+        writeHead(status, hdrs = {}) {
+          this.statusCode = status;
+          for (const [k, v] of Object.entries(hdrs)) resHeaders[String(k).toLowerCase()] = v;
+        },
+        write(chunk) { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))); return true; },
+        end(chunk) {
+          if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+          this.writableEnded = true;
+          const buf = Buffer.concat(chunks);
+          const raw = buf.toString('utf8');
+          let json = null;
+          try { json = JSON.parse(raw); } catch { /* binary */ }
+          resolve({ status: this.statusCode, headers: resHeaders, raw, buffer: buf, json });
+        },
+      };
+      Promise.resolve(handleApiRequest(req, res)).catch(reject);
+      process.nextTick(() => {
+        if (payload) req.emit('data', Buffer.from(payload));
+        req.emit('end');
+      });
+    });
+
+  const loginApi = async (email, password, ip) => {
+    const r = await invokeApi('POST', '/api/v1/auth/login', { ip, body: { email, password } });
+    assert.equal(r.status, 200, `Login ${email} harus berhasil`);
+    return r.json;
+  };
+
+  try {
+    const adminAuth = await loginApi('admin@itpln.ac.id', 'password', '10.8.0.10');
+    const spiAuth = await loginApi('spi@itpln.ac.id', 'password', '10.8.0.11');
+    const baktAuth = await loginApi('bakt@itpln.ac.id', 'password', '10.8.0.12');
+    const bkuAuth = await loginApi('bku@itpln.ac.id', 'password', '10.8.0.13');
+
+    const initBoot = await invokeApi('GET', '/api/v1/bootstrap', { token: adminAuth.accessToken });
+    assert.equal(initBoot.status, 200);
+    const wfInit = initBoot.json.stores.prp_kpi_distribution_v1;
+    const form0 = wfInit.forms[0];
+    assert.ok(form0?.id);
+
+    // Pastikan periode 2026 aktif terbuka untuk uji SPI
+    await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'batch8-admin-0',
+        stores: {
+          prp_periods: [{
+            id: String(form0.periodId || form0.period || '2026'),
+            label: String(form0.periodLabel || form0.period || '2026'),
+            start: '2026-01-01',
+            end: '2027-12-31',
+            status: 'Active',
+            inputOpen: true,
+          }],
+        },
+      },
+    });
+    const resetSeed = await invokeApi('POST', '/api/v1/kpi/periods/reset', {
+      token: adminAuth.accessToken,
+      body: { formId: form0.id, period: form0.period, confirmText: 'RESET' },
+    });
+    assert.equal(resetSeed.status, 200);
+    const wfClean = resetSeed.json.stores.prp_kpi_distribution_v1;
+
+    const nowIso = new Date().toISOString();
+    const baktKey = `${form0.id}:bakt@itpln.ac.id`;
+    const spiKey = `${form0.id}:spi@itpln.ac.id`;
+
+    // 1. Uji #1 (H1): SPI edge cases (unknown period -> 404, unvalidated adminOverride -> 403, LOCKED + adminOverride -> 403, auditNote preservation)
+    const unknownPeriodSpi = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: spiAuth.accessToken,
+      body: { period: 'PER-TIDAK-ADA-2023', indicatorId: 'A_1b', verificationStatus: 'SESUAI_BUKTI' },
+    });
+    assert.equal(unknownPeriodSpi.status, 404, '#1 Bypass D: period tidak dikenal tanpa formId wajib 404 (tidak jatuh ke form aktif)');
+
+    // Admin menulis override pada form yang belum disahkan final (renbangValidatedFinal=false)
+    const pushUnvalidatedOvr = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'batch8-admin-1',
+        stores: {
+          prp_kpi_distribution_v1: {
+            ...wfClean,
+            forms: [{ ...form0, renbangValidatedFinal: false, renbangExplicitlyLocked: false }],
+            adminOverrides: {
+              [form0.id]: {
+                values: { a_1b_num: '100', a_1b_den: '100' },
+                updatedAt: nowIso,
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(pushUnvalidatedOvr.status, 200);
+    assert.ok(Number(pushUnvalidatedOvr.json.meta?.prp_kpi_distribution_v1?.version) > 0, '#8/#9: push mengembalikan meta.version monotonik');
+
+    const spiOnUnvalidatedOvr = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: spiAuth.accessToken,
+      body: { formId: form0.id, indicatorId: 'A_1b', verificationStatus: 'SESUAI_BUKTI' },
+    });
+    assert.equal(spiOnUnvalidatedOvr.status, 403, '#1 Bypass C: adminOverride pada form belum tervalidasi wajib ditolak 403');
+
+    // Sahkan BAKT APPROVED -> SPI boleh memberi catatan & status, lalu update status tanpa mengirim auditNote wajib mempertahankan auditNote lama
+    const pushBaktApproved = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'batch8-admin-2',
+        stores: {
+          prp_kpi_distribution_v1: {
+            ...pushUnvalidatedOvr.json.stores.prp_kpi_distribution_v1,
+            submissions: {
+              [baktKey]: {
+                formId: form0.id,
+                email: 'bakt@itpln.ac.id',
+                unit: 'BAKT',
+                picCodes: ['BAKT'],
+                status: 'APPROVED',
+                values: { a_1b_num: '90', a_1b_den: '100' },
+                submittedAt: nowIso,
+                reviewedAt: nowIso,
+              },
+              [spiKey]: {
+                formId: form0.id,
+                email: 'spi@itpln.ac.id',
+                unit: 'SPI',
+                picCodes: ['SPI'],
+                status: 'APPROVED',
+                values: { d_6_spi_val: '100' },
+                submittedAt: nowIso,
+                reviewedAt: nowIso,
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(pushBaktApproved.status, 200);
+
+    const spiSetNote = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: spiAuth.accessToken,
+      body: { formId: form0.id, indicatorId: 'A_1b', verificationStatus: 'PERLU_KLARIFIKASI', auditNote: 'Catatan audit penting' },
+    });
+    assert.equal(spiSetNote.status, 200);
+    assert.equal(spiSetNote.json.record.items.A_1b.auditNote, 'Catatan audit penting');
+
+    const spiUpdateStatusOnly = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: spiAuth.accessToken,
+      body: { formId: form0.id, indicatorId: 'A_1b', verificationStatus: 'SESUAI_BUKTI' },
+    });
+    assert.equal(spiUpdateStatusOnly.status, 200);
+    assert.equal(spiUpdateStatusOnly.json.record.items.A_1b.verificationStatus, 'SESUAI_BUKTI');
+    assert.equal(spiUpdateStatusOnly.json.record.items.A_1b.auditNote, 'Catatan audit penting', '#1: Mengubah status tanpa field auditNote tidak boleh menghapus catatan lama');
+
+    // Bypass B: BAKT LOCKED dengan sel kosong pada A_1b yang diisi lewat adminOverrides pada form renbangValidatedFinal=true -> TETAP wajib 403!
+    const pushBaktLockedWithOvr = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'batch8-admin-3',
+        stores: {
+          prp_kpi_distribution_v1: {
+            ...pushBaktApproved.json.stores.prp_kpi_distribution_v1,
+            forms: [{ ...form0, renbangValidatedFinal: true, renbangExplicitlyLocked: false }],
+            submissions: {
+              ...pushBaktApproved.json.stores.prp_kpi_distribution_v1.submissions,
+              [baktKey]: {
+                ...pushBaktApproved.json.stores.prp_kpi_distribution_v1.submissions[baktKey],
+                status: 'LOCKED',
+                values: {},
+                lockedAt: nowIso,
+                reviewedAt: nowIso,
+              },
+            },
+            adminOverrides: {
+              [form0.id]: {
+                values: { a_1b_num: '100', a_1b_den: '100' },
+                updatedAt: nowIso,
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(pushBaktLockedWithOvr.status, 200);
+
+    const spiBypassLockedWithOvr = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: spiAuth.accessToken,
+      body: { formId: form0.id, indicatorId: 'A_1b', verificationStatus: 'TEMUAN_AUDIT' },
+    });
+    assert.equal(spiBypassLockedWithOvr.status, 403, '#1 Bypass B: Unit LOCKED wajib tetap 403 meski ada adminOverrides');
+
+    // 2. Uji #4 (U2): Batal Sahkan Rekapitulasi Periode (renbangExplicitlyLocked = true) -> progressPercent=0 & spiValidatedUnits=0
+    const pushExplicitLock = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'batch8-admin-4',
+        stores: {
+          prp_kpi_distribution_v1: {
+            ...pushBaktLockedWithOvr.json.stores.prp_kpi_distribution_v1,
+            forms: [{ ...form0, renbangValidatedFinal: false, renbangExplicitlyLocked: true }],
+          },
+        },
+      },
+    });
+    assert.equal(pushExplicitLock.status, 200);
+
+    const spiBootLocked = await invokeApi('GET', '/api/v1/bootstrap', { token: spiAuth.accessToken });
+    assert.equal(spiBootLocked.status, 200);
+    const spiSummary = spiBootLocked.json.stores.prp_kpi_distribution_v1.forms[0].renbangValidationSummary;
+    assert.equal(spiSummary.renbangExplicitlyLocked, true);
+    assert.equal(spiSummary.progressPercent, 0, '#4 U2: progressPercent wajib 0 saat renbangExplicitlyLocked=true (bukan 99% atau 5%)');
+    assert.equal(spiSummary.spiValidatedUnits, 0, '#4 U2: spiValidatedUnits wajib 0 saat renbangExplicitlyLocked=true');
+
+    // 3. Uji #2 (H4): Konfirmasi baca siaran masuk ke Panel Notifikasi Global (prp_notifications_v1) tanpa menambah badge belum dibaca Admin
+    const createBc = await invokeApi('POST', '/api/v1/broadcasts', {
+      token: adminAuth.accessToken,
+      body: {
+        title: 'Siaran Batch 8 BAKT',
+        message: 'Mohon konfirmasi penerimaan instruksi Batch 8.',
+        priority: 'IMPORTANT',
+        targetType: 'PIC',
+        targetValue: 'BAKT',
+      },
+    });
+    assert.equal(createBc.status, 201);
+    const bcId = createBc.json.broadcast.id;
+
+    const ack1 = await invokeApi('POST', `/api/v1/broadcasts/${encodeURIComponent(bcId)}/ack`, { token: baktAuth.accessToken });
+    assert.equal(ack1.status, 200);
+    assert.equal(ack1.json.alreadyAcknowledged, false);
+
+    // Konfirmasi kedua wajib idempoten (tidak menggandakan notifikasi)
+    const ack2 = await invokeApi('POST', `/api/v1/broadcasts/${encodeURIComponent(bcId)}/ack`, { token: baktAuth.accessToken });
+    assert.equal(ack2.status, 200);
+    assert.equal(ack2.json.alreadyAcknowledged, true);
+
+    const adminBootAfterAck = await invokeApi('GET', '/api/v1/bootstrap', { token: adminAuth.accessToken });
+    const adminNotifs = adminBootAfterAck.json.stores.prp_notifications_v1 || [];
+    const ackNotifs = adminNotifs.filter((n) => n.kind === 'BROADCAST_ACK' && n.meta?.broadcastId === bcId);
+    assert.equal(ackNotifs.length, 1, '#2 H4: Tepat 1 entri BROADCAST_ACK wajib muncul di prp_notifications_v1 untuk Panel Notifikasi Global');
+    assert.equal(ackNotifs[0].targetType, 'ADMIN_LOG');
+    assert.equal(ackNotifs[0].includeSuperadmin, false, '#2 H4: Tidak memicu spam badge lonceng Admin');
+    assert.ok(ackNotifs[0].readBy.includes('admin@itpln.ac.id'), '#2 H4: Sudah ditandai terbaca untuk superadmin');
+    assert.equal(ackNotifs[0].actorEmail, 'bakt@itpln.ac.id');
+
+    // Unit lain (BKU) tidak boleh menerima notifikasi ack milik BAKT
+    const bkuBootAfterAck = await invokeApi('GET', '/api/v1/bootstrap', { token: bkuAuth.accessToken });
+    const bkuAckNotifs = (bkuBootAfterAck.json.stores.prp_notifications_v1 || []).filter((n) => n.kind === 'BROADCAST_ACK');
+    assert.equal(bkuAckNotifs.length, 0, '#2 H4: Unit lain tidak boleh menerima BROADCAST_ACK');
+
+    // 4. Uji #11e: Hapus periode membersihkan form terkait di server dan tidak dihidupkan kembali oleh preservedHistorical
+    const periodsBefore = adminBootAfterAck.json.stores.prp_periods || [];
+    const tempPeriod = {
+      id: 'PER-UJI-2026B',
+      label: 'Periode Uji Sementara 2026B',
+      start: '2026-01-01',
+      end: '2026-12-31',
+      status: 'Active',
+      inputOpen: true,
+    };
+    const pushWithTemp = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'batch8-admin-5',
+        stores: {
+          prp_periods: [
+            ...periodsBefore.map((p) => ({ ...p, status: 'Archived', inputOpen: false })),
+            tempPeriod,
+          ],
+        },
+      },
+    });
+    assert.equal(pushWithTemp.status, 200);
+    const formsWithTemp = pushWithTemp.json.stores.prp_kpi_distribution_v1.forms || [];
+    assert.ok(
+      formsWithTemp.some((f) => f.periodId === 'PER-UJI-2026B' || f.period === 'PER-UJI-2026B'),
+      '#11e: Periode Active baru otomatis memprovisi form KPI',
+    );
+
+    // Hapus periode sementara dan pulihkan periode awal sebagai Active
+    const pushDeleteTemp = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'batch8-admin-6',
+        stores: {
+          prp_periods: periodsBefore,
+        },
+      },
+    });
+    assert.equal(pushDeleteTemp.status, 200);
+    const formsAfterDelete = pushDeleteTemp.json.stores.prp_kpi_distribution_v1.forms || [];
+    assert.equal(
+      formsAfterDelete.some((f) => f.periodId === 'PER-UJI-2026B' || f.period === 'PER-UJI-2026B'),
+      false,
+      '#11e: Form periode terhapus wajib langsung dipangkas di server',
+    );
+
+    const baktBootAfterDelete = await invokeApi('GET', '/api/v1/bootstrap', { token: baktAuth.accessToken });
+    assert.equal(
+      (baktBootAfterDelete.json.stores.prp_periods || []).some((p) => p.id === 'PER-UJI-2026B'),
+      false,
+      '#11e: Periode terhapus tidak boleh tertinggal di bootstrap PIC',
+    );
+    assert.equal(verifyAuditChain().valid, true, 'Rantai hash audit SHA-256 wajib tetap utuh setelah seluruh operasi Batch 8');
+  } finally {
+    closeDatabase();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
