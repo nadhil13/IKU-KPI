@@ -166,6 +166,19 @@ export function registerSseClient(req, res, user, ip) {
     connectedAt: client.connectedAt,
   });
 
+  // Kirim daftar siaran aktif per-pengguna segera saat SSE tersambung/tersambung ulang
+  // agar penghentian siaran yang terjadi selama recycle koneksi tetap menarik banner secara otomatis.
+  if (user?.email) {
+    try {
+      sendSseEvent(client, 'broadcast:sync', {
+        broadcasts: listBroadcastsForUser(user),
+        at: new Date().toISOString(),
+      });
+    } catch {
+      // Abaikan jika gagal memuat daftar siaran awal
+    }
+  }
+
   if (user?.email) {
     const targetEmail = user.email.toLowerCase();
     const sameAccountClients = [...clients.values()].filter(

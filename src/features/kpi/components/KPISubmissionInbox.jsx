@@ -61,7 +61,6 @@ import {
   resetPeriodDataViaBackend,
 } from '../../../lib/realtimeSync';
 import { readAudit } from '../../internal/adminStore';
-import { markUnitSubmissionNotificationsRead } from '../../internal/notificationStore';
 import { readMergedUsers } from '../../auth/authAccounts';
 
 const labels = {
@@ -171,14 +170,10 @@ export default function KPISubmissionInbox({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const currentUserEmail = currentUser?.email || '';
   const selected = controlledSelected !== undefined ? controlledSelected : localSelected;
   const updateSelected = useCallback((next) => {
     if (onSelect) onSelect(next);
     else setLocalSelected(next);
-    if (next?.email && currentUserEmail) {
-      markUnitSubmissionNotificationsRead(next.email, currentUserEmail);
-    }
     setNote('');
     setComplete(false);
     setError('');
@@ -186,7 +181,7 @@ export default function KPISubmissionInbox({
     if (next) setSavedNotice('');
     setEvActionPanel(null);
     setNewUnitEv(null);
-  }, [onSelect, currentUserEmail]);
+  }, [onSelect]);
 
   useEffect(() => {
     // subscribeKpiWorkflow sudah mencakup prp-kpi-workflow-updated, prp-admin-updated, dan storage
@@ -202,10 +197,10 @@ export default function KPISubmissionInbox({
 
   const periodsWithStatus = useMemo(() => {
     void auditTick;
-    return listKpiPeriodsWithStatus(state).filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
+    return listKpiPeriodsWithStatus(state);
   }, [state, auditTick]);
   const [rawSelectedPeriod, setSelectedPeriod] = useState(() => {
-    const pList = listKpiPeriodsWithStatus(state).filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
+    const pList = listKpiPeriodsWithStatus(state);
     const active = pList.find((p) => p.inputOpen || p.status === 'Active');
     return active?.year || active?.id || '2026';
   });
@@ -222,7 +217,7 @@ export default function KPISubmissionInbox({
 
   const latestForm = useMemo(() => {
     if (selectedPeriod === 'ALL') {
-      return [...state.forms].reverse().find((f) => !/\b2027\b/.test(String(f.period || ''))) || state.forms[state.forms.length - 1] || null;
+      return state.forms[state.forms.length - 1] || null;
     }
     return getFormForPeriod(selectedPeriod, state, { fallbackToLatest: true }) || state.forms[state.forms.length - 1] || null;
   }, [selectedPeriod, state]);
@@ -379,7 +374,7 @@ export default function KPISubmissionInbox({
             ok: false,
             outcome: 'timeout',
             error: 'Waktu tunggu penyimpanan ke server pusat habis. Memeriksa status terakhir di server...',
-          }), 28000)),
+          }), 16000)),
         ]);
         if (!pushRes?.ok) {
           // Bila timeout atau gangguan respons (status 0 / 503), rekonsiliasi dengan server terlebih dahulu
@@ -391,7 +386,7 @@ export default function KPISubmissionInbox({
           let confirmedOnServer = false;
           if (isAmbiguousTransport && typeof verifyCommitted === 'function') {
             cancelPendingStorePush(['prp_kpi_distribution_v1', 'prp_notifications_v1', 'prp_email_outbox_v1']);
-            const synced = await bootstrapFromBackend({ force: true }).catch(() => false);
+            const synced = await bootstrapFromBackend({ force: true, timeoutMs: 8000 }).catch(() => false);
             if (synced) {
               try {
                 confirmedOnServer = Boolean(verifyCommitted(readKpiWorkflow()));
@@ -1446,7 +1441,6 @@ export default function KPISubmissionInbox({
         {[...state.forms]
           .reverse()
           .filter((f) => {
-            if (/\b2027\b/.test(String(f.period || ''))) return false;
             if (periodsWithStatus.length > 0) {
               const matchesActivePeriodList = periodsWithStatus.some(
                 (p) => doesFormMatchPeriod(f, p.year) || doesFormMatchPeriod(f, p.id) || doesFormMatchPeriod(f, p.label),
@@ -1881,6 +1875,7 @@ export default function KPISubmissionInbox({
                 saveUnitKpiByAdmin(form.id, targetEmail, currentUser, {
                   values: adminUnitEdits.values,
                   notes: adminUnitEdits.notes,
+                  deferEmailDispatch: true,
                 });
               }
               reviewUnitKpi(
@@ -1891,7 +1886,6 @@ export default function KPISubmissionInbox({
                 currentUser,
                 { deferEmailDispatch: true },
               );
-              markUnitSubmissionNotificationsRead(targetEmail, currentUser?.email);
               setAdminUnitEdits(null);
             },
             `Status unit ${unitDisplayName} berhasil diperbarui dan tersimpan permanen sebagai ${labels[status] || status}.`,
@@ -2497,8 +2491,14 @@ export default function KPISubmissionInbox({
                                       'VERIFIED',
                                       note.trim() || 'Bukti capaian sesuai dan terverifikasi oleh Admin',
                                       currentUser,
+                                      { deferEmailDispatch: true },
                                     ),
                                     `Bukti "${evContextName}" berhasil diverifikasi dan disimpan ke server pusat.`,
+                                    {
+                                      verifyCommitted: (wf) => readUnitEvidence(form.id, targetEmail, wf).some(
+                                        (evItem) => evItem.id === e.id && evItem.status === 'VERIFIED',
+                                      ),
+                                    },
                                   )}
                                 >
                                   <CheckCircle2 size={12} /> Verifikasi Bukti
@@ -2512,8 +2512,21 @@ export default function KPISubmissionInbox({
                                   disabled={savingTransition || !note.trim()}
                                   title={note.trim() ? '' : 'Tuliskan alasan penolakan pada kolom catatan terlebih dahulu'}
                                   onClick={() => runTransactionalWorkflowAction(
-                                    () => reviewUnitEvidence(form.id, targetEmail, e.id, 'REJECTED', note, currentUser),
+                                    () => reviewUnitEvidence(
+                                      form.id,
+                                      targetEmail,
+                                      e.id,
+                                      'REJECTED',
+                                      note,
+                                      currentUser,
+                                      { deferEmailDispatch: true },
+                                    ),
                                     `Bukti "${evContextName}" ditandai Ditolak dan tersimpan ke server pusat.`,
+                                    {
+                                      verifyCommitted: (wf) => readUnitEvidence(form.id, targetEmail, wf).some(
+                                        (evItem) => evItem.id === e.id && evItem.status === 'REJECTED',
+                                      ),
+                                    },
                                   )}
                                 >
                                   <X size={12} /> Tolak Bukti
@@ -2911,6 +2924,7 @@ export default function KPISubmissionInbox({
                           saveUnitKpiByAdmin(target.formId, target.email, currentUser, {
                             values: target.pendingEdits.values,
                             notes: target.pendingEdits.notes,
+                            deferEmailDispatch: true,
                           });
                         }
                         if (target.isUnapprove) {

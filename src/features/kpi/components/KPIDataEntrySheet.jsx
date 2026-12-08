@@ -3354,8 +3354,12 @@ function KPIEntryContent({
         userDraftDirtyRef.current = false;
         setSubmitValidationError('');
         setWorkflow({ ...submittedRecord, history: submittedRecord.history || [] });
-        await flushPendingStorePushNow();
-        showToast('Capaian, bukti dukung, dan keterangan berhasil terintegrasi ke sistem pusat PRP.');
+        const pushRes = await flushPendingStorePushNow();
+        if (getAccessToken() && pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+          showToast('Pengajuan tersimpan lokal, namun sinkronisasi ke server pusat sedang mencoba ulang otomatis. Jangan tutup tab sejenak.');
+        } else {
+          showToast('Capaian, bukti dukung, dan keterangan berhasil terintegrasi ke sistem pusat PRP.');
+        }
       } catch (error) {
         revealSubmitValidationError(error.message || 'Gagal mengirim pengajuan KPI ke sistem pusat.');
       }
@@ -3378,73 +3382,79 @@ function KPIEntryContent({
 
   const handleSubmit = () => {
     if (readOnly || ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(workflow.status)) return;
-    if (uploadingEvidenceCount > 0) {
-      revealSubmitValidationError('Unggahan bukti capaian masih berlangsung. Tunggu beberapa detik hingga kartu bukti selesai tersimpan lalu kirim ulang.');
-      return;
-    }
+    try {
+      if (uploadingEvidenceCount > 0) {
+        revealSubmitValidationError('Unggahan bukti capaian masih berlangsung. Tunggu beberapa detik hingga kartu bukti selesai tersimpan lalu kirim ulang.');
+        return;
+      }
 
-    const invalidCount = isUnitMode ? calculated.picInvalidInputs : calculated.totalInvalidInputs;
-    const filledCount = isUnitMode ? calculated.picFilledInputs : calculated.totalFilledInputs;
-    const requiredCount = isUnitMode ? calculated.picTotalInputs : calculated.totalInputsCount;
+      const invalidCount = isUnitMode ? calculated.picInvalidInputs : calculated.totalInvalidInputs;
+      const filledCount = isUnitMode ? calculated.picFilledInputs : calculated.totalFilledInputs;
+      const requiredCount = isUnitMode ? calculated.picTotalInputs : calculated.totalInputsCount;
 
-    if (isUnitMode && calculated.picTotalIndicators === 0) {
-      revealSubmitValidationError('Pengajuan belum dapat dikirim: Akun ini belum memiliki penugasan baris indikator PIC Utama.');
-      return;
-    }
+      if (isUnitMode && calculated.picTotalIndicators === 0) {
+        revealSubmitValidationError('Pengajuan belum dapat dikirim: Akun ini belum memiliki penugasan baris indikator PIC Utama.');
+        return;
+      }
 
-    // Baca bukti langsung dari workflow store terbaru agar tidak terblokir oleh memo yang belum sempat merender ulang
-    let liveMissingEvidenceIndicators = calculated.missingEvidenceIndicators;
-    if (isUnitMode && unitForm && unitUser?.email && liveMissingEvidenceIndicators.length > 0) {
-      const freshWf = readKpiWorkflow();
-      const freshForm = freshWf.forms?.find((f) => f.id === unitForm.id)
-        || getFormForPeriod(unitForm.period || activeForm?.period || '2026', freshWf)
-        || unitForm;
-      const freshEv = readUnitEvidence(freshForm.id, unitUser.email, freshWf);
-      const freshEvIds = new Set(freshEv.map((ev) => String(ev?.indicatorId || '')).filter(Boolean));
-      const freshMissing = [];
-      (sections || []).forEach((sec) => {
-        (sec.items || []).forEach((it) => {
-          if (editableItemIds.includes(it.id) && !freshEvIds.has(String(it.id))) {
-            freshMissing.push(`${sec.code}.${it.no}`);
-          }
+      // Baca bukti langsung dari workflow store terbaru agar tidak terblokir oleh memo yang belum sempat merender ulang
+      let liveMissingEvidenceIndicators = calculated.missingEvidenceIndicators;
+      if (isUnitMode && unitForm && unitUser?.email && liveMissingEvidenceIndicators.length > 0) {
+        const freshWf = readKpiWorkflow();
+        const freshForm = freshWf.forms?.find((f) => f.id === unitForm.id)
+          || getFormForPeriod(unitForm.period || activeForm?.period || '2026', freshWf)
+          || unitForm;
+        const freshEv = readUnitEvidence(freshForm.id, unitUser.email, freshWf);
+        const freshEvIds = new Set(freshEv.map((ev) => String(ev?.indicatorId || '')).filter(Boolean));
+        const expectedMissingSet = new Set(calculated.missingEvidenceIndicators);
+        const freshMissing = [];
+        (governedSections || []).forEach((sec) => {
+          (sec.items || []).forEach((it) => {
+            const code = `${sec.code}.${it.no}`;
+            if (editableItemIds.has(it.id) && expectedMissingSet.has(code) && !freshEvIds.has(String(it.id))) {
+              freshMissing.push(code);
+            }
+          });
         });
+        liveMissingEvidenceIndicators = freshMissing;
+      }
+
+      const problems = [];
+      if (invalidCount > 0) {
+        const detail = calculated.invalidInputDetails.slice(0, 6).join(', ');
+        problems.push(`Format isian tidak valid pada ${invalidCount} sel${detail ? `: ${detail}` : ''}.`);
+      }
+      if (filledCount < requiredCount) {
+        const missingCount = requiredCount - filledCount;
+        const detail = calculated.missingInputDetails.slice(0, 6).join(', ');
+        const more = calculated.missingInputDetails.length > 6 ? ` (+${calculated.missingInputDetails.length - 6} indikator lainnya)` : '';
+        problems.push(`Masih ada ${missingCount} ${showExcelFormulaColumn ? 'sel isian wajib [E]' : 'kolom isian wajib'} yang kosong${detail ? ` pada indikator: ${detail}${more}` : ''}.`);
+      }
+      if (isUnitMode && calculated.incompleteFormulaIndicators.length > 0) {
+        problems.push(`Perhitungan rumus belum terdefinisi (pastikan pembagi tidak nol) pada indikator: ${calculated.incompleteFormulaIndicators.join(', ')}.`);
+      }
+      if (isUnitMode && liveMissingEvidenceIndicators.length > 0) {
+        const evDetail = liveMissingEvidenceIndicators.slice(0, 8).join(', ');
+        const evMore = liveMissingEvidenceIndicators.length > 8 ? ` (+${liveMissingEvidenceIndicators.length - 8} lainnya)` : '';
+        problems.push(`${showExcelFormulaColumn ? 'Bukti capaian wajib [L]' : 'Bukti capaian wajib'} belum dilampirkan pada indikator: ${evDetail}${evMore}.`);
+      }
+
+      if (problems.length > 0) {
+        revealSubmitValidationError(`Pengajuan belum dapat dikirim ke Sistem Pusat. ${problems.join(' ')}`);
+        return;
+      }
+
+      setSubmitValidationError('');
+      setActionConfirmDialog({
+        title: 'Kirim Pengajuan KPI ke Sistem Pusat',
+        message: 'Kirim seluruh capaian dan bukti dukung unit Anda untuk ditinjau serta disahkan oleh Admin? Selama proses review, isian baris akan dikunci sementara.',
+        confirmLabel: 'Ya, Submit ke Admin',
+        danger: false,
+        onConfirm: executeSubmitNow,
       });
-      liveMissingEvidenceIndicators = freshMissing;
+    } catch (err) {
+      revealSubmitValidationError(err?.message || 'Gagal memvalidasi pengajuan KPI. Periksa kembali isian dan lampiran bukti Anda.');
     }
-
-    const problems = [];
-    if (invalidCount > 0) {
-      const detail = calculated.invalidInputDetails.slice(0, 6).join(', ');
-      problems.push(`Format isian tidak valid pada ${invalidCount} sel${detail ? `: ${detail}` : ''}.`);
-    }
-    if (filledCount < requiredCount) {
-      const missingCount = requiredCount - filledCount;
-      const detail = calculated.missingInputDetails.slice(0, 6).join(', ');
-      const more = calculated.missingInputDetails.length > 6 ? ` (+${calculated.missingInputDetails.length - 6} indikator lainnya)` : '';
-      problems.push(`Masih ada ${missingCount} ${showExcelFormulaColumn ? 'sel isian wajib [E]' : 'kolom isian wajib'} yang kosong${detail ? ` pada indikator: ${detail}${more}` : ''}.`);
-    }
-    if (isUnitMode && calculated.incompleteFormulaIndicators.length > 0) {
-      problems.push(`Perhitungan rumus belum terdefinisi (pastikan pembagi tidak nol) pada indikator: ${calculated.incompleteFormulaIndicators.join(', ')}.`);
-    }
-    if (isUnitMode && liveMissingEvidenceIndicators.length > 0) {
-      const evDetail = liveMissingEvidenceIndicators.slice(0, 8).join(', ');
-      const evMore = liveMissingEvidenceIndicators.length > 8 ? ` (+${liveMissingEvidenceIndicators.length - 8} lainnya)` : '';
-      problems.push(`${showExcelFormulaColumn ? 'Bukti capaian wajib [L]' : 'Bukti capaian wajib'} belum dilampirkan pada indikator: ${evDetail}${evMore}.`);
-    }
-
-    if (problems.length > 0) {
-      revealSubmitValidationError(`Pengajuan belum dapat dikirim ke Sistem Pusat. ${problems.join(' ')}`);
-      return;
-    }
-
-    setSubmitValidationError('');
-    setActionConfirmDialog({
-      title: 'Kirim Pengajuan KPI ke Sistem Pusat',
-      message: 'Kirim seluruh capaian dan bukti dukung unit Anda untuk ditinjau serta disahkan oleh Admin? Selama proses review, isian baris akan dikunci sementara.',
-      confirmLabel: 'Ya, Submit ke Admin',
-      danger: false,
-      onConfirm: executeSubmitNow,
-    });
   };
 
   readOnly = readOnly || (!isAdminUnitReview && ['LOCKED'].includes(workflow.status));

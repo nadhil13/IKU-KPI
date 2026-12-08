@@ -143,16 +143,34 @@ export function ActiveBroadcastBanner({ onOpenManager }) {
   const [, setBroadcastVersion] = useState(0);
 
   useEffect(() => {
-    fetchActiveBroadcastsViaBackend()
-      .then(() => setBroadcastVersion((v) => v + 1))
-      .catch(() => undefined);
+    const syncBcasts = () => {
+      fetchActiveBroadcastsViaBackend()
+        .then(() => setBroadcastVersion((v) => v + 1))
+        .catch(() => undefined);
+    };
+    syncBcasts();
     const unsub = subscribeBroadcasts(() => {
       setBroadcastVersion((v) => v + 1);
     });
+    const onFocusOrVis = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      syncBcasts();
+    };
+    window.addEventListener('focus', onFocusOrVis);
+    window.addEventListener('visibilitychange', onFocusOrVis);
+    const pollId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (getActiveBroadcastsForUser(currentUser).length > 0) {
+        syncBcasts();
+      }
+    }, 10000);
     return () => {
       unsub();
+      window.removeEventListener('focus', onFocusOrVis);
+      window.removeEventListener('visibilitychange', onFocusOrVis);
+      window.clearInterval(pollId);
     };
-  }, [currentUser?.email]);
+  }, [currentUser]);
 
   if (!currentUser) return null;
 
@@ -454,7 +472,7 @@ export function BroadcastComposerModal({ open, onClose }) {
         `Siaran "${created.title}" berhasil dikirim secara realtime ke ${formatBroadcastTargetLabel(created)}${sendEmail ? ' dan tercatat pada Outbox Audit Email.' : '.'}`,
       );
     } catch (err) {
-      setFeedback(err.message || 'Gagal mengirim siaran.');
+      setFeedback(err?.message || 'Gagal mengirim siaran ke server pusat. Silakan coba lagi.');
     } finally {
       setSending(false);
     }

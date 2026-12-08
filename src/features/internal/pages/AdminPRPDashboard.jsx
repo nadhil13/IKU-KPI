@@ -118,7 +118,7 @@ export default function AdminPRPDashboard() {
 
   const kpiPeriods = useMemo(() => {
     void tick;
-    return listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
+    return listKpiPeriodsWithStatus();
   }, [tick]);
 
   const defaultActivePeriodId = useMemo(() => {
@@ -155,8 +155,12 @@ export default function AdminPRPDashboard() {
   const users = readMergedUsers();
   const kpi = readKpiWorkflow();
   const globalNotifs = readNotifications();
-  const kpiPending = Object.values(kpi.submissions).filter((record) => record.status === 'SUBMITTED').length;
-  const kpiApproved = Object.values(kpi.submissions).filter((record) => record.status === 'APPROVED' || record.status === 'LOCKED').length;
+  const selectedPeriodForm = getFormForPeriod(selectedPeriodId, kpi, { fallbackToLatest: false });
+  const selectedPeriodSubmissions = selectedPeriodForm
+    ? Object.values(kpi.submissions || {}).filter((record) => String(record?.formId || '') === String(selectedPeriodForm.id))
+    : [];
+  const kpiPending = selectedPeriodSubmissions.filter((record) => record.status === 'SUBMITTED').length;
+  const kpiApproved = selectedPeriodSubmissions.filter((record) => record.status === 'APPROVED' || record.status === 'LOCKED').length;
   const active = users.filter((user) => user.status === 'Aktif').length;
   const sysConfig = readSystemConfig();
   const activePeriodLabel = defaultActivePeriodId;
@@ -404,36 +408,72 @@ export default function AdminPRPDashboard() {
     },
   ];
 
-  const activity = [
-    ...readAudit().map((entry) => ({
-      at: entry.at,
-      title: entry.action,
-      detail: `${entry.detail} (${entry.actor})`,
-      status: 'AUDIT',
-      tone: 'audit',
-    })),
-    ...Object.values(kpi.submissions).flatMap((record) =>
-      (record.history || []).map((entry) => ({
-        at: entry.at,
-        title: 'SUBMISSION_KPI_UNIT',
-        detail: `${record.unit || record.email}${entry.note ? `: ${entry.note}` : ''}`,
-        status: entry.status,
-        tone: entry.status === 'APPROVED' ? 'ok' : entry.status === 'SUBMITTED' ? 'pending' : 'neutral',
-      })),
-    ),
-  ]
-    .filter((entry) => entry.at)
-    .sort((a, b) => new Date(b.at) - new Date(a.at))
-    .slice(0, 8)
-    .map((entry) => ({
-      ...entry,
-      time: new Date(entry.at).toLocaleString('id-ID', {
-        day: '2-digit',
-        month: 'short',
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-    }));
+  const activity = (() => {
+    const targetFormId = selectedPeriodForm?.id ? String(selectedPeriodForm.id) : '';
+    const periodTokens = [
+      selectedPeriodMeta?.id,
+      selectedPeriodMeta?.label,
+      selectedPeriodMeta?.year,
+      selectedPeriodForm?.period,
+      selectedPeriodForm?.periodLabel,
+    ]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    const otherPeriodTokens = kpiPeriods
+      .filter((p) => String(p.id || '') !== String(selectedPeriodMeta?.id || '') && String(p.year || '') !== String(selectedPeriodMeta?.year || ''))
+      .flatMap((p) => [p.id, p.label, p.year])
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter((tok) => tok && !periodTokens.includes(tok));
+
+    const startMs = selectedPeriodMeta?.start ? Date.parse(`${selectedPeriodMeta.start}T00:00:00`) : Number.NaN;
+    const endMs = selectedPeriodMeta?.end ? Date.parse(`${selectedPeriodMeta.end}T23:59:59.999`) : Number.NaN;
+    const isArchivedView = selectedPeriodMeta?.status === 'Archived';
+
+    const auditMatchesPeriod = (entry) => {
+      const text = `${entry?.action || ''} ${entry?.detail || ''}`.toLowerCase();
+      if (targetFormId && text.includes(targetFormId.toLowerCase())) return true;
+      if (periodTokens.some((tok) => tok.length >= 4 && text.includes(tok))) return true;
+      if (otherPeriodTokens.some((tok) => tok.length >= 4 && text.includes(tok))) return false;
+      const atMs = Date.parse(entry?.at || '');
+      if (Number.isFinite(atMs) && Number.isFinite(startMs) && Number.isFinite(endMs)) {
+        return atMs >= startMs && atMs <= endMs;
+      }
+      return !isArchivedView;
+    };
+
+    return [
+      ...readAudit()
+        .filter(auditMatchesPeriod)
+        .map((entry) => ({
+          at: entry.at,
+          title: entry.action,
+          detail: `${entry.detail} (${entry.actor})`,
+          status: 'AUDIT',
+          tone: 'audit',
+        })),
+      ...selectedPeriodSubmissions.flatMap((record) =>
+        (record.history || []).map((entry) => ({
+          at: entry.at,
+          title: 'SUBMISSION_KPI_UNIT',
+          detail: `${record.unit || record.email}${entry.note ? `: ${entry.note}` : ''}`,
+          status: entry.status,
+          tone: entry.status === 'APPROVED' || entry.status === 'LOCKED' ? 'ok' : entry.status === 'SUBMITTED' ? 'pending' : 'neutral',
+        })),
+      ),
+    ]
+      .filter((entry) => entry.at)
+      .sort((a, b) => new Date(b.at) - new Date(a.at))
+      .slice(0, 8)
+      .map((entry) => ({
+        ...entry,
+        time: new Date(entry.at).toLocaleString('id-ID', {
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      }));
+  })();
 
   useEffect(() => {
     if (!pageRef.current) return undefined;
@@ -1495,7 +1535,7 @@ export default function AdminPRPDashboard() {
                   letterSpacing: '0.1em',
                 }}
               >
-                05 · JURNAL KRONOLOGIS
+                05 · JURNAL KRONOLOGIS · {String(selectedPeriodMeta?.label || selectedPeriodId || '').toUpperCase()}
               </span>
               <h2>Aliran Aktivitas &amp; Audit Sistem</h2>
             </div>
@@ -1547,7 +1587,7 @@ export default function AdminPRPDashboard() {
                   lineHeight: 1.6,
                 }}
               >
-                Belum ada rekaman aktivitas pada sesi ini. Setiap perubahan struktur formula, pengajuan unit, maupun kebijakan sistem akan tercatat di sini.
+                Belum ada rekaman aktivitas atau pengajuan KPI tercatat pada periode {selectedPeriodMeta?.label || selectedPeriodId}. Setiap perubahan struktur formula, pengajuan unit, maupun audit periode terkait akan tercatat di sini.
               </div>
             )}
           </div>

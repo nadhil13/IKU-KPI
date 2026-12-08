@@ -56,14 +56,6 @@ const CANONICAL_AUDIT_ACTIONS = [
   'EXPORT_AUDIT',
 ];
 
-const getLocalTodayIso = () => {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-};
-
 const toLocalDateKey = (isoStr) => {
   if (!isoStr || typeof isoStr !== 'string') return '';
   const dt = new Date(isoStr);
@@ -111,8 +103,40 @@ function formatDeadlineDisplay(value) {
   });
 }
 
-function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '', onSavePeriod, onDeletePeriod, onResetPeriodData }) {
+function normalizeDeadlineInput(raw) {
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  const match = str.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::\d{2})?/);
+  return match ? match[1] : str;
+}
+
+function getCurrentTimestampInfo() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return {
+    nowMs: now.getTime(),
+    nowIso: now.toISOString(),
+    todayIso: `${y}-${m}-${d}`,
+    currentYear: y,
+    newPeriodId: `PER-${now.getTime().toString(36).toUpperCase()}`,
+  };
+}
+
+function PeriodRow({
+  period,
+  globalDeadline,
+  canDelete,
+  deleteDisabledReason = '',
+  onSavePeriod,
+  onCancelEdit,
+  onDeletePeriod,
+  onResetPeriodData,
+}) {
   const [draft, setDraft] = useState({});
+  const [rowError, setRowError] = useState('');
+  const [savingRow, setSavingRow] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -123,7 +147,7 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
   const labelVal = 'label' in draft ? draft.label : (period.label || '');
   const startVal = 'start' in draft ? draft.start : (period.start || '');
   const endVal = 'end' in draft ? draft.end : (period.end || '');
-  const deadlineVal = 'submissionDeadline' in draft ? draft.submissionDeadline : (period.submissionDeadline || '');
+  const deadlineVal = 'submissionDeadline' in draft ? draft.submissionDeadline : normalizeDeadlineInput(period.submissionDeadline || '');
   const statusVal = 'status' in draft ? draft.status : (period.status || 'Draft');
   const inputOpenVal = 'inputOpen' in draft ? draft.inputOpen : (period.inputOpen !== false);
   const isArchivedLocked = period.status === 'Archived' && statusVal === 'Archived';
@@ -135,24 +159,46 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
     labelVal.trim() !== String(period.label || '').trim()
     || startVal !== String(period.start || '')
     || endVal !== String(period.end || '')
-    || deadlineVal !== String(period.submissionDeadline || '')
+    || normalizeDeadlineInput(deadlineVal) !== normalizeDeadlineInput(period.submissionDeadline || '')
     || statusVal !== String(period.status || 'Draft')
     || inputOpenVal !== (period.inputOpen !== false)
   );
 
-  const handleSave = () => {
-    const ok = onSavePeriod(period.id, {
-      ...period,
-      label: labelVal.trim(),
-      start: startVal,
-      end: endVal,
-      submissionDeadline: deadlineVal,
-      status: statusVal,
-      inputOpen: statusVal === 'Archived' ? false : inputOpenVal,
-    });
-    if (ok) {
-      setDraft({});
+  const patchDraft = (patch) => {
+    setRowError('');
+    setDraft((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleSave = async () => {
+    if (savingRow) return;
+    setRowError('');
+    setSavingRow(true);
+    try {
+      const result = await onSavePeriod(period.id, {
+        ...period,
+        label: labelVal.trim(),
+        start: startVal,
+        end: endVal,
+        submissionDeadline: normalizeDeadlineInput(deadlineVal),
+        status: statusVal,
+        inputOpen: statusVal === 'Archived' ? false : inputOpenVal,
+      });
+      const ok = typeof result === 'object' ? Boolean(result?.ok) : Boolean(result);
+      if (ok) {
+        setDraft({});
+        setRowError('');
+      } else if (typeof result === 'object' && result?.error) {
+        setRowError(result.error);
+      }
+    } finally {
+      setSavingRow(false);
     }
+  };
+
+  const handleCancel = () => {
+    setDraft({});
+    setRowError('');
+    onCancelEdit?.();
   };
 
   return (
@@ -170,7 +216,7 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
           disabled={isArchivedLocked}
           readOnly={isArchivedLocked}
           style={lockedInputStyle}
-          onChange={(event) => setDraft((prev) => ({ ...prev, label: event.target.value }))}
+          onChange={(event) => patchDraft({ label: event.target.value })}
         />
         {isArchivedLocked && (
           <small style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px', color: '#64748B', fontSize: '0.67rem', fontWeight: 700 }}>
@@ -188,7 +234,7 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
           disabled={isArchivedLocked}
           readOnly={isArchivedLocked}
           style={lockedInputStyle}
-          onChange={(event) => setDraft((prev) => ({ ...prev, start: event.target.value }))}
+          onChange={(event) => patchDraft({ start: event.target.value })}
         />
       </div>
       <div className="gov-period-cell">
@@ -201,7 +247,7 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
           disabled={isArchivedLocked}
           readOnly={isArchivedLocked}
           style={lockedInputStyle}
-          onChange={(event) => setDraft((prev) => ({ ...prev, end: event.target.value }))}
+          onChange={(event) => patchDraft({ end: event.target.value })}
         />
       </div>
       {(() => {
@@ -221,7 +267,7 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
                 disabled={isArchivedLocked}
                 readOnly={isArchivedLocked}
                 style={lockedInputStyle}
-                onChange={(event) => setDraft((prev) => ({ ...prev, submissionDeadline: event.target.value }))}
+                onChange={(event) => patchDraft({ submissionDeadline: event.target.value })}
               />
               <small style={{ display: 'block', marginTop: '4px', color: isDeadlinePassed ? '#B91C1C' : (deadlineVal ? '#094E68' : '#475569'), fontSize: '0.68rem', fontWeight: (isDeadlinePassed || deadlineVal) ? 700 : 400 }}>
                 {isArchivedLocked
@@ -243,15 +289,14 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
                 value={statusVal}
                 onChange={(event) => {
                   const nextStatus = event.target.value;
-                  setDraft((prev) => ({
-                    ...prev,
+                  patchDraft({
                     status: nextStatus,
                     ...(nextStatus === 'Archived'
                       ? { inputOpen: false }
                       : nextStatus === 'Active'
                         ? { inputOpen: true }
                         : {}),
-                  }));
+                  });
                 }}
               >
                 <option>Active</option>
@@ -269,7 +314,7 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
                     aria-label={`Buka akses input untuk ${period.label}`}
                     checked={statusVal === 'Archived' ? false : inputOpenVal}
                     disabled={isArchivedLocked || statusVal === 'Archived'}
-                    onChange={(event) => setDraft((prev) => ({ ...prev, inputOpen: event.target.checked }))}
+                    onChange={(event) => patchDraft({ inputOpen: event.target.checked })}
                   />
                   <span>Input dibuka</span>
                 </label>
@@ -295,19 +340,20 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
                 <button
                   type="button"
                   className={`gov-button ${isDirty ? 'gov-button-primary' : ''}`}
-                  disabled={!isDirty}
-                  style={{ minHeight: '38px', padding: '0.35rem 0.75rem', opacity: isDirty ? 1 : 0.55 }}
+                  disabled={!isDirty || savingRow}
+                  style={{ minHeight: '38px', padding: '0.35rem 0.75rem', opacity: isDirty && !savingRow ? 1 : 0.55 }}
                   onClick={handleSave}
                 >
                   <Save size={13} />
-                  <span>Simpan Perubahan</span>
+                  <span>{savingRow ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
                 </button>
                 {isDirty && (
                   <button
                     type="button"
                     className="gov-button"
+                    disabled={savingRow}
                     style={{ minHeight: '38px', padding: '0.35rem 0.65rem' }}
-                    onClick={() => setDraft({})}
+                    onClick={handleCancel}
                   >
                     <span>Batal</span>
                   </button>
@@ -342,6 +388,24 @@ function PeriodRow({ period, globalDeadline, canDelete, deleteDisabledReason = '
                   <span>Hapus</span>
                 </button>
               </div>
+              {rowError && (
+                <div
+                  role="alert"
+                  style={{
+                    marginTop: '0.45rem',
+                    padding: '0.5rem 0.7rem',
+                    borderRadius: '6px',
+                    border: '1px solid #DC2626',
+                    background: '#FEF2F2',
+                    color: '#991B1B',
+                    fontSize: '0.74rem',
+                    fontWeight: 700,
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {rowError}
+                </div>
+              )}
             </div>
           </>
         );
@@ -363,16 +427,24 @@ export default function PRPGovernance() {
   const activeTab = VALID_TAB_IDS.has(rawTab) ? rawTab : 'kpi-builder';
 
   const selectTab = (tabId) => {
+    setFeedback('');
+    setFeedbackTone('info');
     setSearchParams({ tab: tabId }, { replace: true });
   };
 
-  const [periods, setPeriods] = useState(() => readJSON('prp_periods', DEFAULT_PERIODS).filter((p) => !/\b2027\b/.test(String(p.id || ''))));
+  const [periods, setPeriods] = useState(() => readJSON('prp_periods', DEFAULT_PERIODS));
   const [audit, setAudit] = useState(() => readJSON('prp_audit', []));
   const [globalNotifs, setGlobalNotifs] = useState(() => readNotifications());
   const [emailOutbox, setEmailOutbox] = useState(() => readEmailOutbox());
   const [notifKindFilter, setNotifKindFilter] = useState('');
   const [notifSearch, setNotifSearch] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [feedbackTone, setFeedbackTone] = useState('info');
+  const feedbackBannerRef = useRef(null);
+  const showFeedback = (message, tone = 'info') => {
+    setFeedback(message);
+    setFeedbackTone(tone);
+  };
   const [search, setSearch] = useState('');
   const [auditFilter, setAuditFilter] = useState({ action: '', actor: '', from: '', to: '' });
   const [serverFilteredAudit, setServerFilteredAudit] = useState(null);
@@ -418,7 +490,7 @@ export default function PRPGovernance() {
     const refresh = (event) => {
       if (event?.type === 'storage' && event.key && !RELEVANT_KEYS.has(event.key)) return;
       setAudit(readAudit());
-      setPeriods(readJSON('prp_periods', DEFAULT_PERIODS).filter((p) => !/\b2027\b/.test(String(p.id || ''))));
+      setPeriods(readJSON('prp_periods', DEFAULT_PERIODS));
       setGlobalNotifs(readNotifications());
       setEmailOutbox(readEmailOutbox());
       setUsersTick((n) => n + 1);
@@ -597,7 +669,7 @@ export default function PRPGovernance() {
     writeAudit('EXPORT_AUDIT', `${filteredAudit.length} entri (CSV)`, actor);
   };
 
-  const validatePeriods = (items) => {
+  const validatePeriods = (items, targetId = '') => {
     if (!Array.isArray(items) || !items.length) throw new Error('Daftar periode harus berisi minimal satu periode.');
     const ids = new Set();
     const validDate = (value) =>
@@ -606,39 +678,47 @@ export default function PRPGovernance() {
       Number.isFinite(Date.parse(value)) &&
       new Date(value).toISOString().slice(0, 10) === value;
     for (const period of items) {
-      if (
-        !period ||
-        typeof period.id !== 'string' ||
-        !period.id.trim() ||
-        ids.has(period.id) ||
-        typeof period.label !== 'string' ||
-        !period.label.trim() ||
-        !['Active', 'Draft', 'Archived'].includes(period.status) ||
-        typeof period.inputOpen !== 'boolean' ||
-        !validDate(period.start) ||
-        !validDate(period.end) ||
-        period.start > period.end
-      ) {
-        throw new Error('Setiap periode wajib memiliki ID unik, nama, status, flag input, dan rentang tanggal yang valid.');
+      if (!period || typeof period.id !== 'string' || !period.id.trim() || ids.has(period.id)) {
+        throw new Error('Setiap periode wajib memiliki ID yang unik.');
       }
       ids.add(period.id);
-      const deadline = period.submissionDeadline;
-      if (
-        deadline !== undefined &&
-        (typeof deadline !== 'string' ||
-          (deadline &&
-            (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(deadline) ||
-              !validDate(deadline.slice(0, 10)) ||
-              !Number.isFinite(new Date(deadline).getTime()) ||
-              deadline.slice(11) > '23:59' ||
-              deadline.slice(14) > '59' ||
-              deadline.slice(0, 10) < period.start ||
-              deadline.slice(0, 10) > period.end)))
-      ) {
-        throw new Error('Tenggat periode harus valid dan berada dalam rentang awal sampai akhir periode.');
+      const isTarget = !targetId || period.id === targetId;
+      if (!isTarget) continue;
+      if (typeof period.label !== 'string' || !period.label.trim()) {
+        throw new Error('Nama periode wajib diisi.');
+      }
+      if (!['Active', 'Draft', 'Archived'].includes(period.status) || typeof period.inputOpen !== 'boolean') {
+        throw new Error('Status siklus dan flag akses input periode tidak valid.');
+      }
+      if (!validDate(period.start) || !validDate(period.end)) {
+        throw new Error('Tanggal mulai dan tanggal akhir periode harus berupa tanggal kalender yang valid (YYYY-MM-DD).');
+      }
+      if (period.start > period.end) {
+        throw new Error(`Tanggal mulai (${period.start}) tidak boleh lebih lambat dari tanggal akhir (${period.end}).`);
+      }
+      const rawDeadline = period.submissionDeadline;
+      if (rawDeadline !== undefined && rawDeadline !== null && rawDeadline !== '') {
+        if (typeof rawDeadline !== 'string') {
+          throw new Error('Format tenggat pengisian periode tidak valid.');
+        }
+        const deadline = normalizeDeadlineInput(rawDeadline);
+        if (
+          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(deadline)
+          || !validDate(deadline.slice(0, 10))
+          || !Number.isFinite(new Date(deadline).getTime())
+          || deadline.slice(11, 13) > '23'
+          || deadline.slice(14, 16) > '59'
+        ) {
+          throw new Error('Format tenggat pengisian periode harus tanggal dan jam yang valid.');
+        }
+        if (deadline.slice(0, 10) < period.start || deadline.slice(0, 10) > period.end) {
+          throw new Error(
+            `Tenggat pengisian (${deadline.slice(0, 10)}) harus berada di antara tanggal mulai (${period.start}) dan tanggal akhir (${period.end}).`,
+          );
+        }
       }
     }
-    if (items.filter((period) => period.status === 'Active').length > 1) throw new Error('Hanya satu periode boleh aktif.');
+    if (items.filter((period) => period.status === 'Active').length > 1) throw new Error('Hanya satu periode boleh aktif pada saat yang sama.');
   };
 
   useEffect(() => {
@@ -733,15 +813,24 @@ export default function PRPGovernance() {
     [periods]
   );
 
-  const savePeriods = (next, detail = 'Periode evaluasi diperbarui', { notify = true, successMessage = '', skipFlush = false } = {}) => {
+  const savePeriods = async (
+    next,
+    detail = 'Periode evaluasi diperbarui',
+    { notify = true, successMessage = '', skipFlush = false, targetId = '' } = {},
+  ) => {
     try {
-      if (next.some((p) => /\b2027\b/.test(`${p.id || ''} ${p.label || ''}`))) {
-        throw new Error('Konfigurasi periode 2027 ditunda terlebih dahulu agar fokus menyelesaikan periode berjalan (2025/2026).');
-      }
-      validatePeriods(next);
+      const normalizedNext = (Array.isArray(next) ? next : []).map((p) => ({
+        ...p,
+        submissionDeadline: normalizeDeadlineInput(p?.submissionDeadline || ''),
+      }));
+      validatePeriods(normalizedNext, targetId);
       const previous = readJSON('prp_periods', DEFAULT_PERIODS);
-      if (JSON.stringify(previous) === JSON.stringify(next)) return true;
-      localStorage.setItem('prp_periods', JSON.stringify(next));
+      if (JSON.stringify(previous) === JSON.stringify(normalizedNext)) {
+        const msg = successMessage || 'Tidak ada perubahan baru pada daftar periode.';
+        showFeedback(msg, 'success');
+        return { ok: true, message: msg };
+      }
+      localStorage.setItem('prp_periods', JSON.stringify(normalizedNext));
       writeAudit('PERIODE_EVALUASI', detail, actor);
       if (notify) {
         pushRealtimeNotification({
@@ -756,48 +845,54 @@ export default function PRPGovernance() {
           actorEmail: currentUser?.email || 'admin@itpln.ac.id',
         });
       }
-      setPeriods(next);
+      setPeriods(normalizedNext);
       window.dispatchEvent(new CustomEvent('prp-admin-updated'));
       if (!skipFlush) {
-        flushPendingStorePushNow().catch(() => undefined);
+        const pushRes = await flushPendingStorePushNow().catch((err) => ({ ok: false, error: err?.message }));
+        if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+          const syncErr = pushRes.error || 'Gagal menyinkronkan perubahan periode ke server pusat.';
+          showFeedback(syncErr, 'error');
+          return { ok: false, error: syncErr };
+        }
       }
-      setFeedback(
-        successMessage
-          || (notify
-            ? 'Perubahan periode berhasil disimpan, diaudit, dan dinotifikasikan ke seluruh unit.'
-            : 'Daftar periode berhasil diperbarui dan disimpan ke server.'),
-      );
-      return true;
+      const msg = successMessage
+        || (notify
+          ? 'Perubahan periode berhasil disimpan, diaudit, dan dinotifikasikan ke seluruh unit.'
+          : 'Daftar periode berhasil diperbarui dan disimpan ke server.');
+      showFeedback(msg, 'success');
+      return { ok: true, message: msg };
     } catch (error) {
-      setFeedback(error.message);
-      return false;
+      const errMsg = error?.message || 'Gagal menyimpan perubahan periode.';
+      showFeedback(errMsg, 'error');
+      return { ok: false, error: errMsg };
     }
   };
 
-  const saveEditedPeriod = (id, updatedRow) => {
+  const saveEditedPeriod = async (id, updatedRow) => {
     const existing = periods.find((p) => p.id === id);
     if (existing?.status === 'Archived' && updatedRow.status === 'Archived') {
-      setFeedback('Periode berstatus Arsip terkunci dari pengubahan data. Ubah status ke Draft atau Active terlebih dahulu bila ingin mengubahnya.');
-      return false;
+      const errMsg = 'Periode berstatus Arsip terkunci dari pengubahan data. Ubah status ke Draft atau Active terlebih dahulu bila ingin mengubahnya.';
+      showFeedback(errMsg, 'error');
+      return { ok: false, error: errMsg };
     }
-    const todayIso = getLocalTodayIso();
+    const { todayIso, nowIso, nowMs } = getCurrentTimestampInfo();
     const isActivatingPeriod = updatedRow.status === 'Active' && existing?.status !== 'Active';
     const normalizedRow = {
       ...updatedRow,
+      submissionDeadline: normalizeDeadlineInput(updatedRow.submissionDeadline || ''),
       inputOpen: updatedRow.status === 'Archived'
         ? false
         : (isActivatingPeriod && updatedRow.inputOpen === undefined ? true : Boolean(updatedRow.inputOpen)),
-      ...(updatedRow.status === 'Active' ? { syncedAt: new Date().toISOString() } : {}),
+      ...(updatedRow.status === 'Active' ? { syncedAt: nowIso } : {}),
     };
     if (
       (normalizedRow.inputOpen === true || normalizedRow.status === 'Active')
       && normalizedRow.end
       && normalizedRow.end < todayIso
     ) {
-      setFeedback(
-        `Tanggal akhir (${normalizedRow.end}) sudah melewati hari ini (${todayIso}). Gunakan tanggal akhir hari ini atau setelahnya untuk periode aktif/terbuka, atau ubah status siklus ke Archived.`,
-      );
-      return false;
+      const errMsg = `Tanggal akhir (${normalizedRow.end}) sudah melewati hari ini (${todayIso}). Gunakan tanggal akhir hari ini atau setelahnya untuk periode aktif/terbuka, atau ubah status siklus ke Archived.`;
+      showFeedback(errMsg, 'error');
+      return { ok: false, error: errMsg };
     }
     const nextList = periods.map((period) => {
       if (period.id === id) return normalizedRow;
@@ -810,7 +905,7 @@ export default function PRPGovernance() {
     const wasDeactivatingActive = existing?.status === 'Active' && normalizedRow.status !== 'Active' && !hasActiveAfterSave;
     const effectiveDeadline = normalizedRow.submissionDeadline || readSystemConfig()?.submissionDeadline || '';
     const deadlineMs = effectiveDeadline ? Date.parse(effectiveDeadline) : Number.NaN;
-    const isDeadlinePassed = Boolean(effectiveDeadline && Number.isFinite(deadlineMs) && Date.now() > deadlineMs);
+    const isDeadlinePassed = Boolean(effectiveDeadline && Number.isFinite(deadlineMs) && nowMs > deadlineMs);
     const inputStatusText = !normalizedRow.inputOpen
       ? 'Ditutup'
       : (isDeadlinePassed ? 'Terkunci Tenggat' : 'Dibuka');
@@ -825,15 +920,21 @@ export default function PRPGovernance() {
     const customSuccessMessage = wasDeactivatingActive
       ? `Periode "${normalizedRow.label || id}" disimpan sebagai ${normalizedRow.status}. Saat ini tidak ada periode aktif; ubah status periode lain ke Active jika ingin membuka kembali pengisian KPI unit.`
       : '';
-    const saved = savePeriods(nextList, detailParts.join(' · '), {
+    const saved = await savePeriods(nextList, detailParts.join(' · '), {
       notify: true,
       successMessage: customSuccessMessage,
       skipFlush: normalizedRow.status === 'Active',
+      targetId: id,
     });
-    if (saved && normalizedRow.status === 'Active') {
+    if (saved.ok && normalizedRow.status === 'Active') {
       // Pastikan periode aktif langsung memiliki formulir distribusi KPI lalu dorong prp_periods + prp_kpi_distribution_v1 dalam satu flush
       ensureKpiFormForPeriod(normalizedRow, currentUser, KPI_SECTIONS_CONFIG);
-      flushPendingStorePushNow().catch(() => undefined);
+      const pushRes = await flushPendingStorePushNow().catch((err) => ({ ok: false, error: err?.message }));
+      if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+        const syncErr = pushRes.error || 'Gagal menyinkronkan periode aktif ke server pusat.';
+        showFeedback(syncErr, 'error');
+        return { ok: false, error: syncErr };
+      }
     }
     return saved;
   };
@@ -842,11 +943,11 @@ export default function PRPGovernance() {
     const target = periods.find((p) => p.id === id);
     if (!target) return;
     if (periods.length <= 1) {
-      setFeedback('Minimal satu periode evaluasi harus tetap tersedia.');
+      showFeedback('Minimal satu periode evaluasi harus tetap tersedia.', 'error');
       return;
     }
     if (target.status === 'Active') {
-      setFeedback('Periode berstatus Active tidak dapat dihapus sebelum periode lain diaktifkan atau statusnya diubah ke Draft/Archived.');
+      showFeedback('Periode berstatus Active tidak dapat dihapus sebelum periode lain diaktifkan atau statusnya diubah ke Draft/Archived.', 'error');
       return;
     }
     setPendingDeletePeriod(target);
@@ -856,7 +957,7 @@ export default function PRPGovernance() {
     const target = pendingDeletePeriod;
     setPendingDeletePeriod(null);
     if (!target) return;
-    const ok = savePeriods(
+    const res = await savePeriods(
       periods.filter((p) => p.id !== target.id),
       `Periode ${target.label || target.id} (${target.id}) dihapus oleh Admin`,
       {
@@ -865,10 +966,10 @@ export default function PRPGovernance() {
         successMessage: `Periode "${target.label || target.id}" sedang dihapus dan disinkronkan ke server...`,
       },
     );
-    if (ok) {
+    if (res.ok) {
       removeKpiFormsForDeletedPeriod([target.id, target.label], currentUser);
       await flushPendingStorePushNow().catch(() => undefined);
-      setFeedback(`Periode "${target.label || target.id}" berhasil dihapus dan disinkronkan ke seluruh unit.`);
+      showFeedback(`Periode "${target.label || target.id}" berhasil dihapus dan disinkronkan ke seluruh unit.`, 'success');
     }
   };
 
@@ -924,11 +1025,11 @@ export default function PRPGovernance() {
     }
   };
 
-  const addPeriod = () => {
-    const todayIso = getLocalTodayIso();
-    const currentYear = new Date().getFullYear();
-    const defaultEndIso = `${currentYear}-12-31` >= todayIso ? `${currentYear}-12-31` : todayIso;
-    const newId = `PER-${Date.now().toString(36).toUpperCase()}`;
+  const addPeriod = async () => {
+    const { todayIso, currentYear, newPeriodId: newId } = getCurrentTimestampInfo();
+    const defaultEndIso = todayIso >= `${currentYear}-10-01`
+      ? `${currentYear + 1}-12-31`
+      : (`${currentYear}-12-31` >= todayIso ? `${currentYear}-12-31` : todayIso);
     const newEntry = {
       id: newId,
       label: `Periode Evaluasi Baru (${periods.length + 1})`,
@@ -938,12 +1039,13 @@ export default function PRPGovernance() {
       inputOpen: false,
       submissionDeadline: '',
     };
-    savePeriods(
+    await savePeriods(
       [...periods, newEntry],
       `Periode draft baru "${newEntry.label}" (${newId}) ditambahkan`,
       {
         notify: false,
-        successMessage: `Periode draft baru "${newEntry.label}" berhasil ditambahkan. Sesuaikan tanggal/status lalu klik Simpan Perubahan pada baris tersebut.`,
+        targetId: newId,
+        successMessage: `Periode draft baru "${newEntry.label}" berhasil ditambahkan. Sesuaikan nama/tanggal/status lalu klik Simpan Perubahan pada baris tersebut.`,
       },
     );
   };
@@ -1273,6 +1375,20 @@ export default function PRPGovernance() {
           color: #072534;
           font-size: 0.8rem;
           font-weight: 600;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.75rem;
+        }
+        .gov-feedback-banner[data-tone="error"] {
+          border-color: #DC2626;
+          background: #FEF2F2;
+          color: #991B1B;
+        }
+        .gov-feedback-banner[data-tone="success"] {
+          border-color: #166534;
+          background: #F0FDF4;
+          color: #14532D;
         }
         @media (max-width: 1360px) {
           .gov-period-row {
@@ -1390,8 +1506,35 @@ export default function PRPGovernance() {
 
         <div id="gov-active-tabpanel" ref={tabStageRef} role="tabpanel" aria-labelledby={`gov-tab-${activeTab}`} style={{ minWidth: 0, width: '100%', maxWidth: '100%' }}>
           {feedback && (
-            <div role="status" aria-live="polite" className="gov-feedback-banner">
-              {feedback}
+            <div
+              ref={feedbackBannerRef}
+              role={feedbackTone === 'error' ? 'alert' : 'status'}
+              aria-live={feedbackTone === 'error' ? 'assertive' : 'polite'}
+              data-tone={feedbackTone}
+              className="gov-feedback-banner"
+            >
+              <span>{feedback}</span>
+              <button
+                type="button"
+                aria-label="Tutup pesan status"
+                onClick={() => {
+                  setFeedback('');
+                  setFeedbackTone('info');
+                }}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'inherit',
+                  cursor: 'pointer',
+                  fontWeight: 800,
+                  fontSize: '0.9rem',
+                  lineHeight: 1,
+                  padding: '0.2rem 0.35rem',
+                  flexShrink: 0,
+                }}
+              >
+                ×
+              </button>
             </div>
           )}
 
@@ -1593,8 +1736,8 @@ export default function PRPGovernance() {
             <div className="gov-table">
               <div className="gov-table-head">
                 <div>
-                  <h2>Manajemen Periode Evaluasi KPI (Fokus 2025/2026)</h2>
-                  <span>Konfigurasi data periode 2027 ditunda terlebih dahulu agar penyelesaian evaluasi periode berjalan 2025/2026 tuntas</span>
+                  <h2>Manajemen Periode Evaluasi KPI</h2>
+                  <span>Kelola siklus aktif, periode draf baru, tenggat pengisian, serta arsip historis seluruh unit kerja</span>
                 </div>
                 <button type="button" className="gov-button gov-button-primary" onClick={addPeriod}>
                   <Plus size={14} />
@@ -1616,6 +1759,10 @@ export default function PRPGovernance() {
                     canDelete={canDeletePeriod}
                     deleteDisabledReason={deleteDisabledReason}
                     onSavePeriod={saveEditedPeriod}
+                    onCancelEdit={() => {
+                      setFeedback('');
+                      setFeedbackTone('info');
+                    }}
                     onDeletePeriod={requestDeletePeriod}
                     onResetPeriodData={requestResetPeriodData}
                   />

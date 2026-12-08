@@ -1009,7 +1009,7 @@ export function removeUnitEvidence(formId, user, evidenceId) {
   );
 }
 
-export function reviewUnitEvidence(formId, email, evidenceId, status, note = '', actor) {
+export function reviewUnitEvidence(formId, email, evidenceId, status, note = '', actor, { deferEmailDispatch = false } = {}) {
   maintenance();
   reviewer(actor);
   const state = readKpiWorkflow();
@@ -1157,6 +1157,7 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
       meta: { formId, period: form?.period || '2026', email, evidenceId, indicatorId: reviewedEv.indicatorId || null, indicatorTag, status, note: trimmedNote },
       actor,
       sendEmail: needsUnitAction,
+      deferEmailDispatch,
       emailRecipients: [email],
       emailSubject: `[PORTAL KPI ITPLN] ${status === 'NEEDS_REVISION' ? 'Permintaan Revisi Bukti / Gambar KPI' : status === 'REJECTED' ? 'Penolakan Bukti Capaian KPI' : 'Verifikasi Bukti Capaian KPI'}`,
       emailBody: needsUnitAction
@@ -2162,6 +2163,7 @@ export function saveUnitKpiByAdmin(formId, targetEmail, actor, {
   notes = {},
   statusTransition = null,
   revisionNote = '',
+  deferEmailDispatch = false,
 } = {}) {
   maintenance();
   reviewer(actor);
@@ -2363,6 +2365,7 @@ export function saveUnitKpiByAdmin(formId, targetEmail, actor, {
     meta: { formId: form.id, period: form.period, email: normalizedEmail, status: statusTransition || resultRecord?.status || 'DRAFT' },
     actor,
     sendEmail: Boolean(trimmedNote || statusTransition),
+    deferEmailDispatch,
     emailRecipients: [normalizedEmail],
     emailSubject: `[PERFORMA KPI - Periode ${form.period}] Pembaruan Data Unit ${targetUnit.name}`,
     emailBody: `Yth. ${targetUnit.name},\n\n${actionDesc}\nPeriode: ${form.period}\n\nSilakan masuk ke Portal KPI ITPLN untuk meninjau pembaruan tersebut.`,

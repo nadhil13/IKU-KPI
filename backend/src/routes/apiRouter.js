@@ -91,6 +91,7 @@ import {
   registerSseClient,
   publishRealtimeEvent,
   publishTargetedBroadcastEvent,
+  publishBroadcastListSync,
   publishAuditLogEvent,
   notifyConcurrentLoginByEmail,
   notifyRevokedSessions,
@@ -1189,7 +1190,7 @@ export async function handleApiRequest(req, res) {
       });
       return true;
     }
-    const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+    const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
     if (!preSync.synced) {
       await remoteWriteLock.release();
       slot.release?.();
@@ -1555,7 +1556,7 @@ export async function handleApiRequest(req, res) {
           const lock = await acquireRemoteWriteLock({ ttlMs: 8000, waitTimeoutMs: 2000 });
           if (lock.acquired) {
             try {
-              const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+              const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
               // Hanya tulis snapshot ke remote apabila pull awal berhasil agar kontainer hangat basi
               // tidak pernah menimpa perubahan terbaru (misal siaran yang sudah dihentikan).
               if (preSync?.synced) {
@@ -1598,25 +1599,8 @@ export async function handleApiRequest(req, res) {
       }
       markSessionInactive(caller.jti);
       disconnectSseClientByJti(caller.email, caller.jti);
+      // Pada mode remote persistence, penghapusan heartbeat Redis bersifat atomik & instan tanpa menulis ulang snapshot 8 tabel pada setiap reload tab
       await deleteRemoteSessionHeartbeat(caller.jti).catch(() => undefined);
-      if (isRemotePersistenceEnabled()) {
-        const lock = await acquireRemoteWriteLock({ ttlMs: 8000, waitTimeoutMs: 2500 });
-        if (lock.acquired) {
-          try {
-            const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
-            // Hanya flush snapshot ke remote jika sinkronisasi awal benar-benar berhasil
-            // agar beacon reload tab tidak pernah mengembalikan snapshot SQLite basi ke remote.
-            if (preSync?.synced) {
-              markSessionInactive(caller.jti);
-              await flushDatabaseToRemote(getDatabase());
-            }
-          } catch {
-            // Best effort pada beacon penutupan tab
-          } finally {
-            await lock.release();
-          }
-        }
-      }
       const remainingLive = await listLiveConcurrentSessionsForEmail(caller.email, caller.jti);
       notifySessionCountUpdated(
         caller.email,
@@ -1989,7 +1973,7 @@ export async function handleApiRequest(req, res) {
           return true;
         }
         try {
-          const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+          const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
           if (!preSync.synced) {
             sendJson(res, 503, { ok: false, error: 'Gagal menyinkronkan outbox email dari penyimpanan pusat.' });
             return true;
@@ -3127,7 +3111,7 @@ export async function handleApiRequest(req, res) {
         });
         deletedFileRecords = evDeleteRes.records || [];
 
-        // Bersihkan notifikasi workflow KPI yang terkait langsung dengan periode yang direset
+        // Bersihkan notifikasi & siaran aktif terkait periode yang direset secara konsisten untuk seluruh peran (Admin, SPI, Unit PIC)
         const existingNotifs = readKvStore('prp_notifications_v1', []).value;
         if (Array.isArray(existingNotifs) && existingNotifs.length > 0) {
           const targetPeriodTokens = new Set(
@@ -3135,25 +3119,30 @@ export async function handleApiRequest(req, res) {
               .map((v) => String(v || '').trim().toLowerCase())
               .filter(Boolean),
           );
+          const targetYears = new Set(
+            [targetForm.period, targetForm.periodId, targetForm.periodLabel]
+              .flatMap((v) => String(v || '').match(/\b(20\d{2})\b/g) || []),
+          );
           const cleanedNotifs = existingNotifs.filter((n) => {
             if (!n || typeof n !== 'object') return false;
-            const kind = String(n.kind || '').toUpperCase();
-            if (kind === 'BROADCAST' || kind === 'BROADCAST_ACK') return true;
             if (n.meta?.formId && String(n.meta.formId) === targetFormId) return false;
             const notifPeriod = String(n.period || n.meta?.period || '').trim().toLowerCase();
-            if (
-              notifPeriod
-              && targetPeriodTokens.has(notifPeriod)
-              && ['SUBMISSION_STATUS', 'REVISION', 'WORKFLOW'].includes(kind)
-            ) {
-              return false;
+            // Pertahankan hanya notifikasi yang secara eksplisit ditandai milik periode LAIN
+            if (notifPeriod) {
+              const matchesExact = targetPeriodTokens.has(notifPeriod);
+              const notifYears = notifPeriod.match(/\b(20\d{2})\b/g) || [];
+              const matchesYear = notifYears.length > 0 && notifYears.some((y) => targetYears.has(y));
+              return !(matchesExact || matchesYear);
             }
-            return true;
+            // Notifikasi periode/siaran/sistem tanpa tag periode eksplisit dibersihkan agar bel Admin, SPI, dan PIC kembali 0 seragam
+            return false;
           });
           if (cleanedNotifs.length !== existingNotifs.length) {
             writeKvStore('prp_notifications_v1', cleanedNotifs, caller.email);
           }
         }
+        // Nonaktifkan seluruh siaran aktif pada siklus yang direset agar keadaan bersih seragam lintas peran
+        db.prepare('UPDATE broadcasts SET active = 0 WHERE active = 1').run();
 
         appendAuditLog(
           'KPI_PERIOD_RESET',
@@ -3176,6 +3165,7 @@ export async function handleApiRequest(req, res) {
       const recentAuditAfterReset = listAuditLogs(80);
       const updatedResetKeys = ['prp_kpi_distribution_v1', 'prp_spi_audit_v1', 'prp_notifications_v1'];
       const resetSnapshotStores = Object.fromEntries(updatedResetKeys.map((k) => [k, allStoresAfterReset[k]]));
+      const resetSnapshotMeta = Object.fromEntries(updatedResetKeys.map((k) => [k, allMetaAfterReset[k]]));
       const deletedFileIds = deletedFileRecords.map((r) => r.fileId).filter(Boolean);
 
       schedulePostCommit(() => {
@@ -3188,9 +3178,11 @@ export async function handleApiRequest(req, res) {
           actor: { email: caller.email, name: caller.name, role: caller.role },
           originClientId: String(req.headers?.['x-client-id'] || body.clientId || ''),
           stores: resetSnapshotStores,
+          meta: resetSnapshotMeta,
           audit: recentAuditAfterReset,
           at: new Date().toISOString(),
         });
+        publishBroadcastListSync();
         publishAuditLogEvent(recentAuditAfterReset.slice(0, 25));
       });
 
@@ -4133,11 +4125,16 @@ export async function handleApiRequest(req, res) {
       }
       const recentAuditOnAck = listAuditLogs(25);
       schedulePostCommit(() => {
-        publishRealtimeEvent('broadcast:acknowledged', {
-          broadcast: cleanBroadcast,
-          acknowledgedBy: { email: caller.email, name: caller.name, unit: caller.unit },
-          at: new Date().toISOString(),
-        });
+        const ackEmailLower = String(caller.email || '').trim().toLowerCase();
+        publishRealtimeEvent(
+          'broadcast:acknowledged',
+          {
+            broadcast: cleanBroadcast,
+            acknowledgedBy: { email: caller.email, name: caller.name, unit: caller.unit },
+            at: new Date().toISOString(),
+          },
+          (client) => client.user?.role === 'superadmin_prp' || String(client.user?.email || '').trim().toLowerCase() === ackEmailLower,
+        );
         if (!alreadyAcknowledged) {
           publishAuditLogEvent(recentAuditOnAck);
           if (updatedNotifsForGlobal) {
@@ -4178,11 +4175,12 @@ export async function handleApiRequest(req, res) {
       const remainingBroadcasts = listBroadcastsForUser(caller);
       const recentAuditOnDelete = listAuditLogs(25);
       schedulePostCommit(() => {
+        // Jangan pernah kirim daftar siaran Admin (unfiltered) ke klien non-admin; cukup broadcastId + sinkronisasi per-klien
         publishRealtimeEvent('broadcast:deleted', {
           broadcastId,
-          broadcasts: remainingBroadcasts,
           at: new Date().toISOString(),
         });
+        publishBroadcastListSync();
         publishAuditLogEvent(recentAuditOnDelete);
       });
       sendJson(res, 200, {

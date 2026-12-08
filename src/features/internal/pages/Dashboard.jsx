@@ -405,7 +405,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
 
   const periods = useMemo(() => {
     void tick;
-    return listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
+    return listKpiPeriodsWithStatus();
   }, [tick]);
 
   const activePeriod = useMemo(

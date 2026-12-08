@@ -168,7 +168,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
 
   const periods = useMemo(() => {
     void tick;
-    return listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
+    return listKpiPeriodsWithStatus();
   }, [tick]);
 
   const workflow = useMemo(() => {

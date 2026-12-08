@@ -32,6 +32,7 @@ let lastSyncError = '';
 let tursoSchemaReady = false;
 let hydrateInFlight = null;
 let localMutationTail = Promise.resolve();
+let localWriteEpoch = 0;
 
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -639,22 +640,35 @@ export function importOperationalSnapshot(db, snapshot) {
   }
 }
 
-export async function syncFromRemoteIfNeeded(db, { force = false } = {}) {
+export async function syncFromRemoteIfNeeded(db, { force = false, insideWriteLock = false } = {}) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !db) return { synced: false, enabled: false };
-  if (hydrateInFlight) {
+  // Jika dipanggil dari GET di luar kunci mutasi, tunggu mutasi lokal selesai agar snapshot lama tidak menimpa DB lokal
+  if (!insideWriteLock) {
+    try {
+      await localMutationTail;
+    } catch {
+      // Abaikan
+    }
+  }
+  while (hydrateInFlight) {
     if (!force) {
       return hydrateInFlight;
     }
     try {
       await hydrateInFlight;
     } catch {
-      // Lanjutkan sinkronisasi segar di bawah kunci transaksi
+      // Lanjutkan sinkronisasi segar setelah hydrate sebelumnya selesai
     }
   }
-  hydrateInFlight = (async () => {
+  const epochBeforeFetch = localWriteEpoch;
+  const runPromise = (async () => {
     try {
       const { rev, snapshot, unchanged } = await fetchRemoteRevAndSnapshot(cfg, lastSyncedRev);
+      // Bila ada mutasi lokal yang baru ter-commit selama fetch berlangsung, jangan timpa SQLite dengan snapshot lebih tua
+      if (!insideWriteLock && localWriteEpoch !== epochBeforeFetch) {
+        return { synced: true, enabled: true, changed: false, rev: lastSyncedRev };
+      }
       if (unchanged) {
         lastSyncError = '';
         return { synced: true, enabled: true, changed: false, rev };
@@ -678,15 +692,19 @@ export async function syncFromRemoteIfNeeded(db, { force = false } = {}) {
       lastSyncError = err?.message || 'Gagal menyinkronkan state dari remote persistence.';
       return { synced: false, enabled: true, error: lastSyncError };
     } finally {
-      hydrateInFlight = null;
+      if (hydrateInFlight === runPromise) {
+        hydrateInFlight = null;
+      }
     }
   })();
-  return hydrateInFlight;
+  hydrateInFlight = runPromise;
+  return runPromise;
 }
 
 export async function flushDatabaseToRemote(db) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !db) return { flushed: false, enabled: false };
+  localWriteEpoch += 1;
   try {
     const nextRev = `rev_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
     const snapshot = exportOperationalSnapshot(db);
@@ -694,6 +712,7 @@ export async function flushDatabaseToRemote(db) {
     lastSyncedRev = nextRev;
     lastSyncedAt = new Date().toISOString();
     lastSyncError = '';
+    localWriteEpoch += 1;
     return { flushed: true, enabled: true, rev: nextRev };
   } catch (err) {
     lastSyncedRev = '';

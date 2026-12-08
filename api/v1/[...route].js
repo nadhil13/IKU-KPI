@@ -17,9 +17,20 @@ export default async function handler(req, res) {
   // Mutasi disinkronkan di dalam kunci tulis terdistribusi oleh handleApiRequest agar anti lost-update
   if (!isMutation && isRemotePersistenceEnabled()) {
     const reqPath = String(req.url || '').split('?')[0];
-    const forceFreshBootstrap = reqPath === '/api/v1/bootstrap';
-    await syncFromRemoteIfNeeded(db, forceFreshBootstrap ? { force: true } : undefined);
-    req._remotePreSynced = true;
+    const forceFreshRead = reqPath === '/api/v1/bootstrap'
+      || reqPath === '/api/v1/broadcasts'
+      || reqPath === '/api/v1/realtime/digest';
+    let syncRes = await syncFromRemoteIfNeeded(db, forceFreshRead ? { force: true } : undefined);
+    if (!syncRes?.synced && forceFreshRead) {
+      syncRes = await syncFromRemoteIfNeeded(db, { force: true });
+    }
+    if (syncRes?.synced) {
+      req._remotePreSynced = true;
+    } else if (reqPath === '/api/v1/broadcasts' || reqPath === '/api/v1/realtime/digest') {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error: 'Gagal menyinkronkan state terbaru dari penyimpanan pusat.' }));
+      return;
+    }
   }
   const handled = await handleApiRequest(req, res);
   if (!handled && !res.writableEnded) {

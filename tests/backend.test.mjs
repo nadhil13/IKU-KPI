@@ -4621,3 +4621,227 @@ test('Regresi Batch 8 (#1 H1 SPI edge bypasses & auditNote, #2 H4 BROADCAST_ACK 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Regresi Batch 9 (#2 rotasi periode 2026/2027, #3 penghentian siaran tertarget deterministik pasca-sleep/reload, #8 paritas reset notifikasi lintas Admin/SPI/Unit)', async () => {
+  const {
+    getDatabase,
+    closeDatabase,
+    verifyAuditChain,
+  } = await import('../backend/src/services/database.js');
+  const { EventEmitter } = await import('node:events');
+  const { handleApiRequest } = await import('../backend/src/routes/apiRouter.js');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-batch9-'));
+  const dbPath = path.join(tmpDir, 'b9.sqlite');
+  closeDatabase();
+  getDatabase(dbPath);
+
+  const invokeApi = (method, urlPath, { token = '', body = null, ip = '10.9.0.1', headers = {} } = {}) =>
+    new Promise((resolve, reject) => {
+      const payload = body ? JSON.stringify(body) : '';
+      const req = new EventEmitter();
+      req.method = method;
+      req.url = urlPath;
+      req.headers = {
+        host: 'localhost:8000',
+        origin: 'http://localhost:5173',
+        'user-agent': 'Batch9-QA-Runner/1.0',
+        ...(payload ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...headers,
+      };
+      req.socket = { remoteAddress: ip };
+      const resHeaders = {};
+      const chunks = [];
+      const res = {
+        statusCode: 200,
+        writableEnded: false,
+        setHeader(k, v) { resHeaders[String(k).toLowerCase()] = v; },
+        getHeader(k) { return resHeaders[String(k).toLowerCase()]; },
+        writeHead(status, hdrs = {}) {
+          this.statusCode = status;
+          for (const [k, v] of Object.entries(hdrs)) resHeaders[String(k).toLowerCase()] = v;
+        },
+        write(chunk) { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))); return true; },
+        end(chunk) {
+          if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+          this.writableEnded = true;
+          const buf = Buffer.concat(chunks);
+          const raw = buf.toString('utf8');
+          let json = null;
+          try { json = JSON.parse(raw); } catch { /* binary */ }
+          resolve({ status: this.statusCode, headers: resHeaders, raw, buffer: buf, json });
+        },
+      };
+      Promise.resolve(handleApiRequest(req, res)).catch(reject);
+      process.nextTick(() => {
+        if (payload) req.emit('data', Buffer.from(payload));
+        req.emit('end');
+      });
+    });
+
+  const loginApi = async (email, password, ip) => {
+    const r = await invokeApi('POST', '/api/v1/auth/login', { ip, body: { email, password } });
+    assert.equal(r.status, 200, `Login ${email} harus berhasil`);
+    return r.json;
+  };
+
+  try {
+    const adminAuth = await loginApi('admin@itpln.ac.id', 'password', '10.9.0.10');
+    const spiAuth = await loginApi('spi@itpln.ac.id', 'password', '10.9.0.11');
+    const baktAuth = await loginApi('bakt@itpln.ac.id', 'password', '10.9.0.12');
+
+    // 1. Uji #3: Buat 2 siaran tertarget (PIC: BAKT & ROLE: spi) + 1 global -> hentikan kedua tertarget -> reload beacon (sessions/sleep) 3x -> daftar aktif deterministik
+    const bcBakt = await invokeApi('POST', '/api/v1/broadcasts', {
+      token: adminAuth.accessToken,
+      body: { title: 'Target BAKT B9', message: 'Instruksi BAKT', priority: 'IMPORTANT', targetType: 'PIC', targetValue: 'BAKT' },
+    });
+    const bcSpi = await invokeApi('POST', '/api/v1/broadcasts', {
+      token: adminAuth.accessToken,
+      body: { title: 'Target SPI B9', message: 'Instruksi SPI', priority: 'URGENT', targetType: 'ROLE', targetValue: 'spi' },
+    });
+    const bcAll = await invokeApi('POST', '/api/v1/broadcasts', {
+      token: adminAuth.accessToken,
+      body: { title: 'Global B9', message: 'Instruksi Global', priority: 'INFO', targetType: 'ALL', targetValue: '' },
+    });
+    assert.equal(bcBakt.status, 201);
+    assert.equal(bcSpi.status, 201);
+    assert.equal(bcAll.status, 201);
+
+    const stop1 = await invokeApi('DELETE', `/api/v1/broadcasts/${encodeURIComponent(bcBakt.json.broadcast.id)}`, { token: adminAuth.accessToken });
+    const stop2 = await invokeApi('DELETE', `/api/v1/broadcasts/${encodeURIComponent(bcSpi.json.broadcast.id)}`, { token: adminAuth.accessToken });
+    assert.equal(stop1.status, 200);
+    assert.equal(stop2.status, 200);
+
+    // Simulasi 3x reload beacon (sessions/sleep) dan cek ulang GET /api/v1/broadcasts & /bootstrap
+    for (let i = 0; i < 3; i += 1) {
+      await invokeApi('POST', '/api/v1/auth/sessions/sleep', { token: adminAuth.accessToken });
+      const listAdmin = await invokeApi('GET', '/api/v1/broadcasts', { token: adminAuth.accessToken });
+      assert.equal(listAdmin.status, 200);
+      assert.equal(listAdmin.json.broadcasts.length, 1, `#3: Reload ke-${i + 1} hanya boleh menyisakan 1 siaran aktif (Global B9)`);
+      assert.equal(listAdmin.json.broadcasts[0].id, bcAll.json.broadcast.id);
+    }
+    const listBakt = await invokeApi('GET', '/api/v1/broadcasts', { token: baktAuth.accessToken });
+    assert.equal(
+      listBakt.json.broadcasts.some((b) => b.id === bcBakt.json.broadcast.id),
+      false,
+      '#3: Siaran tertarget BAKT yang dihentikan tidak boleh muncul kembali pada daftar penerima',
+    );
+
+    // 2. Uji #8: Reset Data Periode membersihkan notifikasi & siaran aktif secara seragam lintas Admin, SPI, dan Unit
+    const initBoot = await invokeApi('GET', '/api/v1/bootstrap', { token: adminAuth.accessToken });
+    const form0 = initBoot.json.stores.prp_kpi_distribution_v1.forms[0];
+    const nowIso = new Date().toISOString();
+    const pushNoisyNotifs = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'b9-admin-notifs',
+        stores: {
+          prp_notifications_v1: [
+            {
+              id: 'b9_notif_sub',
+              kind: 'SUBMISSION_STATUS',
+              title: 'Pengajuan KPI Masuk: BAKT',
+              message: 'BAKT mengirim KPI',
+              targetType: 'ROLE',
+              targetValue: 'superadmin_prp',
+              actorEmail: 'bakt@itpln.ac.id',
+              createdAt: nowIso,
+              readBy: [],
+              meta: { formId: form0.id, period: form0.period },
+            },
+            {
+              id: 'b9_notif_period',
+              kind: 'PERIOD_STATUS',
+              title: 'Pembaruan Status & Tenggat Periode Evaluasi',
+              message: 'Tenggat diperbarui',
+              targetType: 'ALL',
+              targetValue: 'ALL',
+              actorEmail: 'admin@itpln.ac.id',
+              createdAt: nowIso,
+              readBy: ['admin@itpln.ac.id'],
+            },
+            {
+              id: 'b9_notif_broadcast',
+              kind: 'BROADCAST',
+              title: 'Global B9',
+              message: 'Instruksi Global',
+              targetType: 'ALL',
+              targetValue: '',
+              actorEmail: 'admin@itpln.ac.id',
+              createdAt: nowIso,
+              readBy: ['admin@itpln.ac.id'],
+            },
+            {
+              id: 'b9_notif_other_period',
+              kind: 'WORKFLOW',
+              title: 'Arsip 2024/2025',
+              message: 'Data arsip lama',
+              targetType: 'ROLE',
+              targetValue: 'spi',
+              actorEmail: 'admin@itpln.ac.id',
+              createdAt: nowIso,
+              readBy: ['admin@itpln.ac.id'],
+              meta: { formId: 'form_old_2024', period: '2024/2025' },
+            },
+          ],
+        },
+      },
+    });
+    assert.equal(pushNoisyNotifs.status, 200);
+
+    const resetRes = await invokeApi('POST', '/api/v1/kpi/periods/reset', {
+      token: adminAuth.accessToken,
+      body: { formId: form0.id, period: form0.period, confirmText: 'RESET' },
+    });
+    assert.equal(resetRes.status, 200);
+
+    const adminBootPostReset = await invokeApi('GET', '/api/v1/bootstrap', { token: adminAuth.accessToken });
+    const spiBootPostReset = await invokeApi('GET', '/api/v1/bootstrap', { token: spiAuth.accessToken });
+    const baktBootPostReset = await invokeApi('GET', '/api/v1/bootstrap', { token: baktAuth.accessToken });
+
+    assert.equal(
+      (adminBootPostReset.json.stores.prp_notifications_v1 || []).some((n) => ['b9_notif_sub', 'b9_notif_period', 'b9_notif_broadcast'].includes(n.id)),
+      false,
+      '#8: Notifikasi siklus aktif/siaran/periode wajib dibersihkan dari Admin',
+    );
+    assert.equal(
+      (spiBootPostReset.json.stores.prp_notifications_v1 || []).some((n) => ['b9_notif_period', 'b9_notif_broadcast'].includes(n.id)),
+      false,
+      '#8: Notifikasi periode & siaran lama pada SPI wajib ikut bersih (paritas dengan Admin)',
+    );
+    assert.equal(
+      (spiBootPostReset.json.stores.prp_notifications_v1 || []).some((n) => n.id === 'b9_notif_other_period'),
+      true,
+      '#8: Notifikasi periode arsip LAIN yang bertag eksplisit tetap terjaga',
+    );
+    assert.equal(
+      (baktBootPostReset.json.broadcasts || []).length,
+      0,
+      '#8: Siaran aktif siklus yang direset wajib nonaktif di seluruh peran',
+    );
+
+    // 3. Uji #2: Rotasi ke periode akademik 2026/2027 memprovisi formulir baru tanpa diblokir
+    const push2027 = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'b9-admin-2027',
+        stores: {
+          prp_periods: [
+            { id: 'PER-2026', label: 'Tahun Akademik 2025/2026', start: '2025-09-01', end: '2026-12-31', status: 'Archived', inputOpen: false },
+            { id: 'PER-2027', label: 'Tahun Akademik 2026/2027', start: '2026-09-01', end: '2027-08-31', status: 'Active', inputOpen: true, submissionDeadline: '2027-07-31T23:59' },
+          ],
+        },
+      },
+    });
+    assert.equal(push2027.status, 200);
+    assert.ok(
+      (push2027.json.stores.prp_kpi_distribution_v1.forms || []).some((f) => f.periodId === 'PER-2027' || f.periodLabel === 'Tahun Akademik 2026/2027'),
+      '#2: Aktivasi periode baru 2026/2027 wajib memprovisi formulir aktif',
+    );
+    assert.equal(verifyAuditChain().valid, true, 'Rantai hash audit SHA-256 wajib tetap utuh setelah seluruh operasi Batch 9');
+  } finally {
+    closeDatabase();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

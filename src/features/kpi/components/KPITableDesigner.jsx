@@ -226,7 +226,7 @@ export default function KPITableDesigner() {
   const [confirmState, setConfirmState] = useState(null);
   const [simValues, setSimValues] = useState({});
   const [periodString, setPeriodString] = useState('2026');
-  const [periodsList, setPeriodsList] = useState(() => listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))));
+  const [periodsList, setPeriodsList] = useState(() => listKpiPeriodsWithStatus());
   const [syncOpenPeriod, setSyncOpenPeriod] = useState(true);
   const [syncLockPrevious, setSyncLockPrevious] = useState(true);
   const [sending, setSending] = useState(false);
@@ -338,7 +338,7 @@ export default function KPITableDesigner() {
       setPicCatalog((prev) => (JSON.stringify(prev) === JSON.stringify(nextPic) ? prev : nextPic));
       const nextRules = readKpiValidationRules();
       setValidationRules((prev) => (JSON.stringify(prev) === JSON.stringify(nextRules) ? prev : nextRules));
-      const nextPeriods = listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || '')));
+      const nextPeriods = listKpiPeriodsWithStatus();
       setPeriodsList((prev) => (JSON.stringify(prev) === JSON.stringify(nextPeriods) ? prev : nextPeriods));
       const nextHistory = readKpiHistory();
       setHistory((prev) => (JSON.stringify(prev) === JSON.stringify(nextHistory) ? prev : nextHistory));
@@ -701,10 +701,6 @@ export default function KPITableDesigner() {
 
   const handleSyncPeriodMaster = () => {
     const clean = String(periodString || '').trim();
-    if (/\b2027\b/.test(clean)) {
-      notify('Konfigurasi periode 2027 ditunda terlebih dahulu agar fokus pada penyelesaian periode berjalan (2025/2026).');
-      return;
-    }
     if (!clean || hasBlockingError) {
       notify('Perbaiki error validasi wajib dan pastikan tahun periode terisi sebelum menyinkronkan master tabel.');
       setShowPanel(true);
@@ -720,7 +716,7 @@ export default function KPITableDesigner() {
       });
       const latestConfig = readPublishedKpiConfig();
       setHistory(readKpiHistory());
-      setPeriodsList(listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))));
+      setPeriodsList(listKpiPeriodsWithStatus());
       notify(
         `Master Tabel KPI Periode ${clean} (v${latestConfig?.version || 1}, ${totalRows} baris) berhasil disinkronkan. Data historis periode sebelumnya tetap tersimpan utuh.`,
       );
@@ -970,10 +966,6 @@ export default function KPITableDesigner() {
 
   const distribute = async () => {
     if (sendingRef.current) return;
-    if (/\b2027\b/.test(String(periodString || ''))) {
-      notify('Konfigurasi periode 2027 ditunda terlebih dahulu agar fokus pada penyelesaian periode berjalan (2025/2026).');
-      return;
-    }
     if (hasBlockingError || !periodString.trim()) {
       notify('Perbaiki error validasi wajib dan isi periode sebelum mendistribusikan ke unit kerja.');
       setShowPanel(true);
@@ -984,7 +976,7 @@ export default function KPITableDesigner() {
     try {
       const result = await distributeKpiForm(normalized, { period: periodString, actor: currentUser });
       setHistory(readKpiHistory());
-      setPeriodsList(listKpiPeriodsWithStatus().filter((p) => !/\b2027\b/.test(String(p.year || p.id || ''))));
+      setPeriodsList(listKpiPeriodsWithStatus());
       notify(`Formulir KPI v${result.version} terdistribusi ke seluruh akun Unit/PIC untuk periode ${periodString}. ID: ${result.id}`);
     } catch (error) {
       notify(`Pengiriman gagal: ${error?.message || 'Silakan coba kembali.'}`);
