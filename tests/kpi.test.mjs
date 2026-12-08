@@ -1665,3 +1665,99 @@ test('Regresi Batch 6 (#1 ensureKpiFormForPeriod & listKpiPeriodsWithStatus, #7 
   assert.ok(zipBuf.includes(Buffer.from('A_1a_dokumen (2).pdf', 'utf8')), '#13: Nama berkas ganda wajib dideduplikasi otomatis');
   assert.ok(zipBuf.includes(Buffer.from('MANIFEST_EVIDEN.csv', 'utf8')));
 });
+
+test('Regresi Batch 7 (#1 guard lokal SPI & renbangExplicitlyLocked, #2 verifikasi massal Bagian D BPTI/WBS, #5 reset lokal komprehensif, #6 konsistensi <100% A-D)', async () => {
+  memory.clear();
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin', role: 'superadmin_prp', status: 'Aktif' };
+  const spiUser = { email: 'spi@itpln.ac.id', name: 'SPI', role: 'spi', status: 'Aktif', picCodes: ['SPI'] };
+  const bptiUser = { email: 'bpti@itpln.ac.id', name: 'BPTI', unit: 'BPTI', role: 'kpi_only', status: 'Aktif', picCodes: ['BPTI'] };
+  const wbsUser = { email: 'wbs@itpln.ac.id', name: 'WBS', unit: 'WBS', role: 'kpi_only', status: 'Aktif', picCodes: ['WBS'] };
+  memory.set('prp_users', JSON.stringify([adminUser, spiUser, bptiUser, wbsUser]));
+  memory.set('prp_periods', JSON.stringify([{ id: '2026', label: 'Tahun Akademik 2025/2026', status: 'Active', inputOpen: true }]));
+
+  const sections = [
+    {
+      id: 'sec_a',
+      code: 'A',
+      title: 'Keberlanjutan',
+      totalWeight: 100,
+      isPenaltySection: false,
+      items: [
+        { id: 'A_1', no: '1', indikator: 'Indikator A.1', bobot: 100, targetNum: 100, primaryPic: 'BPTI', pics: ['BPTI'], calcType: 'single_target', subrows: [{ key: 'a1_v', label: 'Realisasi' }] },
+      ],
+    },
+    {
+      id: 'sec_d',
+      code: 'D',
+      title: 'Kepatuhan (Compliance)',
+      totalWeight: -5,
+      isPenaltySection: true,
+      items: [
+        { id: 'D_4', no: '4', indikator: 'Integrasi Siakad & SimKug', bobot: -2.5, targetNum: 100, primaryPic: 'BPTI', pics: ['BPTI'], calcType: 'compliance_integration_pct', subrows: [{ key: 'd_4_val', label: 'Integrasi %' }] },
+        { id: 'D_5', no: '5', indikator: 'Tindaklanjut Audit', bobot: -2.5, targetNum: 0, primaryPic: 'WBS', pics: ['WBS'], calcType: 'compliance_audit_ratio', subrows: [{ key: 'd_5_un', label: 'Belum' }, { key: 'd_5_tot', label: 'Total' }] },
+      ],
+    },
+  ];
+  const form = store.distributeKpiForm(sections, { period: '2026', actor: adminUser });
+
+  // #2: Verifikasi Semua Bukti pada BPTI (A.1 + D.4) dan WBS (D.5) wajib mengubah status ke VERIFIED, menulis note/reviewedAt/verifiedAt/updatedAt, dan menghapus revisi bukti
+  const evA1 = store.addUnitEvidence(form.id, bptiUser, { indicatorId: 'A_1', kind: 'link', label: 'Bukti A.1 BPTI', url: 'https://drive.google.com/file/d/a1' });
+  const evD4 = store.addUnitEvidence(form.id, bptiUser, { indicatorId: 'D_4', kind: 'link', label: 'Bukti D.4 BPTI', url: 'https://drive.google.com/file/d/d4' });
+  const evD5 = store.addUnitEvidence(form.id, wbsUser, { indicatorId: 'D_5', kind: 'link', label: 'Bukti D.5 WBS', url: 'https://drive.google.com/file/d/d5' });
+  store.submitUnitKpi(form.id, bptiUser, { a1_v: '85', d_4_val: '80' }, {});
+  store.submitUnitKpi(form.id, wbsUser, { d_5_un: '1', d_5_tot: '4' }, {});
+
+  store.reviewUnitEvidence(form.id, bptiUser.email, evD4.id, 'NEEDS_REVISION', 'Lampirkan tangkapan layar', adminUser);
+  store.submitUnitKpi(form.id, bptiUser, { a1_v: '85', d_4_val: '80' }, {});
+  const resBpti = store.verifyAllPendingUnitEvidence(form.id, bptiUser.email, adminUser);
+  const resWbs = store.verifyAllPendingUnitEvidence(form.id, wbsUser.email, adminUser);
+  assert.equal(resBpti.verifiedCount, 2);
+  assert.ok(store.readUnitEvidence(form.id, bptiUser.email).find((e) => e.id === evA1.id)?.status === 'VERIFIED');
+  assert.equal(resWbs.verifiedCount, 1);
+  const bptiEvAfter = store.readUnitEvidence(form.id, bptiUser.email).find((e) => e.id === evD4.id);
+  const wbsEvAfter = store.readUnitEvidence(form.id, wbsUser.email).find((e) => e.id === evD5.id);
+  assert.equal(bptiEvAfter?.status, 'VERIFIED', '#2: Bukti D.4 BPTI wajib menjadi VERIFIED');
+  assert.ok(bptiEvAfter?.note && bptiEvAfter?.reviewedAt && bptiEvAfter?.verifiedAt && bptiEvAfter?.updatedAt);
+  assert.equal(wbsEvAfter?.status, 'VERIFIED', '#2: Bukti D.5 WBS wajib menjadi VERIFIED');
+  assert.equal(store.readKpiWorkflow().revisions?.[form.id]?.items?.D_4, undefined, '#2: Revisi kolom bukti D.4 wajib bersih setelah verifikasi massal');
+
+  // Sahkan BPTI (sudah SUBMITTED pasca revisi -> APPROVED) & WBS (APPROVED)
+  store.reviewUnitKpi(form.id, bptiUser.email, 'APPROVED', 'Sah', adminUser);
+  store.reviewUnitKpi(form.id, wbsUser.email, 'APPROVED', 'Sah', adminUser);
+
+  // #6: Perhitungan indikator <100% menyertakan Bagian A-C (1) + Bagian D penalti (2: D_4=80%, D_5=75%) -> total 3 konsisten
+  const boardConfirmed = store.readIntegratedKpiBoard(form.id, store.readKpiWorkflow(), { confirmedOnly: true });
+  const computedRows = form.sections.flatMap((sec) => (sec.items || []).map((it) => ({
+    isPenaltySection: Boolean(sec.isPenaltySection),
+    res: computeKpiItem(it, boardConfirmed.values || {}, Boolean(sec.isPenaltySection), form.sections),
+  })));
+  const belowAll = computedRows.filter((r) => r.res.ratioPercent !== null && r.res.ratioPercent < 100);
+  assert.equal(belowAll.length, 3, '#6: Total indikator <100% mencakup Bagian A-C dan Kepatuhan Bagian D');
+  assert.equal(belowAll.filter((r) => !r.isPenaltySection).length, 1);
+  assert.equal(belowAll.filter((r) => r.isPenaltySection).length, 2);
+
+  // #1: SPI lokal boleh memeriksa indikator APPROVED, ditolak pada unit LOCKED dan saat renbangExplicitlyLocked=true
+  const localSpiOk = store.updateSpiInspectionStatusLocally(form.id, '2026', 'D_4', { verificationStatus: 'SESUAI_BUKTI' }, spiUser);
+  assert.equal(localSpiOk.items.D_4.verificationStatus, 'SESUAI_BUKTI');
+
+  store.reviewUnitKpi(form.id, bptiUser.email, 'LOCKED', 'Kunci Final', adminUser);
+  assert.throws(
+    () => store.updateSpiInspectionStatusLocally(form.id, '2026', 'D_4', { verificationStatus: 'TEMUAN_AUDIT' }, spiUser),
+    /dikunci final|LOCKED/i,
+    '#1: Guard lokal SPI wajib menolak mutasi pada unit LOCKED',
+  );
+
+  // Batal sahkan rekapitulasi periode -> papan confirmedOnly SPI wajib kosong!
+  store.setRenbangFinalValidation(form.id, false, adminUser);
+  const boardAfterUnlock = store.readIntegratedKpiBoard(form.id, store.readKpiWorkflow(), { confirmedOnly: true });
+  assert.equal(Object.keys(boardAfterUnlock.values || {}).length, 0, '#1: readIntegratedKpiBoard confirmedOnly wajib kosong saat renbangExplicitlyLocked=true');
+
+  // #5: resetAllFormKpiData membersihkan flags renbang + SPI audit lokal
+  store.resetAllFormKpiData(form.id, adminUser);
+  const wfClean = store.readKpiWorkflow();
+  const formClean = wfClean.forms.find((f) => f.id === form.id);
+  assert.equal(formClean.renbangValidatedFinal, false);
+  assert.equal(formClean.renbangExplicitlyLocked, false);
+  assert.equal(Object.keys(wfClean.submissions || {}).length, 0);
+  assert.equal(Object.keys(store.readSpiAuditForForm(form.id, wfClean)?.items || {}).length, 0, '#5: Cache SPI lokal wajib ikut bersih saat reset periode');
+});

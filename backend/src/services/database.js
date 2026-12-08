@@ -1495,6 +1495,27 @@ export function upsertSpiAuditRecord(formId, payload = {}, actorEmail = 'spi@itp
   return entry;
 }
 
+export function deleteSpiAuditRecordForForm(formId, actorEmail = 'admin@itpln.ac.id') {
+  const cleanFormId = String(formId || '').trim();
+  if (!cleanFormId) return { deletedCount: 0, state: readSpiAuditRecords() };
+  const db = getDatabase();
+  const res = db.prepare('DELETE FROM spi_audit_records WHERE form_id = ?').run(cleanFormId);
+  const fullState = readSpiAuditRecords();
+  if (fullState.byForm && Object.prototype.hasOwnProperty.call(fullState.byForm, cleanFormId)) {
+    delete fullState.byForm[cleanFormId];
+  }
+  if (fullState.records && Object.prototype.hasOwnProperty.call(fullState.records, cleanFormId)) {
+    delete fullState.records[cleanFormId];
+  }
+  fullState.records = fullState.byForm;
+  fullState.updatedAt = new Date().toISOString();
+  writeKvStore('prp_spi_audit_v1', fullState, actorEmail);
+  return {
+    deletedCount: Number(res?.changes || 0),
+    state: fullState,
+  };
+}
+
 export function appendAuditLog(action, detail, actor = 'system', ip = '127.0.0.1') {
   const db = getDatabase();
   db.exec('SAVEPOINT sp_audit_log');
@@ -1716,12 +1737,19 @@ export function doesBroadcastMatchUser(broadcast, user) {
   if (!broadcast || !broadcast.active) return false;
   if (broadcast.expiresAt && new Date(broadcast.expiresAt).getTime() < Date.now()) return false;
   if (!user) return broadcast.targetType === 'ALL';
-  if (user.role === 'superadmin_prp') return true;
-  if (broadcast.targetType === 'ALL') return true;
+  const userEmail = String(user.email || '').trim().toLowerCase();
+  const senderEmail = String(broadcast.senderEmail || '').trim().toLowerCase();
+  if (broadcast.targetType === 'ALL') {
+    // Siaran "Semua Akun" ditujukan untuk seluruh akun portal penerima (Unit Kerja & SPI),
+    // bukan menumpuk banner peringatan di akun Superadmin PRP pengirim.
+    return user.role !== 'superadmin_prp' && (!senderEmail || userEmail !== senderEmail);
+  }
   if (broadcast.targetType === 'ROLE') {
     const tRole = String(broadcast.targetValue || '').trim().toLowerCase();
     const uRole = String(user.role || '').trim().toLowerCase();
-    if (uRole === tRole) return true;
+    if (uRole === tRole) {
+      return !senderEmail || userEmail !== senderEmail || tRole === 'superadmin_prp';
+    }
     if (uRole === 'dual' && (tRole === 'kpi_only' || tRole === 'iku_only')) return true;
     return false;
   }
@@ -1730,7 +1758,7 @@ export function doesBroadcastMatchUser(broadcast, user) {
       .split(/[,;\s]+/)
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
-    return targets.includes(String(user.email || '').toLowerCase());
+    return Boolean(userEmail && targets.includes(userEmail));
   }
   if (broadcast.targetType === 'PIC') {
     const targetPics = String(broadcast.targetValue || '')
@@ -1751,31 +1779,50 @@ export function listBroadcastsForUser(user = null) {
   return all.filter((b) => doesBroadcastMatchUser(b, user));
 }
 
-export function acknowledgeBroadcast(broadcastId, user) {
+export function acknowledgeBroadcast(broadcastId, user, ip = '127.0.0.1') {
   if (!broadcastId || !user?.email) return null;
   const db = getDatabase();
   const existing = getBroadcastById(broadcastId);
   if (!existing) return null;
+  const emailLower = String(user.email || '').trim().toLowerCase();
+  const alreadyAcked = Array.isArray(existing.acknowledgements)
+    && existing.acknowledgements.some((a) => String(a?.email || '').trim().toLowerCase() === emailLower);
+  if (alreadyAcked) {
+    return { ...existing, alreadyAcknowledged: true };
+  }
   const now = new Date().toISOString();
   db.prepare(`
-    INSERT OR REPLACE INTO broadcast_acks (broadcast_id, user_email, user_name, unit, acked_at)
+    INSERT OR IGNORE INTO broadcast_acks (broadcast_id, user_email, user_name, unit, acked_at)
     VALUES (?, ?, ?, ?, ?)
   `).run(
     broadcastId,
-    user.email.toLowerCase(),
+    emailLower,
     user.name || user.email,
     user.unit || '',
     now,
   );
-  return getBroadcastById(broadcastId);
+  const cleanName = String(user.name || '').trim();
+  const cleanUnit = String(user.unit || '').trim();
+  const actorLabel = cleanName && cleanUnit && cleanName.toLowerCase() !== cleanUnit.toLowerCase()
+    ? `${cleanName} (${cleanUnit})`
+    : (cleanName || cleanUnit || emailLower);
+  appendAuditLog(
+    'BROADCAST_DIBACA',
+    `Konfirmasi baca siaran "${existing.title}" oleh ${actorLabel}`,
+    emailLower,
+    ip,
+  );
+  const updated = getBroadcastById(broadcastId);
+  return updated ? { ...updated, alreadyAcknowledged: false } : null;
 }
 
-export function deleteBroadcast(broadcastId, actorEmail = 'admin@itpln.ac.id') {
+export function deleteBroadcast(broadcastId, actorEmail = 'admin@itpln.ac.id', ip = '127.0.0.1') {
   const db = getDatabase();
   const existing = getBroadcastById(broadcastId);
   if (!existing) return false;
+  if (!existing.active) return true;
   db.prepare('UPDATE broadcasts SET active = 0 WHERE id = ?').run(broadcastId);
-  appendAuditLog('BROADCAST_DIARSIPKAN', `Siaran "${existing.title}" dihentikan oleh Admin`, actorEmail);
+  appendAuditLog('BROADCAST_DIARSIPKAN', `Siaran "${existing.title}" dihentikan oleh Admin`, actorEmail, ip);
   return true;
 }
 
@@ -1813,6 +1860,10 @@ export function getRealtimeDigest(user = null) {
 
   const broadcasts = listBroadcastsForUser(user);
   const latestBc = broadcasts[0] || null;
+  const bcSignature = broadcasts
+    .map((b) => `${b.id}:${Array.isArray(b.acknowledgements) ? b.acknowledgements.length : 0}`)
+    .sort()
+    .join(',');
   let latestAuditSeq = 0;
   if (canReadSpiAudit) {
     const seqRow = db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM audit_logs').get();
@@ -1823,7 +1874,7 @@ export function getRealtimeDigest(user = null) {
     .map(([k, v]) => `${k}:${v.version}:${String(v.checksum || '').slice(0, 10)}`);
 
   const digestHash = computeSha256(
-    `${signatureParts.join('|')}|bc:${latestBc?.id || ''}:${broadcasts.length}|aud:${latestAuditSeq}`,
+    `${signatureParts.join('|')}|bc:${bcSignature}|aud:${latestAuditSeq}`,
   );
 
   return {
@@ -1995,6 +2046,40 @@ export function listEvidenceFiles({ period = '', unitCode = '', ownerEmail = '' 
     .prepare(`SELECT * FROM evidence_files WHERE ${clauses.join(' AND ')} ORDER BY uploaded_at DESC LIMIT 500`)
     .all(...params);
   return rows.map(rowToEvidenceFile);
+}
+
+export function deleteEvidenceFilesForPeriod({ period = '', fileIds = [], keepFileIds = new Set() } = {}) {
+  const db = getDatabase();
+  const keepSet = keepFileIds instanceof Set
+    ? new Set([...keepFileIds].map((id) => String(id || '').trim()).filter(Boolean))
+    : new Set((Array.isArray(keepFileIds) ? keepFileIds : []).map((id) => String(id || '').trim()).filter(Boolean));
+  const candidateRows = new Map();
+  const cleanIds = [...new Set((Array.isArray(fileIds) ? fileIds : []).map((id) => String(id || '').trim()).filter(Boolean))];
+  for (const fid of cleanIds) {
+    if (keepSet.has(fid)) continue;
+    const row = db.prepare('SELECT * FROM evidence_files WHERE file_id = ? AND deleted_at IS NULL').get(fid);
+    if (row) candidateRows.set(row.file_id, rowToEvidenceFile(row));
+  }
+  const cleanPeriod = String(period || '').trim();
+  if (cleanPeriod) {
+    const rowsByPeriod = db.prepare('SELECT * FROM evidence_files WHERE period = ? AND deleted_at IS NULL').all(cleanPeriod);
+    for (const row of rowsByPeriod) {
+      if (!row?.file_id || keepSet.has(String(row.file_id))) continue;
+      candidateRows.set(row.file_id, rowToEvidenceFile(row));
+    }
+  }
+  const records = [...candidateRows.values()];
+  if (records.length === 0) {
+    return { deletedCount: 0, records: [] };
+  }
+  const now = new Date().toISOString();
+  const stmt = db.prepare('UPDATE evidence_files SET deleted_at = ? WHERE file_id = ? AND deleted_at IS NULL');
+  let deletedCount = 0;
+  for (const rec of records) {
+    const info = stmt.run(now, rec.fileId);
+    deletedCount += Number(info?.changes || 0);
+  }
+  return { deletedCount, records };
 }
 
 export function runDatabaseCheckpoint(actorEmail = 'system', ip = '127.0.0.1') {

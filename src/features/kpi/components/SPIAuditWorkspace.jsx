@@ -273,6 +273,17 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         const unitSuffix = item.satuan && item.satuan !== '-' ? ` ${item.satuan}` : '';
         const spiItemAudit = spiItemsMap[item.id] || null;
         const spiStatusMeta = resolveSpiStatusMeta(spiItemAudit?.verificationStatus, isFilled);
+        const contributor = integratedBoard.contributorsByItem?.[item.id] || null;
+        const contributorStatus = contributor?.status || '';
+        const isUnitLocked = contributorStatus === 'LOCKED';
+        const isInspectionLocked = !isPeriodOpen || Boolean(periodForm?.renbangExplicitlyLocked) || isUnitLocked;
+        const inspectionLockReason = !isPeriodOpen
+          ? 'Terkunci (Periode Arsip)'
+          : periodForm?.renbangExplicitlyLocked
+            ? 'Terkunci (Rekapitulasi Dibuka Kembali)'
+            : isUnitLocked
+              ? 'Terkunci Final (Unit LOCKED)'
+              : '';
 
         return {
           id: item.id,
@@ -297,6 +308,10 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           meta,
           spiStatusMeta,
           spiAuditNote: String(spiItemAudit?.auditNote || '').trim(),
+          contributorStatus,
+          isUnitLocked,
+          isInspectionLocked,
+          inspectionLockReason,
         };
       });
     });
@@ -308,7 +323,10 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       .filter((r) => r.isPenaltySection && r.isFilled)
       .reduce((acc, r) => acc + (r.weightedScore || 0), 0);
     const filledRows = rows.filter((r) => r.isFilled && r.ratioPercent !== null);
-    const belowTargetCount = filledRows.filter((r) => !r.isPenaltySection && r.ratioPercent < 100).length;
+    const belowTargetRows = filledRows.filter((r) => r.ratioPercent < 100);
+    const belowTargetCount = belowTargetRows.length;
+    const belowTargetCoreCount = belowTargetRows.filter((r) => !r.isPenaltySection).length;
+    const belowTargetPenaltyCount = belowTargetRows.filter((r) => r.isPenaltySection).length;
     const maxPositiveScore = computeKpiMaxPositiveScore(sections);
     const institutionScore = clampInstitutionTotalScore(Number((positiveScore + penaltyScore).toFixed(2)), maxPositiveScore);
     const avgRatio = filledRows.length
@@ -325,10 +343,12 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       filledCount: filledRows.length,
       inspectedCount,
       belowTargetCount,
+      belowTargetCoreCount,
+      belowTargetPenaltyCount,
       avgRatio,
       avgMeta: avgRatio !== null ? getKpiAchievementMeta(avgRatio) : null,
     };
-  }, [sections, integratedBoard, excelRowMap, spiAuditRecord]);
+  }, [sections, integratedBoard, excelRowMap, spiAuditRecord, isPeriodOpen, periodForm?.renbangExplicitlyLocked]);
 
   const availablePicCodes = useMemo(() => {
     const set = new Set();
@@ -351,9 +371,24 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     });
   }, [kpiRows.rows, picFilter, searchQuery]);
 
+  const filteredBoardEvidence = useMemo(() => {
+    const seenIds = new Set();
+    const list = [];
+    filteredKpiRows.forEach((row) => {
+      (row.evidences || []).forEach((ev) => {
+        if (!ev) return;
+        const dedupeKey = ev.id ? String(ev.id) : `${row.id}:${ev.fileId || ev.url || ev.label || ''}`;
+        if (seenIds.has(dedupeKey)) return;
+        seenIds.add(dedupeKey);
+        list.push(ev);
+      });
+    });
+    return list;
+  }, [filteredKpiRows]);
+
   const downloadableFiles = useMemo(
-    () => allBoardEvidence.filter((ev) => (ev.kind === 'file' || hasEvidenceBinary(ev)) && hasEvidenceBinary(ev)),
-    [allBoardEvidence],
+    () => filteredBoardEvidence.filter((ev) => hasEvidenceBinary(ev)),
+    [filteredBoardEvidence],
   );
 
   const handleSelectPeriod = (nextPeriod) => {
@@ -367,6 +402,14 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     if (!row || !periodForm) return false;
     if (currentUser?.role !== 'spi') {
       setActionError('Hanya akun Auditor SPI yang berwenang menetapkan Status Pemeriksaan SPI.');
+      return false;
+    }
+    if (row.isInspectionLocked) {
+      setActionError(
+        row.inspectionLockReason
+          ? `Status pemeriksaan SPI indikator ${row.code} tidak dapat diubah: ${row.inspectionLockReason}.`
+          : `Status pemeriksaan SPI indikator ${row.code} sedang terkunci.`,
+      );
       return false;
     }
     setActionError('');
@@ -658,13 +701,18 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     setActionError('');
     setZipDownloadLabel(`Mengemas ${downloadableFiles.length} berkas ke arsip ZIP...`);
     try {
+      const activeSearchIndicatorIds = searchQuery.trim()
+        ? filteredKpiRows.map((r) => r.id).filter(Boolean)
+        : [];
       const res = await downloadEvidenceBundleAsZip({
         files: downloadableFiles,
-        allEvidence: allBoardEvidence,
+        allEvidence: filteredBoardEvidence,
+        formId: periodForm?.id || '',
         period: periodForm?.periodLabel || periodForm?.period || localPeriod || '2026',
         scopeLabel: picFilter !== 'ALL' ? `SPI-Eviden-${picFilter}` : 'SPI-Eviden-Tervalidasi',
         filters: {
           picCode: picFilter || 'ALL',
+          indicatorIds: activeSearchIndicatorIds,
         },
         onProgress: (p) => {
           if (p?.label) setZipDownloadLabel(p.label);
@@ -918,7 +966,9 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
             {kpiRows.belowTargetCount}
           </div>
           <span style={{ fontSize: '0.73rem', color: '#475569' }}>
-            Standar target institusi: 100%
+            {kpiRows.belowTargetCount > 0
+              ? `Cakupan A-D: ${kpiRows.belowTargetCoreCount} Bag. A-C · ${kpiRows.belowTargetPenaltyCount} Kepatuhan D`
+              : 'Cakupan A-D · Standar target 100%'}
           </span>
         </div>
       </div>
@@ -1138,7 +1188,9 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                               name={`spi_inspection_status_${row.id}`}
                               aria-label={`Status pemeriksaan SPI untuk ${row.code} ${row.indikator}`}
                               data-spi-status={row.spiStatusMeta.code}
-                              disabled={savingSpiIndicatorId === row.id}
+                              data-spi-locked={row.isInspectionLocked ? 'true' : 'false'}
+                              disabled={savingSpiIndicatorId === row.id || row.isInspectionLocked}
+                              title={row.inspectionLockReason || ''}
                               value={row.spiStatusMeta.code}
                               onChange={(e) => handleUpdateSpiInspection(row, e.target.value, row.spiAuditNote)}
                               style={{
@@ -1146,11 +1198,12 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                                 padding: '0.25rem 0.5rem',
                                 borderRadius: '5px',
                                 border: `1px solid ${row.spiStatusMeta.border}`,
-                                background: row.spiStatusMeta.bg,
-                                color: row.spiStatusMeta.color,
+                                background: row.isInspectionLocked ? '#F1F5F9' : row.spiStatusMeta.bg,
+                                color: row.isInspectionLocked ? '#475569' : row.spiStatusMeta.color,
                                 fontSize: '0.7rem',
                                 fontWeight: 800,
-                                cursor: savingSpiIndicatorId === row.id ? 'wait' : 'pointer',
+                                cursor: savingSpiIndicatorId === row.id ? 'wait' : (row.isInspectionLocked ? 'not-allowed' : 'pointer'),
+                                opacity: row.isInspectionLocked ? 0.85 : 1,
                                 width: '100%',
                               }}
                             >
@@ -1159,7 +1212,22 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                               <option value="PERLU_KLARIFIKASI">Perlu Klarifikasi</option>
                               <option value="TEMUAN_AUDIT">Temuan Audit</option>
                             </select>
-                            {editingSpiNoteRowId === row.id ? (
+                            {row.isInspectionLocked && (
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.25rem',
+                                  fontSize: '0.64rem',
+                                  fontWeight: 700,
+                                  color: '#475569',
+                                }}
+                              >
+                                <Lock size={11} />
+                                <span>{row.inspectionLockReason}</span>
+                              </span>
+                            )}
+                            {!row.isInspectionLocked && editingSpiNoteRowId === row.id ? (
                               <div
                                 onKeyDown={(e) => {
                                   if (e.key === 'Escape') {
@@ -1220,17 +1288,19 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                                     {row.spiAuditNote}
                                   </div>
                                 )}
-                                <button
-                                  type="button"
-                                  className="ent-btn"
-                                  style={{ minHeight: '30px', padding: '0.18rem 0.45rem', fontSize: '0.66rem', alignSelf: 'flex-start' }}
-                                  onClick={() => {
-                                    setSpiNoteDraft(row.spiAuditNote || '');
-                                    setEditingSpiNoteRowId(row.id);
-                                  }}
-                                >
-                                  {row.spiAuditNote ? 'Ubah Catatan SPI' : '+ Catatan SPI'}
-                                </button>
+                                {!row.isInspectionLocked && (
+                                  <button
+                                    type="button"
+                                    className="ent-btn"
+                                    style={{ minHeight: '30px', padding: '0.18rem 0.45rem', fontSize: '0.66rem', alignSelf: 'flex-start' }}
+                                    onClick={() => {
+                                      setSpiNoteDraft(row.spiAuditNote || '');
+                                      setEditingSpiNoteRowId(row.id);
+                                    }}
+                                  >
+                                    {row.spiAuditNote ? 'Ubah Catatan SPI' : '+ Catatan SPI'}
+                                  </button>
+                                )}
                               </>
                             )}
                           </div>
@@ -1357,7 +1427,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
             evidence={previewEvidence}
             onClose={handleClosePreview}
             adminActions={null}
-            spiActions={currentUser?.role === 'spi' && matchedSpiRow?.isFilled ? {
+            spiActions={currentUser?.role === 'spi' && matchedSpiRow?.isFilled && !matchedSpiRow?.isInspectionLocked ? {
               indicatorCode: matchedSpiRow.code,
               currentStatusLabel: matchedSpiRow.spiStatusMeta?.label || 'Belum Diperiksa',
               saving: savingSpiIndicatorId === matchedSpiRow.id,

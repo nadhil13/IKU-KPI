@@ -303,6 +303,8 @@ export default function AdminPRPDashboard() {
       yellowCount: filledRows.filter((r) => r.meta.tier === 'yellow').length,
       redCount: filledRows.filter((r) => r.meta.tier === 'red').length,
       belowTargetCount: filledRows.filter((r) => r.ratioPercent < 100).length,
+      belowTargetCoreCount: filledRows.filter((r) => !r.isPenaltySection && r.ratioPercent < 100).length,
+      belowTargetPenaltyCount: filledRows.filter((r) => r.isPenaltySection && r.ratioPercent < 100).length,
       emptyCount: allRows.length - filledRows.length,
       totalActualSum,
       totalTargetSum,
@@ -347,7 +349,9 @@ export default function AdminPRPDashboard() {
       code: 'EVAL.100',
       label: 'Indikator Perlu Evaluasi (<100%)',
       value: execDashboard.belowTargetCount,
-      meta: `Standar target institusi: 100%`,
+      meta: execDashboard.belowTargetCount > 0
+        ? `Cakupan A-D: ${execDashboard.belowTargetCoreCount} Bag. A-C · ${execDashboard.belowTargetPenaltyCount} Kepatuhan D`
+        : 'Cakupan A-D · Standar target 100%',
       to: '/internal/admin/governance?tab=submissions',
     },
   ];

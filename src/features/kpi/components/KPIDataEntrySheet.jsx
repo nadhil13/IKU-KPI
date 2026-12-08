@@ -4839,10 +4839,12 @@ function KPIEntryContent({
                 </button>
               )}
 
-              <button type="button" onClick={handleReset} className="clean-btn" disabled={isLocked}>
-                <RotateCcw size={13} />
-                <span>{isAdminPrp && !isUnitMode ? 'Reset Data Periode' : 'Kosongkan Draf'}</span>
-              </button>
+              {!isAdminUnitReview && (
+                <button type="button" onClick={handleReset} className="clean-btn" disabled={isLocked}>
+                  <RotateCcw size={13} />
+                  <span>{isAdminPrp && !isUnitMode ? 'Reset Data Periode' : 'Kosongkan Draf'}</span>
+                </button>
+              )}
             </>
           )}
 

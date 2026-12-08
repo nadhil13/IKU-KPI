@@ -748,3 +748,34 @@ export async function fetchEvidenceBlobFromRemote(fileId) {
     return null;
   }
 }
+
+export async function deleteEvidenceBlobsFromRemote(fileIds = []) {
+  const cfg = getRemotePersistenceConfig();
+  const cleanIds = [...new Set((Array.isArray(fileIds) ? fileIds : []).map((id) => String(id || '').trim()).filter(Boolean))];
+  if (!cfg || cleanIds.length === 0) return { deleted: 0, enabled: Boolean(cfg) };
+  let deleted = 0;
+  try {
+    if (cfg.provider === 'remote-kv-synced') {
+      for (const fid of cleanIds) {
+        try {
+          await kvCommand(cfg, ['DEL', `${REMOTE_BLOB_PREFIX}${fid}`]);
+          deleted += 1;
+        } catch {
+          // Lanjutkan penghapusan blob lainnya
+        }
+      }
+      return { deleted, enabled: true };
+    }
+    await ensureTursoTables(cfg);
+    await tursoPipeline(
+      cfg,
+      cleanIds.map((fid) => ({
+        sql: `DELETE FROM ${TURSO_BLOB_TABLE} WHERE file_id = ?`,
+        args: [fid],
+      })),
+    );
+    return { deleted: cleanIds.length, enabled: true };
+  } catch {
+    return { deleted, enabled: true };
+  }
+}

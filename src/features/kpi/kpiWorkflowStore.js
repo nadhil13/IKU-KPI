@@ -1024,7 +1024,15 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
   }
   const now = new Date().toISOString();
   const next = entries.map((e) => (e.id === evidenceId
-    ? { ...e, status, note: trimmedNote, reviewedAt: now, reviewedBy: actor?.email || null }
+    ? {
+        ...e,
+        status,
+        note: trimmedNote,
+        reviewedAt: now,
+        updatedAt: now,
+        verifiedAt: status === 'VERIFIED' ? now : e.verifiedAt,
+        reviewedBy: actor?.email || null,
+      }
     : e));
   const record = state.submissions[key];
   const form = state.forms.find((f) => f.id === formId);
@@ -1113,6 +1121,7 @@ export function reviewUnitEvidence(formId, email, evidenceId, status, note = '',
       revisions: nextRevisions,
     },
     {
+      throwOnQuota: true,
       auditEntry: {
         action: 'KPI_WORKFLOW',
         detail: `Bukti "${evidenceDisplayTitle}" (${email}) ditinjau: ${status}${trimmedNote ? ` (${trimmedNote})` : ''}`,
@@ -1180,8 +1189,11 @@ export function verifyAllPendingUnitEvidence(formId, targetEmail, actor) {
       ? {
           ...ev,
           status: 'VERIFIED',
+          note: String(ev.note || '').trim() || 'Terverifikasi massal oleh Admin',
           reviewNote: 'Terverifikasi massal oleh Admin',
           reviewedAt,
+          verifiedAt: reviewedAt,
+          updatedAt: reviewedAt,
           reviewedBy,
         }
       : ev
@@ -1202,6 +1214,25 @@ export function verifyAllPendingUnitEvidence(formId, targetEmail, actor) {
     };
   }
 
+  const nextRevisions = { ...(state.revisions || {}) };
+  if (form) {
+    const prevFormRev = nextRevisions[form.id] || { items: {}, sections: {} };
+    const nextItemsRev = { ...(prevFormRev.items || {}) };
+    let revChanged = false;
+    pendingItems.forEach((ev) => {
+      if (ev?.indicatorId && nextItemsRev[ev.indicatorId]?.targetColumn === 'Bukti / Gambar Capaian') {
+        delete nextItemsRev[ev.indicatorId];
+        revChanged = true;
+      }
+    });
+    if (revChanged) {
+      nextRevisions[form.id] = {
+        ...prevFormRev,
+        items: nextItemsRev,
+      };
+    }
+  }
+
   const indicatorTags = [...new Set(
     pendingItems.map((ev) => indicatorTagById.get(ev.indicatorId) || ev.indicatorId || ev.label).filter(Boolean),
   )];
@@ -1212,8 +1243,10 @@ export function verifyAllPendingUnitEvidence(formId, targetEmail, actor) {
       ...state,
       evidence: { ...(state.evidence || {}), [key]: nextList },
       submissions: nextSubmissions,
+      revisions: nextRevisions,
     },
     {
+      throwOnQuota: true,
       auditEntry: {
         action: 'KPI_WORKFLOW',
         detail: `${pendingItems.length} bukti capaian (${cleanEmail}) diverifikasi sekaligus: ${summaryTags}`,
@@ -2760,11 +2793,22 @@ export function resetAllFormKpiData(formId, actor = null) {
   if (!targetId) return;
   const resetTimestamp = nowIso();
   const prefix = `${targetId}:`;
-  const nextForms = (state.forms || []).map((f) => (
-    f.id === targetId
-      ? { ...f, resetAt: resetTimestamp, sharedValues: {}, renbangValidatedFinal: false }
-      : f
-  ));
+  const nextForms = (state.forms || []).map((f) => {
+    if (f.id !== targetId) return f;
+    const cleaned = {
+      ...f,
+      resetAt: resetTimestamp,
+      sharedValues: {},
+      renbangValidatedFinal: false,
+      renbangExplicitlyLocked: false,
+      renbangValidatedAt: null,
+      renbangValidatedBy: null,
+      renbangValidatedByName: null,
+      renbangValidationNote: '',
+    };
+    delete cleaned.renbangValidationSummary;
+    return cleaned;
+  });
   const nextDrafts = Object.fromEntries(Object.entries(state.drafts || {}).filter(([k]) => !k.startsWith(prefix)));
   const nextSubmissions = Object.fromEntries(Object.entries(state.submissions || {}).filter(([k]) => !k.startsWith(prefix)));
   const nextEvidence = Object.fromEntries(Object.entries(state.evidence || {}).filter(([k]) => !k.startsWith(prefix)));
@@ -2775,6 +2819,24 @@ export function resetAllFormKpiData(formId, actor = null) {
 
   clearLocalEntryCacheForForm(targetId, null);
   markObsoleteUnitStatusNotifsRead(targetId, null);
+
+  // Bersihkan pula cache lokal catatan/status pemeriksaan SPI periode yang direset
+  try {
+    const spiStore = readSpiAuditStore();
+    if (spiStore?.records && Object.prototype.hasOwnProperty.call(spiStore.records, targetId)) {
+      const nextRecords = { ...spiStore.records };
+      delete nextRecords[targetId];
+      writeScopedStore(
+        SPI_AUDIT_KEY,
+        JSON.stringify({ records: nextRecords, byForm: nextRecords, updatedAt: resetTimestamp }),
+      );
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event(SPI_AUDIT_EVENT));
+      }
+    }
+  } catch {
+    // Abaikan batas kuota storage lokal
+  }
 
   write(
     {
@@ -2952,6 +3014,9 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
     const draft = state.drafts?.[key];
     const ev = state.evidence?.[key] || [];
     if (confirmedOnly) {
+      if (form.renbangExplicitlyLocked) {
+        return;
+      }
       if (sub && (sub.status === 'APPROVED' || sub.status === 'LOCKED')) {
         candidates.push({
           email: unit.email,
@@ -3820,6 +3885,27 @@ export function updateSpiInspectionStatusLocally(formId, period, indicatorId, { 
   if (!cleanId) throw new Error('Indikator target pemeriksaan wajib dipilih.');
   const now = new Date().toISOString();
   const state = readKpiWorkflow();
+  const targetForm = (state.forms || []).find((f) => f.id === formId) || null;
+  if (targetForm) {
+    if (targetForm.renbangExplicitlyLocked) {
+      throw new Error('Status pemeriksaan SPI tidak dapat diubah karena pengesahan rekapitulasi periode sedang dibuka kembali oleh Admin.');
+    }
+    const periodEntry = listKpiPeriodsWithStatus().find((p) => (
+      String(p.id || '').trim() === String(targetForm.periodId || targetForm.period || period || '').trim()
+      || String(p.year || '').trim() === String(targetForm.period || period || '').trim()
+    ));
+    if (periodEntry && (periodEntry.status === 'Archived' || periodEntry.inputOpen === false)) {
+      throw new Error(`Periode ${periodEntry.label || periodEntry.id} berstatus Arsip sehingga status pemeriksaan SPI tidak dapat diubah.`);
+    }
+    const board = readIntegratedKpiBoard(targetForm.id, state, { confirmedOnly: true });
+    const contributor = board.contributorsByItem?.[cleanId] || null;
+    if (!contributor) {
+      throw new Error('Status pemeriksaan SPI hanya dapat ditetapkan pada indikator yang sudah disahkan Admin.');
+    }
+    if (contributor.status === 'LOCKED') {
+      throw new Error('Status pemeriksaan SPI tidak dapat diubah karena unit pemilik indikator telah dikunci final (LOCKED) oleh Admin.');
+    }
+  }
   const current = readSpiAuditForForm(formId, state);
   const nextRecord = {
     ...current,

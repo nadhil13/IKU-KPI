@@ -10,7 +10,13 @@ import KPISubmissionInbox from '../../kpi/components/KPISubmissionInbox';
 import AllSubmissionsTable from '../components/AllSubmissionsTable';
 import SystemSettings from '../components/SystemSettings';
 import { readAudit, readSystemConfig, writeAudit } from '../adminStore';
-import { ensureKpiFormForPeriod, removeKpiFormsForDeletedPeriod } from '../../kpi/kpiWorkflowStore';
+import {
+  ensureKpiFormForPeriod,
+  getFormForPeriod,
+  readKpiWorkflow,
+  removeKpiFormsForDeletedPeriod,
+  resetAllFormKpiData,
+} from '../../kpi/kpiWorkflowStore';
 import { KPI_SECTIONS_CONFIG } from '../../kpi/kpiTemplateConfig';
 import {
   pushRealtimeNotification,
@@ -20,7 +26,12 @@ import {
 } from '../notificationStore';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { prefersReducedMotion, runArchitecturalMotion } from '../../../lib/smoothScroll';
-import { fetchAuditFromBackend, flushPendingStorePushNow } from '../../../lib/realtimeSync';
+import {
+  fetchAuditFromBackend,
+  flushPendingStorePushNow,
+  getAccessToken,
+  resetPeriodDataViaBackend,
+} from '../../../lib/realtimeSync';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -37,6 +48,9 @@ const CANONICAL_AUDIT_ACTIONS = [
   'LAPORAN_PDF_DIUNDUH',
   'LAPORAN_EXCEL_DIUNDUH',
   'BROADCAST_DIKIRIM',
+  'BROADCAST_DIBACA',
+  'BROADCAST_DIARSIPKAN',
+  'KPI_PERIOD_RESET',
   'SYNC_CONFIG_PRP',
   'PERIODE_EVALUASI',
   'EXPORT_AUDIT',
@@ -97,7 +111,7 @@ function formatDeadlineDisplay(value) {
   });
 }
 
-function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePeriod }) {
+function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePeriod, onResetPeriodData }) {
   const [draft, setDraft] = useState({});
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -298,6 +312,18 @@ function PeriodRow({ period, globalDeadline, canDelete, onSavePeriod, onDeletePe
                     <span>Batal</span>
                   </button>
                 )}
+                {onResetPeriodData && (
+                  <button
+                    type="button"
+                    className="gov-button"
+                    aria-label={`Reset data periode ${period.label}`}
+                    style={{ minHeight: '38px', padding: '0.35rem 0.7rem', borderColor: '#FCA5A5', color: '#B91C1C', background: '#FEF2F2' }}
+                    onClick={() => onResetPeriodData(period)}
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset Data Periode</span>
+                  </button>
+                )}
                 {canDelete && (
                   <button
                     type="button"
@@ -353,18 +379,27 @@ export default function PRPGovernance() {
   const [serverAuditActions, setServerAuditActions] = useState([]);
   const [serverLoginSummary, setServerLoginSummary] = useState([]);
   const [pendingDeletePeriod, setPendingDeletePeriod] = useState(null);
+  const [pendingResetPeriod, setPendingResetPeriod] = useState(null);
+  const [resetPeriodConfirmText, setResetPeriodConfirmText] = useState('');
+  const [resetPeriodBusy, setResetPeriodBusy] = useState(false);
+  const [resetPeriodError, setResetPeriodError] = useState('');
 
   useEffect(() => {
-    if (!pendingDeletePeriod) return undefined;
+    if (!pendingDeletePeriod && !pendingResetPeriod) return undefined;
     const onKeyDown = (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        setPendingDeletePeriod(null);
+        if (pendingDeletePeriod) setPendingDeletePeriod(null);
+        if (pendingResetPeriod && !resetPeriodBusy) {
+          setPendingResetPeriod(null);
+          setResetPeriodConfirmText('');
+          setResetPeriodError('');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingDeletePeriod]);
+  }, [pendingDeletePeriod, pendingResetPeriod, resetPeriodBusy]);
 
   useEffect(() => {
     const RELEVANT_KEYS = new Set([
@@ -809,6 +844,58 @@ export default function PRPGovernance() {
     if (ok) {
       removeKpiFormsForDeletedPeriod(target.label || target.id, currentUser);
       flushPendingStorePushNow().catch(() => undefined);
+    }
+  };
+
+  const requestResetPeriodData = (periodItem) => {
+    if (!periodItem) return;
+    setResetPeriodConfirmText('');
+    setResetPeriodError('');
+    setPendingResetPeriod(periodItem);
+  };
+
+  const confirmResetPeriodData = async () => {
+    const target = pendingResetPeriod;
+    if (!target || resetPeriodBusy) return;
+    if (resetPeriodConfirmText.trim().toUpperCase() !== 'RESET') {
+      setResetPeriodError('Ketik "RESET" untuk mengonfirmasi pembersihan data periode.');
+      return;
+    }
+    setResetPeriodBusy(true);
+    setResetPeriodError('');
+    try {
+      const wfState = readKpiWorkflow();
+      const matchedForm = getFormForPeriod(target.id || target.label, wfState, { fallbackToLatest: false })
+        || getFormForPeriod(target.label || target.id, wfState, { fallbackToLatest: false })
+        || null;
+      const targetFormId = matchedForm?.id || '';
+      const targetPeriodKey = target.id || target.label || '';
+      if (getAccessToken()) {
+        const res = await resetPeriodDataViaBackend({
+          formId: targetFormId,
+          period: targetPeriodKey,
+          confirmText: resetPeriodConfirmText.trim(),
+        });
+        if (!res?.ok) {
+          throw new Error(res?.error || 'Gagal mereset data periode di server.');
+        }
+        const s = res.summary || {};
+        setFeedback(
+          `Data periode "${target.label || target.id}" berhasil direset di server (${s.removedSubmissions || 0} pengajuan, ${s.removedDrafts || 0} draf, ${s.removedEvidences || 0} bukti, ${s.removedSpiRecords || 0} audit SPI dibersihkan).`,
+        );
+      } else {
+        if (!targetFormId) {
+          throw new Error('Formulir periode belum tersedia untuk direset.');
+        }
+        resetAllFormKpiData(targetFormId, currentUser);
+        setFeedback(`Data periode "${target.label || target.id}" berhasil direset ke kondisi awal.`);
+      }
+      setPendingResetPeriod(null);
+      setResetPeriodConfirmText('');
+    } catch (err) {
+      setResetPeriodError(err?.message || 'Gagal mereset data periode.');
+    } finally {
+      setResetPeriodBusy(false);
     }
   };
 
@@ -1493,6 +1580,7 @@ export default function PRPGovernance() {
                   canDelete={periods.length > 1 && period.status !== 'Active'}
                   onSavePeriod={saveEditedPeriod}
                   onDeletePeriod={requestDeletePeriod}
+                  onResetPeriodData={requestResetPeriodData}
                 />
               ))}
             </div>
@@ -1565,6 +1653,123 @@ export default function PRPGovernance() {
               </div>
             );
             return typeof document !== 'undefined' ? createPortal(deleteDialog, document.body) : deleteDialog;
+          })()}
+
+          {pendingResetPeriod && (() => {
+            const isConfirmValid = resetPeriodConfirmText.trim().toUpperCase() === 'RESET';
+            const resetPeriodDialog = (
+              <div
+                role="alertdialog"
+                aria-modal="true"
+                aria-labelledby="gov-reset-period-title"
+                data-top-modal="true"
+                onClick={(event) => {
+                  if (event.target === event.currentTarget && !resetPeriodBusy) {
+                    setPendingResetPeriod(null);
+                    setResetPeriodConfirmText('');
+                    setResetPeriodError('');
+                  }
+                }}
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  zIndex: 1460,
+                  background: 'rgba(6, 44, 61, 0.6)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: '1rem',
+                }}
+              >
+                <div
+                  style={{
+                    width: 'min(500px, 100%)',
+                    background: '#FFFFFF',
+                    borderRadius: '10px',
+                    border: '1px solid #FCA5A5',
+                    boxShadow: '0 24px 48px rgba(7, 37, 52, 0.28)',
+                    padding: '1.35rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.85rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', color: '#991B1B' }}>
+                    <AlertTriangle size={18} />
+                    <h3
+                      id="gov-reset-period-title"
+                      style={{ margin: 0, fontSize: '1.02rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}
+                    >
+                      Konfirmasi Reset Data Periode
+                    </h3>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '0.84rem', lineHeight: 1.55, color: '#334155' }}>
+                    Anda akan mereset seluruh data pengisian untuk periode <strong>{pendingResetPeriod.label || pendingResetPeriod.id}</strong> ({pendingResetPeriod.start} s.d. {pendingResetPeriod.end}).
+                  </p>
+                  <div style={{ padding: '0.75rem 0.9rem', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FCA5A5', fontSize: '0.76rem', color: '#7F1D1D', lineHeight: 1.5 }}>
+                    <strong>Data yang dibersihkan permanen:</strong> seluruh pengajuan unit, status pengesahan/kunci final, draf, bukti unggahan beserta berkas server, catatan revisi, override Admin, serta status dan catatan pemeriksaan SPI pada periode ini.
+                  </div>
+                  <div style={{ padding: '0.65rem 0.85rem', borderRadius: '8px', background: '#F7FAFB', border: '1px solid #CBD5E1', fontSize: '0.75rem', color: '#334155', lineHeight: 1.5 }}>
+                    <strong>Tetap dipertahankan:</strong> definisi periode, templat indikator &amp; rumus Excel, daftar akun pengguna, kebijakan sistem, dan Audit Trail.
+                  </div>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
+                    <span>Ketik <code>RESET</code> untuk mengonfirmasi:</span>
+                    <input
+                      type="text"
+                      name="gov_reset_period_confirm"
+                      className="gov-field"
+                      autoFocus
+                      autoComplete="off"
+                      disabled={resetPeriodBusy}
+                      placeholder="RESET"
+                      value={resetPeriodConfirmText}
+                      onChange={(e) => {
+                        setResetPeriodConfirmText(e.target.value);
+                        if (resetPeriodError) setResetPeriodError('');
+                      }}
+                    />
+                  </label>
+                  {resetPeriodError && (
+                    <div role="alert" style={{ padding: '0.6rem 0.75rem', borderRadius: '6px', background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', fontSize: '0.76rem', fontWeight: 700 }}>
+                      {resetPeriodError}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="gov-button"
+                      disabled={resetPeriodBusy}
+                      style={{ minHeight: '44px' }}
+                      onClick={() => {
+                        setPendingResetPeriod(null);
+                        setResetPeriodConfirmText('');
+                        setResetPeriodError('');
+                      }}
+                    >
+                      <X size={14} />
+                      <span>Batal</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="gov-button"
+                      disabled={!isConfirmValid || resetPeriodBusy}
+                      style={{
+                        minHeight: '44px',
+                        background: !isConfirmValid || resetPeriodBusy ? '#FCA5A5' : '#B91C1C',
+                        borderColor: '#B91C1C',
+                        color: '#FFFFFF',
+                        cursor: !isConfirmValid || resetPeriodBusy ? 'not-allowed' : 'pointer',
+                      }}
+                      onClick={confirmResetPeriodData}
+                    >
+                      <RotateCcw size={14} />
+                      <span>{resetPeriodBusy ? 'Mereset di Server...' : 'Ya, Reset Data Periode'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+            return typeof document !== 'undefined' ? createPortal(resetPeriodDialog, document.body) : resetPeriodDialog;
           })()}
 
           {activeTab === 'audit' && (

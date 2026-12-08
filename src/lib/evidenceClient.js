@@ -473,6 +473,7 @@ function decodeDataUrlToBytes(dataUrl) {
 export async function downloadEvidenceBundleAsZip({
   files = [],
   allEvidence = [],
+  formId = '',
   period = '2026',
   scopeLabel = 'KPI-ITPLN',
   filters = {},
@@ -501,10 +502,14 @@ export async function downloadEvidenceBundleAsZip({
     try {
       onProgress?.({ phase: 'server', completed: 0, total: downloadable.length, label: 'Menyiapkan arsip ZIP di server...' });
       const params = new URLSearchParams();
+      if (formId) params.set('formId', String(formId));
       if (period) params.set('period', String(period));
       if (filters?.unitEmail && filters.unitEmail !== 'ALL') params.set('unitEmail', String(filters.unitEmail));
       if (filters?.picCode && filters.picCode !== 'ALL') params.set('picCode', String(filters.picCode));
       if (filters?.status && filters.status !== 'ALL') params.set('status', String(filters.status));
+      if (Array.isArray(filters?.indicatorIds) && filters.indicatorIds.length > 0) {
+        params.set('indicatorIds', filters.indicatorIds.join(','));
+      }
       const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
         ? AbortSignal.timeout(25000)
         : undefined;

@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import gsap from 'gsap';
 import {
-  Check, ExternalLink, Eye, Download, FileText, Image as ImageIcon,
+  AlertTriangle, Check, ExternalLink, Eye, Download, FileText, Image as ImageIcon,
   Link2, Search, ShieldCheck, X, Layers, History, CheckCircle2,
-  Save, FolderDown, PenLine, Send, MessageSquareWarning, Trash2, Plus, Lock, Undo2, FileSpreadsheet, Printer,
+  Save, FolderDown, PenLine, Send, MessageSquareWarning, Trash2, Plus, Lock, RotateCcw, Undo2, FileSpreadsheet, Printer,
 } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { KPI_SECTIONS_CONFIG } from '../kpiTemplateConfig';
@@ -27,6 +27,7 @@ import {
   removeUnitEvidenceByAdmin,
   saveUnitKpiByAdmin,
   resetUnitKpiByAdmin,
+  resetAllFormKpiData,
   subscribeKpiWorkflow,
   readIntegratedKpiBoard,
   ensureDefaultKpiDistribution,
@@ -56,6 +57,7 @@ import {
   fetchAuditFromBackend,
   flushPendingStorePushNow,
   getAccessToken,
+  resetPeriodDataViaBackend,
 } from '../../../lib/realtimeSync';
 import { readAudit } from '../../internal/adminStore';
 import { markUnitSubmissionNotificationsRead } from '../../internal/notificationStore';
@@ -150,6 +152,10 @@ export default function KPISubmissionInbox({
   const [complete, setComplete] = useState(false);
   const [pendingUnlock, setPendingUnlock] = useState(null);
   const [pendingResetUnit, setPendingResetUnit] = useState(null);
+  const [pendingResetPeriod, setPendingResetPeriod] = useState(null);
+  const [resetPeriodConfirmText, setResetPeriodConfirmText] = useState('');
+  const [resetPeriodBusy, setResetPeriodBusy] = useState(false);
+  const [resetPeriodError, setResetPeriodError] = useState('');
   const [savingTransition, setSavingTransition] = useState(false);
   const [zipProgressLabel, setZipProgressLabel] = useState('');
   const [error, setError] = useState('');
@@ -428,16 +434,29 @@ export default function KPISubmissionInbox({
     const totalEvidence = statuses.reduce((sum, u) => sum + u.evidenceCount, 0);
     const verifiedEvidence = statuses.reduce((sum, u) => sum + u.verifiedEvidenceCount, 0);
     let belowTargetCount = 0;
+    let belowTargetCoreCount = 0;
+    let belowTargetPenaltyCount = 0;
     (latestForm?.sections || []).forEach((sec) => {
-      if (sec.isPenaltySection) return;
+      const isPenalty = Boolean(sec.isPenaltySection);
       (sec.items || []).forEach((it) => {
-        const res = computeKpiItem(it, integratedBoard.values || {}, false, latestForm.sections);
+        const res = computeKpiItem(it, integratedBoard.values || {}, isPenalty, latestForm.sections);
         if (res.ratioPercent !== null && res.ratioPercent < 100) {
           belowTargetCount += 1;
+          if (isPenalty) belowTargetPenaltyCount += 1;
+          else belowTargetCoreCount += 1;
         }
       });
     });
-    return { submittedCount, approvedCount, draftCount, totalEvidence, verifiedEvidence, belowTargetCount };
+    return {
+      submittedCount,
+      approvedCount,
+      draftCount,
+      totalEvidence,
+      verifiedEvidence,
+      belowTargetCount,
+      belowTargetCoreCount,
+      belowTargetPenaltyCount,
+    };
   }, [integratedBoard, latestForm]);
 
   const resolvedBoardMode = boardViewMode === 'auto'
@@ -468,20 +487,31 @@ export default function KPISubmissionInbox({
   const allPeriodEvidence = useMemo(() => {
     if (!latestForm) return [];
     const entries = [];
-    (latestForm.units || []).forEach((u) => {
-      const sub = readUnitSubmission(latestForm.id, u.email, state);
+    const visitedEmails = new Set();
+    const pushForUnit = (email, fallbackName = '', fallbackPics = []) => {
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (!cleanEmail || visitedEmails.has(cleanEmail)) return;
+      visitedEmails.add(cleanEmail);
+      const sub = readUnitSubmission(latestForm.id, cleanEmail, state);
       const unitStatus = sub?.status || 'DRAFT';
-      const evList = readUnitEvidence(latestForm.id, u.email, state);
+      const evList = readUnitEvidence(latestForm.id, cleanEmail, state);
       evList.forEach((ev) => {
         entries.push({
           ...ev,
-          unitName: sub?.unit || u.name,
-          unitEmail: u.email,
-          unitPicCodes: sub?.picCodes || u.picCodes || [],
+          unitName: sub?.unit || fallbackName || ev.ownerUnit || cleanEmail,
+          unitEmail: cleanEmail,
+          unitPicCodes: sub?.picCodes || fallbackPics || ev.picCodes || [],
           unitStatus,
           indicatorLabel: latestIndicatorLabelById[ev.indicatorId] || ev.indicatorId,
         });
       });
+    };
+    (latestForm.units || []).forEach((u) => pushForUnit(u.email, u.name, u.picCodes || []));
+    const formPrefix = `${latestForm.id}:`;
+    Object.keys(state.evidence || {}).forEach((k) => {
+      if (!k.startsWith(formPrefix)) return;
+      const emailPart = k.slice(formPrefix.length);
+      pushForUnit(emailPart);
     });
     return entries;
   }, [latestForm, state, latestIndicatorLabelById]);
@@ -489,14 +519,19 @@ export default function KPISubmissionInbox({
   const filteredVaultEvidence = useMemo(() => (
     allPeriodEvidence.filter((ev) => {
       if (vaultUnitFilter && ev.unitEmail.toLowerCase() !== vaultUnitFilter.toLowerCase()) return false;
-      if (vaultStatusFilter && ev.status !== vaultStatusFilter) return false;
+      if (vaultStatusFilter && String(ev.status || 'PENDING').toUpperCase() !== vaultStatusFilter) return false;
       return true;
     })
   ), [allPeriodEvidence, vaultUnitFilter, vaultStatusFilter]);
 
+  const vaultDownloadableFiles = useMemo(
+    () => filteredVaultEvidence.filter((ev) => hasEvidenceBinary(ev)),
+    [filteredVaultEvidence],
+  );
+
   const handleDownloadAllAttachedFiles = async () => {
     if (zipProgressLabel) return;
-    const files = filteredVaultEvidence.filter((ev) => ev.kind === 'file' && hasEvidenceBinary(ev));
+    const files = vaultDownloadableFiles;
     if (!files.length) {
       setSavedNotice('Tidak ada berkas PDF/gambar terlampir pada filter aktif (hanya tautan Drive/HTTP). Gunakan tombol Unduh Rekap Daftar Bukti (.csv).');
       return;
@@ -521,6 +556,7 @@ export default function KPISubmissionInbox({
       const res = await downloadEvidenceBundleAsZip({
         files: normalizedFiles,
         allEvidence: normalizedAll,
+        formId: latestForm?.id || '',
         period: latestForm?.periodLabel || latestForm?.period || selectedPeriod || '2026',
         scopeLabel: vaultUnitFilter ? vaultUnitFilter.split('@')[0] : 'Gudang-Eviden-Admin',
         filters: {
@@ -942,7 +978,7 @@ export default function KPISubmissionInbox({
               </div>
               {boardMetrics.belowTargetCount > 0 && (
                 <div style={{ fontSize: '0.71rem', fontWeight: 700, color: '#B91C1C', marginTop: '0.2rem' }}>
-                  {boardMetrics.belowTargetCount} indikator &lt; 100% (Perlu Evaluasi)
+                  {boardMetrics.belowTargetCount} indikator &lt; 100% ({boardMetrics.belowTargetCoreCount} Bag. A-C · {boardMetrics.belowTargetPenaltyCount} Kepatuhan D)
                 </div>
               )}
             </div>
@@ -1039,6 +1075,25 @@ export default function KPISubmissionInbox({
                           <span>{savingTransition ? 'Menyimpan ke Server...' : 'Batal Sahkan Rekapitulasi Periode'}</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        disabled={savingTransition || resetPeriodBusy}
+                        onClick={() => {
+                          setError('');
+                          setResetPeriodError('');
+                          setResetPeriodConfirmText('');
+                          setPendingResetPeriod({
+                            formId: latestForm.id,
+                            period: latestForm.period || selectedPeriod || '2026',
+                            periodLabel: latestForm.periodLabel || `Periode ${latestForm.period || selectedPeriod || '2026'}`,
+                          });
+                        }}
+                        className="ent-btn"
+                        style={{ minHeight: '44px', borderColor: '#FCA5A5', color: '#B91C1C', background: '#FEF2F2' }}
+                      >
+                        <RotateCcw size={15} />
+                        <span>Reset Data Periode</span>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -1075,13 +1130,13 @@ export default function KPISubmissionInbox({
                     type="button"
                     className="ent-btn ent-btn-teal"
                     style={{ minHeight: '44px' }}
-                    disabled={Boolean(zipProgressLabel) || !filteredVaultEvidence.some((ev) => ev.kind === 'file' && hasEvidenceBinary(ev))}
+                    disabled={Boolean(zipProgressLabel) || vaultDownloadableFiles.length === 0}
                     onClick={handleDownloadAllAttachedFiles}
                   >
                     <FolderDown size={14} />
                     <span>
                       {zipProgressLabel
-                        || `Unduh Arsip ZIP Eviden (${filteredVaultEvidence.filter((ev) => ev.kind === 'file' && hasEvidenceBinary(ev)).length} berkas)`}
+                        || `Unduh Arsip ZIP Eviden (${vaultDownloadableFiles.length} berkas)`}
                     </span>
                   </button>
                 </div>
@@ -2063,20 +2118,27 @@ export default function KPISubmissionInbox({
                           <Plus size={13} />
                           <span>{newUnitEv ? 'Tutup Form' : 'Tambah Bukti'}</span>
                         </button>
-                        {unitEvidenceList.some((e) => e.status !== 'VERIFIED') && (
+                        {unitEvidenceList.some((e) => (e.status || 'PENDING') !== 'VERIFIED') && (
                           <button
                             type="button"
                             className="ent-btn ent-btn-teal"
+                            disabled={savingTransition}
                             style={{ minHeight: '44px', padding: '0.38rem 0.75rem', fontSize: '0.71rem' }}
-                            onClick={() => mutate(() => {
-                              const res = verifyAllPendingUnitEvidence(form.id, targetEmail, currentUser);
-                              if (res.verifiedCount > 0) {
-                                setSavedNotice(`${res.verifiedCount} bukti capaian unit berhasil diverifikasi sekaligus.`);
-                              }
-                            })}
+                            onClick={() => {
+                              const pendingCount = unitEvidenceList.filter((e) => (e.status || 'PENDING') !== 'VERIFIED').length;
+                              runTransactionalWorkflowAction(
+                                () => {
+                                  const res = verifyAllPendingUnitEvidence(form.id, targetEmail, currentUser);
+                                  if (!res || res.verifiedCount <= 0) {
+                                    throw new Error('Tidak ada bukti berstatus menunggu verifikasi pada unit ini.');
+                                  }
+                                },
+                                `${pendingCount} bukti capaian unit berhasil diverifikasi sekaligus dan tersimpan ke server pusat.`,
+                              );
+                            }}
                           >
                             <CheckCircle2 size={13} />
-                            <span>Verifikasi Semua Bukti</span>
+                            <span>{savingTransition ? 'Menyimpan ke Server...' : 'Verifikasi Semua Bukti'}</span>
                           </button>
                         )}
                       </div>
@@ -2369,19 +2431,23 @@ export default function KPISubmissionInbox({
                                 <PenLine size={12} /> Edit Bukti
                               </button>
 
-                              {e.status !== 'VERIFIED' && (
+                              {(e.status || 'PENDING') !== 'VERIFIED' && (
                                 <button
                                   type="button"
                                   className="ent-btn ent-btn-teal"
+                                  disabled={savingTransition}
                                   style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem' }}
-                                  onClick={() => mutate(() => reviewUnitEvidence(
-                                    form.id,
-                                    targetEmail,
-                                    e.id,
-                                    'VERIFIED',
-                                    note.trim() || 'Bukti capaian sesuai dan terverifikasi oleh Admin',
-                                    currentUser,
-                                  ))}
+                                  onClick={() => runTransactionalWorkflowAction(
+                                    () => reviewUnitEvidence(
+                                      form.id,
+                                      targetEmail,
+                                      e.id,
+                                      'VERIFIED',
+                                      note.trim() || 'Bukti capaian sesuai dan terverifikasi oleh Admin',
+                                      currentUser,
+                                    ),
+                                    `Bukti "${evContextName}" berhasil diverifikasi dan disimpan ke server pusat.`,
+                                  )}
                                 >
                                   <CheckCircle2 size={12} /> Verifikasi Bukti
                                 </button>
@@ -2391,9 +2457,12 @@ export default function KPISubmissionInbox({
                                   type="button"
                                   className="ent-btn"
                                   style={{ minHeight: '44px', padding: '0.35rem 0.7rem', fontSize: '0.7rem', color: '#7F1D1D' }}
-                                  disabled={!note.trim()}
+                                  disabled={savingTransition || !note.trim()}
                                   title={note.trim() ? '' : 'Tuliskan alasan penolakan pada kolom catatan terlebih dahulu'}
-                                  onClick={() => mutate(() => reviewUnitEvidence(form.id, targetEmail, e.id, 'REJECTED', note, currentUser))}
+                                  onClick={() => runTransactionalWorkflowAction(
+                                    () => reviewUnitEvidence(form.id, targetEmail, e.id, 'REJECTED', note, currentUser),
+                                    `Bukti "${evContextName}" ditandai Ditolak dan tersimpan ke server pusat.`,
+                                  )}
                                 >
                                   <X size={12} /> Tolak Bukti
                                 </button>
@@ -2885,6 +2954,169 @@ export default function KPISubmissionInbox({
           </div>
         );
         return typeof document !== 'undefined' ? createPortal(resetDialog, document.body) : resetDialog;
+      })()}
+
+      {pendingResetPeriod && (() => {
+        const isConfirmValid = resetPeriodConfirmText.trim().toUpperCase() === 'RESET';
+        const periodResetDialog = (
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="kpi-reset-period-title"
+            data-top-modal="true"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !resetPeriodBusy) {
+                setPendingResetPeriod(null);
+                setResetPeriodConfirmText('');
+                setResetPeriodError('');
+              }
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !resetPeriodBusy) {
+                setPendingResetPeriod(null);
+                setResetPeriodConfirmText('');
+                setResetPeriodError('');
+              }
+            }}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 10030,
+              background: 'rgba(7, 37, 52, 0.62)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '1rem',
+            }}
+          >
+            <div
+              style={{
+                width: 'min(500px, 100%)',
+                background: '#FFFFFF',
+                borderRadius: '10px',
+                border: '1px solid #FCA5A5',
+                boxShadow: '0 24px 48px rgba(7, 37, 52, 0.28)',
+                padding: '1.35rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.85rem',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', color: '#991B1B' }}>
+                <AlertTriangle size={19} />
+                <h3
+                  id="kpi-reset-period-title"
+                  style={{ margin: 0, fontSize: '1.05rem', fontFamily: 'Outfit, sans-serif', color: '#072534' }}
+                >
+                  Konfirmasi Reset Data Periode
+                </h3>
+              </div>
+
+              <p style={{ margin: 0, fontSize: '0.83rem', lineHeight: 1.55, color: '#334155' }}>
+                Anda akan membersihkan seluruh data operasional untuk{' '}
+                <strong>{pendingResetPeriod.periodLabel}</strong> ({pendingResetPeriod.formId}).
+              </p>
+
+              <div style={{ padding: '0.75rem 0.9rem', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FCA5A5', fontSize: '0.76rem', color: '#7F1D1D', lineHeight: 1.5 }}>
+                <strong>Data yang dibersihkan permanen:</strong> seluruh pengajuan unit, status pengesahan/kunci final, draf, bukti unggahan beserta berkas server, catatan revisi, override Admin, serta status dan catatan pemeriksaan SPI pada periode ini.
+              </div>
+
+              <div style={{ padding: '0.65rem 0.85rem', borderRadius: '8px', background: '#F7FAFB', border: '1px solid #CBD5E1', fontSize: '0.75rem', color: '#334155', lineHeight: 1.5 }}>
+                <strong>Tetap dipertahankan:</strong> definisi periode, templat indikator dan rumus Excel, daftar akun pengguna, konfigurasi sistem, serta riwayat Audit Trail.
+              </div>
+
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.77rem', fontWeight: 700, color: '#072534' }}>
+                <span>Ketik <code>RESET</code> untuk mengonfirmasi:</span>
+                <input
+                  type="text"
+                  name="inbox_reset_period_confirm"
+                  className="gov-field"
+                  autoFocus
+                  autoComplete="off"
+                  disabled={resetPeriodBusy}
+                  placeholder="RESET"
+                  value={resetPeriodConfirmText}
+                  onChange={(e) => {
+                    setResetPeriodConfirmText(e.target.value);
+                    if (resetPeriodError) setResetPeriodError('');
+                  }}
+                />
+              </label>
+
+              {resetPeriodError && (
+                <div role="alert" style={{ padding: '0.6rem 0.75rem', borderRadius: '6px', background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', fontSize: '0.76rem', fontWeight: 700 }}>
+                  {resetPeriodError}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', flexWrap: 'wrap', marginTop: '0.2rem' }}>
+                <button
+                  type="button"
+                  className="ent-btn"
+                  disabled={resetPeriodBusy}
+                  style={{ minHeight: '44px' }}
+                  onClick={() => {
+                    setPendingResetPeriod(null);
+                    setResetPeriodConfirmText('');
+                    setResetPeriodError('');
+                  }}
+                >
+                  <X size={14} /> Batal
+                </button>
+                <button
+                  type="button"
+                  className="ent-btn"
+                  disabled={!isConfirmValid || resetPeriodBusy}
+                  style={{
+                    minHeight: '44px',
+                    borderColor: '#B91C1C',
+                    background: !isConfirmValid || resetPeriodBusy ? '#FCA5A5' : '#B91C1C',
+                    color: '#FFFFFF',
+                    cursor: !isConfirmValid || resetPeriodBusy ? 'not-allowed' : 'pointer',
+                  }}
+                  onClick={async () => {
+                    if (!isConfirmValid || resetPeriodBusy) return;
+                    const target = pendingResetPeriod;
+                    setResetPeriodBusy(true);
+                    setResetPeriodError('');
+                    try {
+                      if (getAccessToken()) {
+                        const res = await resetPeriodDataViaBackend({
+                          formId: target.formId,
+                          period: target.period,
+                          confirmText: resetPeriodConfirmText.trim(),
+                        });
+                        if (!res?.ok) {
+                          throw new Error(res?.error || 'Gagal mereset data periode di server.');
+                        }
+                        const s = res.summary || {};
+                        setSavedNotice(
+                          `Data ${target.periodLabel} berhasil direset di server (${s.removedSubmissions || 0} pengajuan, ${s.removedDrafts || 0} draf, ${s.removedEvidences || 0} bukti, ${s.removedSpiRecords || 0} audit SPI dibersihkan).`,
+                        );
+                      } else {
+                        resetAllFormKpiData(target.formId, currentUser);
+                        setSavedNotice(`Data ${target.periodLabel} berhasil direset ke kondisi awal.`);
+                      }
+                      setState(readKpiWorkflow());
+                      setAuditTick((t) => t + 1);
+                      updateSelected(null);
+                      setPendingResetPeriod(null);
+                      setResetPeriodConfirmText('');
+                    } catch (err) {
+                      setResetPeriodError(err?.message || 'Gagal mereset data periode.');
+                    } finally {
+                      setResetPeriodBusy(false);
+                    }
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>{resetPeriodBusy ? 'Mereset di Server...' : 'Ya, Reset Data Periode'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+        return typeof document !== 'undefined' ? createPortal(periodResetDialog, document.body) : periodResetDialog;
       })()}
     </div>
   );

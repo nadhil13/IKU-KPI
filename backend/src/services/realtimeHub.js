@@ -9,6 +9,7 @@ import {
   INTERNAL_KV_KEYS,
   LIVE_SESSION_TTL_SECONDS,
   listAuditLogs,
+  listBroadcastsForUser,
   readAllKvStores,
   touchSessionActivity,
 } from './database.js';
@@ -57,6 +58,7 @@ function ensureRemoteRevWatcher() {
             audit: listAuditLogs(80),
             at: new Date().toISOString(),
           });
+          publishBroadcastListSync();
         }
       }
     } catch {
@@ -387,9 +389,24 @@ export function notifyRevokedSessions(
   return notified;
 }
 
+export function publishBroadcastListSync() {
+  let delivered = 0;
+  const now = new Date().toISOString();
+  for (const client of clients.values()) {
+    if (!client.user) continue;
+    sendSseEvent(client, 'broadcast:sync', {
+      broadcasts: listBroadcastsForUser(client.user),
+      at: now,
+    });
+    delivered += 1;
+  }
+  return delivered;
+}
+
 export function publishTargetedBroadcastEvent(eventName, broadcast) {
   return publishRealtimeEvent(eventName, { broadcast, at: new Date().toISOString() }, (client) => {
     if (!client.user) return broadcast.targetType === 'ALL';
+    if (client.user.role === 'superadmin_prp') return true;
     return doesBroadcastMatchUser(broadcast, client.user);
   });
 }

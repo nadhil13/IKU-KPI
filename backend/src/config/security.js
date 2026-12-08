@@ -223,6 +223,7 @@ export function applySecurityHeaders(req, res) {
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id, X-CSRF-Token, X-Tab-Isolated');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Archive-File-Count, X-Archive-Entry-Count');
       res.setHeader('Vary', 'Origin');
     }
   }

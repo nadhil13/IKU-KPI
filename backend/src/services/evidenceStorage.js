@@ -304,6 +304,24 @@ export function readEvidenceBinaryFromDisk(fileId, customRoot = null) {
   return { record, buffer };
 }
 
+export function deleteEvidenceFilesFromDisk(records = [], customRoot = null) {
+  let deleted = 0;
+  for (const rec of Array.isArray(records) ? records : []) {
+    const rel = String(rec?.relativePath || '').trim();
+    if (!rel) continue;
+    try {
+      const { resolved } = resolveSafeUploadPath(rel, customRoot);
+      if (fs.existsSync(resolved)) {
+        fs.unlinkSync(resolved);
+        deleted += 1;
+      }
+    } catch {
+      // Abaikan jika berkas fisik tidak tersedia pada disk lokal
+    }
+  }
+  return deleted;
+}
+
 export function resolvePublicOrigin(req) {
   const configured = String(process.env.PUBLIC_APP_URL || '').trim().replace(/\/+$/, '');
   if (configured && /^https?:\/\//i.test(configured)) {

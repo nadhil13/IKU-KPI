@@ -25,6 +25,7 @@ import {
 } from '../notificationStore';
 import {
   getActiveBroadcastsForUser,
+  getManageableBroadcasts,
   fetchActiveBroadcastsViaBackend,
   sendRealtimeBroadcast,
   acknowledgeRealtimeBroadcast,
@@ -142,13 +143,16 @@ export function ActiveBroadcastBanner({ onOpenManager }) {
   const [, setBroadcastVersion] = useState(0);
 
   useEffect(() => {
+    fetchActiveBroadcastsViaBackend()
+      .then(() => setBroadcastVersion((v) => v + 1))
+      .catch(() => undefined);
     const unsub = subscribeBroadcasts(() => {
       setBroadcastVersion((v) => v + 1);
     });
     return () => {
       unsub();
     };
-  }, []);
+  }, [currentUser?.email]);
 
   if (!currentUser) return null;
 
@@ -380,7 +384,7 @@ export function BroadcastComposerModal({ open, onClose }) {
 
   if (!open || !currentUser || currentUser.role !== 'superadmin_prp') return null;
 
-  const broadcasts = getActiveBroadcastsForUser(currentUser);
+  const broadcasts = getManageableBroadcasts(currentUser);
 
   const applyTemplate = (tpl) => {
     setTitle(tpl.title);
