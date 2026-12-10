@@ -35,6 +35,7 @@ import {
   evaluateRenbangValidationStatus,
   getFormForPeriod,
   listKpiPeriodsWithStatus,
+  formatPeriodDisplayName,
   readIntegratedKpiBoard,
   readKpiWorkflow,
   readSpiAuditForForm,
@@ -880,7 +881,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.65rem', flex: '1 1 300px' }}>
             <Lock size={17} color="#92400E" style={{ flexShrink: 0, marginTop: '2px' }} />
             <div style={{ lineHeight: 1.5 }}>
-              <strong>Belum ada data unit kerja yang disahkan Admin pada Periode {localPeriod}.</strong>{' '}
+              <strong>Belum ada data unit kerja yang disahkan Admin pada Periode {formatPeriodDisplayName(periodsList.find((p) => String(p.year || p.id) === String(localPeriod)) || periodForm || localPeriod)}.</strong>{' '}
               Sesuai kebijakan tata kelola, pengajuan unit yang masih berstatus Draft, Menunggu Review, atau Perlu Revisi belum ditampilkan di akun SPI sampai disahkan oleh Admin.
             </div>
           </div>
@@ -1011,7 +1012,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                 const openFlag = Boolean(p.isOpenForInput ?? p.inputOpen ?? p.status === 'Active');
                 return (
                   <option key={p.id || pVal} value={pVal}>
-                    {p.label || `Periode ${pVal}`} ({openFlag ? 'Aktif' : 'Historis'})
+                    {formatPeriodDisplayName(p)} ({openFlag ? 'Aktif' : 'Historis'})
                   </option>
                 );
               })}

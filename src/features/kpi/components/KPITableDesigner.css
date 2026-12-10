@@ -68,6 +68,16 @@
 .kpi-designer-page button.primary:hover:not(:disabled) { background: #072534; border-color: #072534; color: #FFFFFF; }
 .kpi-designer-page button.ghost { min-height: 32px; border-color: transparent; background: transparent; padding: .35rem .5rem; }
 .kpi-designer-page button.danger { color: var(--err); }
+.kpi-designer-page button.danger-outline {
+  border-color: #FCA5A5;
+  color: #991B1B;
+  background: #FFF5F5;
+}
+.kpi-designer-page button.danger-outline:hover:not(:disabled) {
+  background: #FEE2E2;
+  border-color: #DC2626;
+  color: #7F1D1D;
+}
 .kpi-designer-page button.has-error { border-color: #FCA5A5; color: var(--err); background: #FEF2F2; }
 .kpi-designer-page .badge {
   min-width: 1.2rem; padding: 0 .32rem; border-radius: 4px;

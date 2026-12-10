@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  ArrowDown, ArrowUp, CalendarPlus, Check, ChevronLeft, ChevronRight, CircleCheck, Copy, Ellipsis, Eye, FileSpreadsheet, GitMerge, History, Lock, LockOpen, MousePointerClick,
+  ArrowDown, ArrowUp, CalendarPlus, Check, ChevronLeft, ChevronRight, CircleCheck, Copy, Ellipsis, Eraser, Eye, FileSpreadsheet, GitMerge, History, Lock, LockOpen, MousePointerClick,
   PanelRightClose, Plus, Radio, Redo2, RotateCcw, Send, Settings2, Sigma, Split, Table2, Trash2, TriangleAlert, Undo2, Users, X,
 } from 'lucide-react';
 import gsap from 'gsap';
@@ -19,7 +19,7 @@ import KPIDataEntrySheet from './KPIDataEntrySheet';
 import {
   CALC_TYPES, KPI_DRAFT_KEY, KPI_LIVE_SYNC_KEY, DEFAULT_KPI_VALIDATION_RULES,
   DEFAULT_KPI_COLUMN_HEADERS, KPI_COLUMN_LETTERS, MERGEABLE_VERTICAL_COLS,
-  createId, normalizeKpiSections, normalizeKpiTableConfig, publishKpiSections, readKpiHistory, readPublishedKpiConfig,
+  createId, normalizeKpiSections, normalizeKpiTableConfig, buildBlankKpiTableStructure, publishKpiSections, readKpiHistory, readPublishedKpiConfig,
   validateKpiSections, computeKpiItem, formatIndonesianNumber, buildKpiCellDirectory, itemRefPrefix,
   readMasterPicCatalog, normalizePicCode, normalizePicCodes, readKpiValidationRules, saveKpiValidationRules,
   computeKpiExcelRowMap, resolveItemPicRoles, getKpiAchievementMeta, clampInstitutionTotalScore,
@@ -32,6 +32,7 @@ import {
   syncActiveKpiFormSections,
   getKpiUnits,
   listKpiPeriodsWithStatus,
+  formatPeriodDisplayName,
   syncPeriodMasterTable,
   getFormForPeriod,
   doesFormMatchPeriod,
@@ -326,6 +327,11 @@ export default function KPITableDesigner() {
       null
     );
   }, [periodsList, periodString]);
+
+  const selectedPeriodDisplayName = useMemo(() => {
+    if (selectedPeriodMeta) return formatPeriodDisplayName(selectedPeriodMeta);
+    return String(periodString || '').trim() || '-';
+  }, [selectedPeriodMeta, periodString]);
 
   const normalized = useMemo(() => normalizeKpiSections(sections), [sections]);
   const excelRowMap = useMemo(() => computeKpiExcelRowMap(normalized), [normalized]);
@@ -1149,20 +1155,24 @@ export default function KPITableDesigner() {
     setRangeEndCell(null);
     setUndoStack([]);
     setRedoStack([]);
+    const matchedPeriodMeta = periodsList.find(
+      (p) => String(p.id || '') === clean || String(p.year || '') === clean || String(p.label || '') === clean,
+    );
+    const displayLabel = matchedPeriodMeta ? formatPeriodDisplayName(matchedPeriodMeta) : clean;
     const periodForm = getFormForPeriod(clean, undefined, { fallbackToLatest: false });
     const periodDraft = readPeriodDraftPayload(clean);
     if (periodForm?.sections?.length) {
       const migrated = migrate(clone(periodForm.sections));
       setSections(migrated);
       setTableConfig(normalizeKpiTableConfig(periodForm.tableConfig || periodDraft?.tableConfig || null));
-      notify(`Struktur master tabel periode ${clean} (${migrated.reduce((acc, s) => acc + s.items.length, 0)} baris) dimuat ke editor.`);
+      notify(`Struktur master tabel periode ${displayLabel} (${migrated.reduce((acc, s) => acc + s.items.length, 0)} baris) dimuat ke editor.`);
     } else if (periodDraft?.sections?.length) {
       const migrated = migrate(clone(periodDraft.sections));
       setSections(migrated);
       setTableConfig(normalizeKpiTableConfig(periodDraft.tableConfig || null));
-      notify(`Draft rancangan tabel periode ${clean} dimuat ke editor.`);
+      notify(`Draft rancangan tabel periode ${displayLabel} dimuat ke editor.`);
     } else {
-      notify(`Periode ${clean} belum memiliki tabel tersendiri. Anda dapat menyusun tabel khusus periode ${clean} atau gunakan tombol "+ Periode / Tahun Baru".`);
+      notify(`Periode ${displayLabel} belum memiliki tabel tersendiri. Anda dapat menyusun tabel khusus periode ${displayLabel} atau gunakan tombol "+ Periode / Tahun Baru".`);
     }
   };
 
@@ -1200,7 +1210,7 @@ export default function KPITableDesigner() {
       setHistory(readKpiHistory());
       setPeriodsList(listKpiPeriodsWithStatus());
       notify(
-        `Master Tabel KPI Periode ${clean} (v${latestConfig?.version || 1}, ${totalRows} baris) berhasil disinkronkan. Data historis periode sebelumnya tetap tersimpan utuh.`,
+        `Master Tabel KPI Periode ${selectedPeriodDisplayName} (v${latestConfig?.version || 1}, ${totalRows} baris) berhasil disinkronkan. Data historis periode sebelumnya tetap tersimpan utuh.`,
       );
     } catch (err) {
       notify(err?.message || 'Gagal menyinkronkan master tabel periode.');
@@ -1401,15 +1411,15 @@ export default function KPITableDesigner() {
     };
 
     const res = await downloadKpiExcelViaBackend({
-      period: periodString || '2026',
+      period: selectedPeriodDisplayName || periodString || '2026',
       scopeLabel: 'Template-Desainer-KPI',
-      title: `Template Desainer Tabel & Rumus KPI Periode ${periodString || '2026'}`,
+      title: `Template Desainer Tabel & Rumus KPI Periode ${selectedPeriodDisplayName || periodString || '2026'}`,
       approvalStatus: 'Rancangan Desainer Admin',
       columnHeaders: tableConfig?.columnHeaders || DEFAULT_KPI_COLUMN_HEADERS,
       rows: designerRows,
     }, fallbackHtmlExcel);
     if (res?.ok) {
-      notify(`Template Excel KPI (.xlsx) periode ${periodString || '2026'} berhasil diunduh.`);
+      notify(`Template Excel KPI (.xlsx) periode ${selectedPeriodDisplayName || periodString || '2026'} berhasil diunduh.`);
     }
   };
 
@@ -1473,7 +1483,7 @@ export default function KPITableDesigner() {
       });
       setHistory(readKpiHistory());
       setPeriodsList(listKpiPeriodsWithStatus());
-      notify(`Formulir KPI v${result.version} terdistribusi ke seluruh akun Unit/PIC untuk periode ${periodString}. ID: ${result.id}`);
+      notify(`Formulir KPI v${result.version} terdistribusi ke seluruh akun Unit/PIC untuk periode ${selectedPeriodDisplayName}. ID: ${result.id}`);
     } catch (error) {
       notify(`Pengiriman gagal: ${error?.message || 'Silakan coba kembali.'}`);
     } finally {
@@ -1509,26 +1519,31 @@ export default function KPITableDesigner() {
               value={selectedPeriodMeta ? (selectedPeriodMeta.year || selectedPeriodMeta.id) : ''}
               onChange={(event) => {
                 if (event.target.value) handleLoadPeriodStructure(event.target.value);
+                else setPeriodString('');
               }}
               style={{ border: 'none', background: 'transparent', fontWeight: 700, color: '#072534', cursor: 'pointer' }}
             >
               <option value="">Kustom...</option>
               {periodsList.map((p) => {
                 const pVal = p.year || p.id;
+                const pName = formatPeriodDisplayName(p);
                 return (
                   <option key={p.id || pVal} value={pVal}>
-                    {p.label && p.label !== pVal ? `${pVal} - ${p.label}` : pVal} ({p.isOpenForInput ? 'AKTIF - Terbuka' : 'TERKUNCI - Nonaktif'})
+                    {pName} ({p.isOpenForInput ? 'AKTIF - Terbuka' : 'TERKUNCI - Nonaktif'})
                   </option>
                 );
               })}
             </select>
-            <input
-              name="designer_period_input"
-              aria-label="Ketik tahun periode"
-              value={periodString}
-              onChange={(event) => handlePeriodInputChange(event.target.value)}
-              style={{ width: '68px' }}
-            />
+            {!selectedPeriodMeta && (
+              <input
+                name="designer_period_input"
+                aria-label="Ketik tahun atau nama periode kustom"
+                placeholder="Mis. 2027"
+                value={periodString}
+                onChange={(event) => handlePeriodInputChange(event.target.value)}
+                style={{ width: '96px' }}
+              />
+            )}
           </label>
           <span
             style={{
@@ -1547,8 +1562,8 @@ export default function KPITableDesigner() {
           >
             {selectedPeriodMeta?.isOpenForInput ? <LockOpen size={13} /> : <Lock size={13} />}
             {selectedPeriodMeta
-              ? (selectedPeriodMeta.isOpenForInput ? `Periode ${periodString}: Aktif (Terbuka)` : `Periode ${periodString}: Tidak Aktif (Terkunci)`)
-              : `Periode ${periodString || '-'}: Siap Buat Baru`}
+              ? (selectedPeriodMeta.isOpenForInput ? `Periode ${selectedPeriodDisplayName}: Aktif (Terbuka)` : `Periode ${selectedPeriodDisplayName}: Tidak Aktif (Terkunci)`)
+              : `Periode ${selectedPeriodDisplayName}: Siap Buat Baru`}
           </span>
           <button
             type="button"
@@ -1559,11 +1574,53 @@ export default function KPITableDesigner() {
           </button>
           <button
             type="button"
+            className="danger-outline"
+            title="Kosongkan isi tabel KPI periode ini dengan tetap menyisakan struktur 11 kolom baku (A..K) dan 1 perspektif awal siap susun"
             onClick={() => {
               setConfirmState({
-                title: 'Reset Draft Struktur KPI',
-                message: 'Kembalikan draft periode ini ke struktur resmi ITPLN beserta pemetaan PIC default?',
-                confirmLabel: 'Ya, Reset Default',
+                title: `Reset & Kosongkan Tabel KPI (${selectedPeriodDisplayName})`,
+                message: [
+                  'Aksi ini akan mengosongkan seluruh perspektif lama, daftar indikator, merge sel, dan angka simulasi pada draft periode ini agar Anda bisa menyusun tabel dari nol.',
+                  '',
+                  'Yang TETAP DISISAKAN (tidak dihapus):',
+                  '- Struktur baku 11 kolom Excel (A s.d. K: No, Indikator Kinerja, PIC, Rumusan Isian, Isian Simulasi, Bobot, Target, Satuan, Rumus, Capaian, Skor).',
+                  '- 1 baris header Perspektif awal (A) dan 1 baris indikator kosong siap diisi.',
+                  '',
+                  'Data periode tahun sebelumnya tetap utuh, dan Anda bisa mengembalikan templat standar kapan saja lewat tombol "Balikkan Struktur Default" atau Undo (Ctrl+Z).',
+                ].join('\n'),
+                confirmLabel: 'Ya, Kosongkan Tabel',
+                danger: true,
+                onConfirm: () => {
+                  const blank = buildBlankKpiTableStructure();
+                  recordUndoPoint(sections, tableConfig);
+                  hasUserEditedRef.current = true;
+                  setSections(blank.sections);
+                  setTableConfig(blank.tableConfig);
+                  setSimValues({});
+                  setSelectedId(blank.sections[0]?.items?.[0]?.id || null);
+                  setSelectedCell(null);
+                  setRangeEndCell(null);
+                  notify(
+                    `Tabel periode ${selectedPeriodDisplayName} berhasil dikosongkan. Struktur kolom baku A..K dan 1 perspektif awal disisakan siap susun. Gunakan "Balikkan Struktur Default" atau Undo (Ctrl+Z) untuk mengembalikan struktur standar ITPLN.`,
+                  );
+                },
+              });
+            }}
+          >
+            <Eraser size={15} /> Reset Tabel (Kosongkan)
+          </button>
+          <button
+            type="button"
+            title="Kembalikan seluruh struktur tabel KPI (Perspektif A-D, 30 indikator, bobot 100%, rumus, PIC, dan judul kolom baku A..K) ke templat default ITPLN saat ini"
+            onClick={() => {
+              setConfirmState({
+                title: 'Balikkan ke Struktur Tabel Default ITPLN',
+                message: [
+                  `Kembalikan struktur tabel periode ${selectedPeriodDisplayName} ke struktur tabel default resmi ITPLN saat ini (Perspektif A-D, 30 indikator kinerja, total bobot 100%, penalti kepatuhan, pemetaan PIC default, rumus resmi, dan judul kolom baku A..K)?`,
+                  '',
+                  'Data periode tahun sebelumnya tidak akan terubah, dan aksi ini juga dapat dibatalkan dengan Undo (Ctrl+Z).',
+                ].join('\n'),
+                confirmLabel: 'Ya, Balikkan Struktur Default',
                 danger: false,
                 onConfirm: () => {
                   const defaults = migrate(KPI_SECTIONS_CONFIG);
@@ -1575,12 +1632,16 @@ export default function KPITableDesigner() {
                   setSelectedId(null);
                   setSelectedCell(null);
                   setRangeEndCell(null);
-                  pushRealtimeStructureNow(defaults, 'Draft dikembalikan ke struktur resmi ITPLN beserta pemetaan PIC.', defaultCfg);
+                  pushRealtimeStructureNow(
+                    defaults,
+                    `Struktur tabel periode ${selectedPeriodDisplayName} berhasil dikembalikan ke templat default standar ITPLN (Perspektif A-D, 30 indikator, kolom baku A..K).`,
+                    defaultCfg,
+                  );
                 },
               });
             }}
           >
-            <RotateCcw size={15} /> Reset Default
+            <RotateCcw size={15} /> Balikkan Struktur Default
           </button>
           <button
             type="button"
@@ -1588,10 +1649,10 @@ export default function KPITableDesigner() {
             onClick={handleSyncPeriodMaster}
             title="Sinkronkan desain master tabel ke periode terpilih dan simpan struktur historis periode sebelumnya secara utuh"
           >
-            <Radio size={15} /> Sinkronkan Master Tabel ke Periode {periodString}
+            <Radio size={15} /> Sinkronkan Master Tabel ({selectedPeriodDisplayName})
           </button>
           <button type="button" className="primary" disabled={sending || hasBlockingError || !periodString.trim()} onClick={distribute}>
-            <Send size={15} /> {sending ? 'Mengirim...' : `Buka & Kirim Periode ${periodString}`}
+            <Send size={15} /> {sending ? 'Mengirim...' : `Buka & Kirim (${selectedPeriodDisplayName})`}
           </button>
         </div>
       </header>
@@ -3083,9 +3144,11 @@ export default function KPITableDesigner() {
                   >
                     {periodsList.map((p) => {
                       const val = p.year || p.id;
+                      const pName = formatPeriodDisplayName(p);
+                      const yrHint = String(p.end || p.start || '').match(/\b(20\d{2})\b/)?.[1] || '';
                       return (
                         <option key={p.id || val} value={val}>
-                          {p.label || val} ({val})
+                          {yrHint && !pName.includes(yrHint) ? `${pName} (${yrHint})` : pName}
                         </option>
                       );
                     })}
@@ -3162,7 +3225,7 @@ export default function KPITableDesigner() {
               >
                 {confirmState.title}
               </h3>
-              <p style={{ margin: '0 0 1.15rem', fontSize: '0.84rem', lineHeight: 1.55, color: '#334155' }}>
+              <p style={{ margin: '0 0 1.15rem', fontSize: '0.84rem', lineHeight: 1.55, color: '#334155', whiteSpace: 'pre-line' }}>
                 {confirmState.message}
               </p>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem', flexWrap: 'wrap' }}>

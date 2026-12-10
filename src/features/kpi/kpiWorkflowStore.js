@@ -1439,6 +1439,35 @@ export function getFormForPeriod(period, state = readKpiWorkflow(), { fallbackTo
   return fallbackToLatest ? state.forms[state.forms.length - 1] : null;
 }
 
+export function formatPeriodDisplayName(periodOrForm, fallback = '') {
+  if (!periodOrForm) return String(fallback || '');
+  if (typeof periodOrForm === 'string') {
+    const cleanStr = periodOrForm.trim();
+    if (!cleanStr) return String(fallback || '');
+    return cleanStr;
+  }
+  const isInternalId = (v) => /^PER-[A-Z0-9]{5,}$/i.test(String(v || '').trim());
+  const candidates = [
+    periodOrForm.displayName,
+    periodOrForm.periodLabel,
+    periodOrForm.label,
+    periodOrForm.name,
+    periodOrForm.period,
+    periodOrForm.year,
+    periodOrForm.id,
+    fallback,
+  ];
+  for (const cand of candidates) {
+    const clean = String(cand ?? '').trim();
+    if (clean && !isInternalId(clean)) return clean;
+  }
+  const startYr = String(periodOrForm.start || '').match(/\b(20\d{2})\b/)?.[1];
+  const endYr = String(periodOrForm.end || '').match(/\b(20\d{2})\b/)?.[1];
+  if (startYr && endYr && startYr !== endYr) return `Periode ${startYr}/${endYr}`;
+  if (endYr || startYr) return `Periode ${endYr || startYr}`;
+  return String(periodOrForm.label || periodOrForm.period || periodOrForm.id || fallback || '');
+}
+
 export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
   const rawPeriods = read('prp_periods', []);
   const sysDeadline = config().submissionDeadline || null;
@@ -1485,11 +1514,13 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
       else if (!startOk) lockReason = 'Belum Dibuka';
     }
     const resolvedLabel = periodObj.label || periodObj.name || `Periode Evaluasi ${yearStr}`;
+    const displayName = formatPeriodDisplayName({ ...periodObj, label: resolvedLabel, year: String(yearStr) }, resolvedLabel);
     return {
       year: String(yearStr),
       id: periodObj.id || String(yearStr),
       label: resolvedLabel,
       name: resolvedLabel,
+      displayName,
       status: periodObj.status || (isOpen ? 'Active' : 'Archived'),
       inputOpen: isOpen,
       isOpenForInput: isOpen,
@@ -1855,7 +1886,7 @@ export function syncPeriodMasterTable(sections, {
     {
       auditEntry: {
         action: 'KPI_WORKFLOW',
-        detail: `Sinkronisasi Master Tabel KPI periode ${targetPeriod}`,
+        detail: `Sinkronisasi Master Tabel KPI periode ${resolvedPeriodLabel}`,
         actor: actor?.email || 'admin@itpln.ac.id',
       },
     },
@@ -1866,19 +1897,19 @@ export function syncPeriodMasterTable(sections, {
       snapshot: true,
       period: targetPeriod,
       tableConfig: cleanTableConfig,
-      note: note || `Sinkronisasi Master Tabel Periode ${targetPeriod} (${syncedForm.id})`,
+      note: note || `Sinkronisasi Master Tabel Periode ${resolvedPeriodLabel} (${syncedForm.id})`,
     });
   }
 
   dispatchWorkflowNotification({
     kind: 'STRUCTURE_SYNC',
-    title: `Master Tabel KPI Periode ${targetPeriod} Disinkronkan`,
+    title: `Master Tabel KPI Periode ${resolvedPeriodLabel} Disinkronkan`,
     message: note
-      || `Admin PRP telah menyinkronkan struktur Master Tabel KPI untuk periode ${targetPeriod} (${openPeriod ? 'Status: AKTIF / Terbuka untuk Diisi' : 'Status: TERKUNCI / Arsip'}). Data historis periode sebelumnya tetap tersimpan utuh.`,
+      || `Admin PRP telah menyinkronkan struktur Master Tabel KPI untuk periode ${resolvedPeriodLabel} (${openPeriod ? 'Status: AKTIF / Terbuka untuk Diisi' : 'Status: TERKUNCI / Arsip'}). Data historis periode sebelumnya tetap tersimpan utuh.`,
     targetType: 'ALL',
     actionUrl: `/internal/kpi?period=${encodeURIComponent(targetYear)}`,
-    actionLabel: `Buka Tabel Periode ${targetPeriod}`,
-    meta: { formId: syncedForm.id, period: targetPeriod, openPeriod },
+    actionLabel: `Buka Tabel Periode ${resolvedPeriodLabel}`,
+    meta: { formId: syncedForm.id, period: targetPeriod, periodLabel: resolvedPeriodLabel, openPeriod },
     actor,
   });
 

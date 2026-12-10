@@ -62,6 +62,7 @@ const ADMIN_MODULE_GUIDES = [
       'Tambah periode/tahun baru (misalnya 2027) dengan opsi menyalin struktur periode sebelumnya atau merancang tabel baru sepenuhnya tanpa mengubah maupun menghapus data historis tahun sebelumnya.',
       'Kelola perspektif (tambah, ubah urutan naik/turun, atur bobot/penalti), sisipkan/duplikat/pindahkan/hapus baris indikator dan baris isian secara fleksibel, gunakan tombol Undo/Redo, serta aktifkan Merge Cell / Batal Merge Cell.',
       'Tulis rumus ala Excel pada formula bar (mendukung SUM, AVERAGE/AVG, MIN, MAX, ROUND, IF, ABS, rentang E3:E8, dan klik langsung sel untuk menyisipkan koordinat) dengan penyesuaian koordinat otomatis saat baris berubah.',
+      'Gunakan tombol Reset Tabel (Kosongkan) untuk mengosongkan isi tabel sambil tetap menyisakan kerangka 11 kolom baku A..K dan 1 perspektif awal siap susun, atau tekan Balikkan Struktur Default untuk mengembalikan struktur resmi ITPLN (30 indikator, Perspektif A-D) kapan saja.',
     ],
   },
   {

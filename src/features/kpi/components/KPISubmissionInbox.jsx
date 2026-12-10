@@ -35,6 +35,7 @@ import {
   evaluateRenbangValidationStatus,
   setRenbangFinalValidation,
   listKpiPeriodsWithStatus,
+  formatPeriodDisplayName,
   getFormForPeriod,
   doesFormMatchPeriod,
   captureWorkflowMutationSnapshot,
@@ -879,7 +880,7 @@ export default function KPISubmissionInbox({
             <div>
               <h2>Tabel Final KPI Terkonsolidasi &amp; Gudang Berkas Unit</h2>
               <span>
-                Rekonsiliasi hasil revisi &amp; konfirmasi seluruh unit kerja pada Periode {latestForm.periodLabel || latestForm.period} (Versi v{latestForm.version ?? latestForm.structureRevision ?? 1}). Ekspor full Excel/PDF dan unduh semua bukti unit.
+                Rekonsiliasi hasil revisi &amp; konfirmasi seluruh unit kerja pada Periode {formatPeriodDisplayName(periodsWithStatus.find((p) => doesFormMatchPeriod(latestForm, p.id) || doesFormMatchPeriod(latestForm, p.year)) || latestForm)} (Versi v{latestForm.version ?? latestForm.structureRevision ?? 1}). Ekspor full Excel/PDF dan unduh semua bukti unit.
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -903,7 +904,7 @@ export default function KPISubmissionInbox({
                   const pVal = p.year || p.id;
                   return (
                     <option key={p.id || pVal} value={pVal}>
-                      Periode {pVal} ({p.inputOpen ? 'Aktif' : 'Arsip/Terkunci'})
+                      {formatPeriodDisplayName(p)} ({p.inputOpen ? 'Aktif' : 'Arsip/Terkunci'})
                     </option>
                   );
                 })}
@@ -1416,7 +1417,7 @@ export default function KPISubmissionInbox({
               const pVal = p.year || p.id;
               return (
                 <option key={p.id || pVal} value={pVal}>
-                  Periode {pVal} ({p.inputOpen ? 'Aktif' : 'Arsip'})
+                  {formatPeriodDisplayName(p)} ({p.inputOpen ? 'Aktif' : 'Arsip'})
                 </option>
               );
             })}
@@ -1509,7 +1510,7 @@ export default function KPISubmissionInbox({
           <section key={f.id} className="inbox-unit-card" style={{ borderBottom: '1px solid #D8E4EA' }}>
             <div style={{ padding: '0.8rem 1.3rem', background: '#F7FAFB', borderBottom: '1px solid #D8E4EA', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
               <h3 style={{ margin: 0, fontSize: '0.84rem', fontWeight: 700, color: '#072534', fontFamily: 'Outfit, sans-serif' }}>
-                {`Periode ${f.periodLabel || f.period} · Versi v${f.version ?? f.structureRevision ?? 1}`}
+                {`Periode ${formatPeriodDisplayName(periodsWithStatus.find((p) => doesFormMatchPeriod(f, p.id) || doesFormMatchPeriod(f, p.year)) || f)} · Versi v${f.version ?? f.structureRevision ?? 1}`}
               </h3>
               <span className="ent-badge">
                 {coPicOnlyTotal > 0
@@ -1953,7 +1954,7 @@ export default function KPISubmissionInbox({
                     <ShieldCheck size={12} /> REVIEW, EDIT LANGSUNG &amp; REVISI PER UNIT
                   </div>
                   <h3 style={{ margin: 0, fontSize: 'clamp(1rem, 2vw, 1.18rem)', fontFamily: 'Outfit, sans-serif', color: '#072534', overflowWrap: 'anywhere' }}>
-                    {unitDisplayName} · Periode {form.period}
+                    {unitDisplayName} · {formatPeriodDisplayName(form)}
                   </h3>
                   <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '0.2rem', overflowWrap: 'anywhere' }}>
                     Akun: <strong>{targetEmail}</strong>

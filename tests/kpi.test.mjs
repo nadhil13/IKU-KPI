@@ -2041,4 +2041,36 @@ test('Persyaratan #3 & #6: Formula Engine (AVERAGE/COUNT/AND/OR/IFERROR/Unicode)
   assert.equal(store.readUnitSubmission(form2026.id, baktUser.email)?.values?.uji_1_v1, '95', 'Kiriman BAKT 2026 wajib tetap utuh');
   assert.equal(reloaded2027.sections.length, 2, 'Struktur tabel 2027 memiliki 2 perspektif dinamis');
   assert.equal(reloaded2027.tableConfig.columnHeaders.B, 'Sasaran Strategis 2027');
+
+  // 6. Uji Reset Tabel (Kosongkan) menyisakan kerangka 11 kolom baku A..K + 1 perspektif awal, dan Balikkan Struktur Default memulihkan 30 indikator resmi
+  const { buildBlankKpiTableStructure, KPI_COLUMN_LETTERS } = await import(schemaUrl);
+  const blankReset = buildBlankKpiTableStructure();
+  assert.equal(blankReset.sections.length, 1, 'Reset tabel harus menyisakan tepat 1 perspektif awal siap isi');
+  assert.equal(blankReset.sections[0].code, 'A');
+  assert.equal(blankReset.sections[0].totalWeight, 0);
+  assert.equal(blankReset.sections[0].items.length, 1);
+  assert.equal(blankReset.sections[0].items[0].bobot, 0);
+  assert.deepEqual(blankReset.sections[0].items[0].mergedUpCols, []);
+  for (const col of KPI_COLUMN_LETTERS) {
+    assert.equal(blankReset.tableConfig.columnHeaders[col], DEFAULT_KPI_COLUMN_HEADERS[col], `Kolom baku ${col} wajib tetap disisakan`);
+  }
+  const restoredDefaults = normalizeKpiSections(KPI_SECTIONS_CONFIG);
+  assert.equal(restoredDefaults.length, 4, 'Balikkan Struktur Default mengembalikan 4 perspektif resmi (A-D)');
+  assert.equal(restoredDefaults.reduce((sum, s) => sum + s.items.length, 0), 30, 'Balikkan Struktur Default mengembalikan 30 indikator resmi ITPLN');
+
+  // 7. Uji formatPeriodDisplayName tidak pernah menampilkan kode internal PER-... apabila label tersedia
+  assert.equal(
+    store.formatPeriodDisplayName({ id: 'PER-MXH8RFOV', year: 'PER-MXH8RFOV', label: 'TEST BARU', start: '2027-01-01', end: '2027-12-31' }),
+    'TEST BARU',
+    'Nama periode custom wajib tampil sebagai "TEST BARU" tanpa prefix ID internal PER-MXH8RFOV',
+  );
+  assert.equal(
+    store.formatPeriodDisplayName({ id: '2026', year: '2026', label: 'Tahun Akademik 2025/2026' }),
+    'Tahun Akademik 2025/2026',
+  );
+  assert.equal(
+    store.formatPeriodDisplayName({ id: 'PER-MXH8RFOV', year: 'PER-MXH8RFOV', start: '2027-01-01', end: '2027-12-31' }),
+    'Periode 2027',
+    'Jika label kosong, fallback memakai tahun kalender, bukan kode acak PER-MXH8RFOV',
+  );
 });

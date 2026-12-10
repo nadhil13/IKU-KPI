@@ -1500,6 +1500,42 @@ export function publishKpiSections(
   return config;
 }
 
+export function buildBlankKpiTableStructure() {
+  const starterSections = normalizeKpiSections([
+    {
+      code: 'A',
+      title: 'PERSPEKTIF KINERJA',
+      totalWeight: 0,
+      isPenaltySection: false,
+      items: [
+        {
+          id: createId('A'),
+          no: '1',
+          excelNo: '1',
+          indikator: 'Indikator kinerja baru',
+          pics: [],
+          picDisplay: '',
+          formula: 'Realisasi / Target x 100%',
+          formulaExpr: '',
+          bobot: 0,
+          targetNum: 100,
+          targetDisplay: '100',
+          satuan: '%',
+          calcType: 'single_target',
+          hideExcelNo: false,
+          hideIndikatorCell: false,
+          mergedUpCols: [],
+          subrows: [{ key: createId('input'), label: 'Isian 1', placeholder: 'Isi angka' }],
+        },
+      ],
+    },
+  ]);
+  return {
+    sections: starterSections,
+    tableConfig: normalizeKpiTableConfig(null),
+  };
+}
+
 export function subscribeKpiConfig(callback) {
   const onStorage = (event) => {
     if (!event.key || event.key === KPI_CONFIG_KEY || event.key === KPI_VALIDATION_RULES_KEY) callback();
