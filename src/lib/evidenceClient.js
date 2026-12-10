@@ -2,7 +2,7 @@
  * Klien Pengelolaan Berkas Bukti Dukung (Evidence) Privat Terstruktur PERFORMA ITPLN.
  *
  * Fitur:
- * - Mengunggah berkas PDF/PNG/JPG/WEBP (maks. 5 MB) ke endpoint /api/v1/evidence/upload
+ * - Mengunggah berkas PDF/PNG/JPG/WEBP (maks. 2 MB) ke endpoint /api/v1/evidence/upload
  *   agar tersimpan terstruktur di server: uploads/<periode>/<UNIT>/<INDIKATOR>/<tanggal>_<id>_<nama>.<ext>
  * - Membuka pratinjau & mengunduh berkas privat memakai token sesi Authorization: Bearer (tanpa token di URL)
  * - Fallback kompatibel penuh untuk berkas inline Base64 legacy atau mode luring (tanpa melewati blokir keamanan server).
@@ -11,7 +11,7 @@ import { readTabAccessToken } from './sessionIsolation.js';
 import { apiUrl } from './apiConfig.js';
 import { buildZipBytes, sanitizeZipEntryPath } from './zipArchive.js';
 
-export const MAX_EVIDENCE_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_EVIDENCE_FILE_BYTES = 2 * 1024 * 1024;
 export const ALLOWED_EVIDENCE_MIME_TYPES = Object.freeze([
   'application/pdf',
   'image/png',
@@ -67,7 +67,7 @@ export function validateEvidenceFileSelection(file) {
       reason: 'oversize',
       mimeType: mime,
       fileSize,
-      error: `Ukuran berkas (${mbLabel} MB) melebihi batas maksimum 5 MB. Gunakan opsi Tautan Google Drive.`,
+      error: `Ukuran berkas (${mbLabel} MB) melebihi kapasitas maksimal 2 MB. Untuk dokumen berukuran besar yang tidak dapat dikompres, silakan gunakan opsi Tautan (Link) Dokumen.`,
     };
   }
   return {
@@ -159,7 +159,7 @@ export async function uploadEvidenceFileToServer(fileOrPayload, context = {}) {
       throw new Error('Format berkas wajib berupa PDF, PNG, JPG, atau WEBP.');
     }
     if (fileSize <= 0 || fileSize > MAX_EVIDENCE_FILE_BYTES) {
-      throw new Error('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Google Drive untuk dokumen besar.');
+      throw new Error('Ukuran berkas melebihi kapasitas maksimal 2 MB. Untuk dokumen besar yang tidak dapat dikompres, gunakan opsi Tautan (Link) Dokumen.');
     }
     const rawUrl = await readFileAsDataUrl(fileOrPayload);
     dataUrl = rawUrl.replace(/^data:[^;,\s]*;base64,/i, `data:${mimeType};base64,`);
@@ -186,7 +186,7 @@ export async function uploadEvidenceFileToServer(fileOrPayload, context = {}) {
       throw new Error('Format berkas wajib berupa PDF, PNG, JPG, atau WEBP.');
     }
     if (fileSize <= 0 || fileSize > MAX_EVIDENCE_FILE_BYTES) {
-      throw new Error('Ukuran berkas melebihi 5 MB. Gunakan opsi Tautan Google Drive untuk dokumen besar.');
+      throw new Error('Ukuran berkas melebihi kapasitas maksimal 2 MB. Untuk dokumen besar yang tidak dapat dikompres, gunakan opsi Tautan (Link) Dokumen.');
     }
   } else {
     throw new Error('Berkas bukti belum dipilih.');

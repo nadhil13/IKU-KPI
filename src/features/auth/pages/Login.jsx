@@ -344,9 +344,11 @@ export default function Login() {
       setLoginToast(null);
       const targetRoute = result.user?.role === 'superadmin_prp'
         ? '/internal/admin'
-        : result.user?.role === 'spi'
-          ? '/internal/spi-rekap'
-          : '/internal/dashboard';
+        : result.user?.role === 'pimpinan'
+          ? '/internal/executive'
+          : result.user?.role === 'spi'
+            ? '/internal/spi-rekap'
+            : '/internal/dashboard';
       navigate(targetRoute);
     } catch (err) {
       setLoading(false);
@@ -360,14 +362,18 @@ export default function Login() {
       ? 'Masuk ke Portal KPI'
       : activeAccount.role === 'superadmin_prp'
         ? 'Masuk sebagai Admin'
-        : activeAccount.role === 'spi'
-          ? 'Masuk Akun Unit SPI'
-          : `Masuk Portal KPI (${activeAccount.shortName || activeAccount.unit || activeAccount.name})`;
+        : activeAccount.role === 'pimpinan'
+          ? `Masuk Dashboard Eksekutif (${activeAccount.shortName || activeAccount.name})`
+          : activeAccount.role === 'spi'
+            ? 'Masuk Akun Unit SPI'
+            : `Masuk Portal KPI (${activeAccount.shortName || activeAccount.unit || activeAccount.name})`;
 
   const formatUnitOptionLabel = (acc) => {
     const codeTag = acc.role === 'superadmin_prp'
       ? 'Admin'
-      : (acc.shortName || acc.picCodes?.[0] || acc.name);
+      : acc.role === 'pimpinan'
+        ? `Pimpinan - ${acc.shortName || acc.name}`
+        : (acc.shortName || acc.picCodes?.[0] || acc.name);
     return `${codeTag} (${acc.email})`;
   };
 
@@ -688,11 +694,13 @@ export default function Login() {
                   ? 'EMAIL MANUAL'
                   : activeAccount.role === 'superadmin_prp'
                     ? 'OTORITAS ADMIN'
-                    : activeAccount.role === 'spi'
-                      ? 'UNIT SPI · REKAP & INPUT'
-                      : activeAccount.picCodes?.length
-                        ? `KODE PIC: ${activeAccount.picCodes[0]}`
-                        : 'UNIT KPI AKTIF'}
+                    : activeAccount.role === 'pimpinan'
+                      ? 'PIMPINAN · HANYA LIHAT'
+                      : activeAccount.role === 'spi'
+                        ? 'UNIT SPI · REKAP & INPUT'
+                        : activeAccount.picCodes?.length
+                          ? `KODE PIC: ${activeAccount.picCodes[0]}`
+                          : 'UNIT KPI AKTIF'}
               </strong>
             </div>
 
@@ -717,9 +725,11 @@ export default function Login() {
                     ? 'Sesuai Akun Email Terdaftar'
                     : activeAccount.role === 'superadmin_prp'
                       ? 'Review, Sahkan, & Batal Sahkan'
-                      : activeAccount.role === 'spi'
-                        ? 'Rekap Tervalidasi & Input Mandiri SPI'
-                        : `Inputan & Dashboard KPI (${(activeAccount.picCodes || []).join(', ') || 'PIC'})`}
+                      : activeAccount.role === 'pimpinan'
+                        ? 'Dashboard Eksekutif & Skor Institusi (Hanya Lihat)'
+                        : activeAccount.role === 'spi'
+                          ? 'Rekap Tervalidasi & Input Mandiri SPI'
+                          : `Inputan & Dashboard KPI (${(activeAccount.picCodes || []).join(', ') || 'PIC'})`}
                 </div>
               </div>
 

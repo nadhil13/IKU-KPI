@@ -44,7 +44,7 @@ function collectRows() {
   const kpi = readKpiWorkflow();
   const activeEmails = new Set(
     readMergedUsers()
-      .filter((u) => u?.email && u.status !== 'Nonaktif')
+      .filter((u) => u?.email && u.status !== 'Nonaktif' && ['kpi_only', 'dual', 'spi'].includes(u.role))
       .map((u) => String(u.email).trim().toLowerCase()),
   );
   const activePeriods = listKpiPeriodsWithStatus(kpi);
@@ -57,6 +57,7 @@ function collectRows() {
     })
     .flatMap((form) => (form.units || [])
       .filter((unit) => {
+        if (unit?.role === 'pimpinan' || unit?.role === 'superadmin_prp') return false;
         const em = String(unit?.email || '').trim().toLowerCase();
         if (!em) return false;
         if (activeEmails.has(em)) return true;

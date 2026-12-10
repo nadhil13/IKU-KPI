@@ -362,6 +362,19 @@ function scopeKpiDistributionForUser(workflow, user, { forPush = false } = {}) {
   if (user.role === 'superadmin_prp') {
     return workflow;
   }
+  if (user.role === 'pimpinan') {
+    if (forPush) {
+      return { forms: [], drafts: {}, submissions: {}, evidence: {}, revisions: {} };
+    }
+    return {
+      ...workflow,
+      drafts: {},
+      submissions: {},
+      evidence: {},
+      adminOverrides: {},
+      revisions: {},
+    };
+  }
 
   const emailLower = String(user.email || '').trim().toLowerCase();
   const suffix = `:${emailLower}`;
@@ -543,6 +556,10 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
           return localVal;
         }
         return remoteVal;
+      }
+
+      if (activeUser?.role === 'pimpinan') {
+        return scopeKpiDistributionForUser(remoteVal, activeUser, { forPush: false });
       }
 
       const suffix = `:${userEmail}`;
@@ -1539,6 +1556,7 @@ async function runSingleFlush({ keepalive = false } = {}) {
   const storesPayload = {};
   const expectedVersions = {};
   for (const key of keysToPush) {
+    if (user.role === 'pimpinan') continue;
     if (key === 'prp_spi_audit_v1') continue;
     if (user.role === 'spi' && key !== 'prp_kpi_distribution_v1' && key !== 'prp_notifications_v1') continue;
     if (SUPERADMIN_ONLY_SET.has(key) && user.role !== 'superadmin_prp') continue;

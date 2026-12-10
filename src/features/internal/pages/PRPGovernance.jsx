@@ -571,7 +571,13 @@ export default function PRPGovernance() {
           email: u.email,
           name: u.name,
           unit: u.unit || u.name,
-          roleLabel: u.role === 'superadmin_prp' ? 'Admin' : u.role === 'spi' ? 'SPI' : `Unit (${(u.picCodes || []).join(', ') || 'KPI'})`,
+          roleLabel: u.role === 'superadmin_prp'
+            ? 'Admin'
+            : u.role === 'pimpinan'
+              ? `Pimpinan (${u.shortName || 'Rektorat'})`
+              : u.role === 'spi'
+                ? 'SPI'
+                : `Unit (${(u.picCodes || []).join(', ') || 'KPI'})`,
           lastLoginAt,
           loginCount: Number(srv?.loginCount || 0),
         };

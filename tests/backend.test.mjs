@@ -2155,11 +2155,11 @@ test('Regresi Putaran 1 & 2 (B1-B8, Temuan 1-6): Multi-unit bukti PNG/PDF/Drive,
       'Catatan BAKT yang sudah LOCKED tidak boleh terhapus oleh push Admin yang tidak membawa _deletedUnitKeys',
     );
 
-    // 9. Verifikasi GET /api/v1/audit: nol false SECURITY_VIOLATION dari alur sah, loginSummary memuat seluruh 23 akun dengan lastLoginAt akurat
+    // 9. Verifikasi GET /api/v1/audit: nol false SECURITY_VIOLATION dari alur sah, loginSummary memuat seluruh 28 akun (1 Admin + 22 Unit/SPI + 5 Pimpinan) dengan lastLoginAt akurat
     const auditAll = await invokeApi('GET', '/api/v1/audit?limit=500', { token: adminToken });
     assert.equal(auditAll.status, 200);
     assert.equal(auditAll.json.ok, true);
-    assert.equal(auditAll.json.loginSummary.length, 23);
+    assert.equal(auditAll.json.loginSummary.length, 28);
     const loggedInEmails = new Set(
       auditAll.json.loginSummary.filter((row) => Boolean(row.lastLoginAt)).map((row) => row.email),
     );
@@ -4843,5 +4843,282 @@ test('Regresi Batch 9 (#2 rotasi periode 2026/2027, #3 penghentian siaran tertar
   } finally {
     closeDatabase();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Persyaratan #1-#6 End-to-End: Akun Pimpinan (Rektor & WR1-4), Aturan 1 Superadmin, Isolasi View-Only Pimpinan, Batas Upload 2 MB, Footer Cetak PDF Kanan, dan Header/Merge Dinamis XLSX', async () => {
+  const { generateKpiXlsxBuffer } = await import('../backend/src/modules/reports/xlsxReportGenerator.js');
+  const zlib = await import('node:zlib');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-req6-'));
+  const prevUploadsDir = process.env.PERFORMA_UPLOADS_DIR;
+  process.env.PERFORMA_UPLOADS_DIR = path.join(tmpDir, 'uploads');
+  closeDatabase();
+  getDatabase(path.join(tmpDir, 'req6.sqlite'));
+
+  try {
+    // 1. Login Admin, BAKT, dan seluruh 5 akun Pimpinan (Rektor + WR 1-4)
+    const loginAs = async (email) => {
+      const res = await invokeApi('POST', '/api/v1/auth/login', { body: { email, password: 'password' } });
+      assert.equal(res.status, 200, `Login ${email} wajib berhasil`);
+      return res.json;
+    };
+    const adminAuth = await loginAs('admin@itpln.ac.id');
+    const baktAuth = await loginAs('bakt@itpln.ac.id');
+    const rektorAuth = await loginAs('rektor@itpln.ac.id');
+    const wr1Auth = await loginAs('wr1@itpln.ac.id');
+    const wr2Auth = await loginAs('wr2@itpln.ac.id');
+    const wr3Auth = await loginAs('wr3@itpln.ac.id');
+    const wr4Auth = await loginAs('wr4@itpln.ac.id');
+    assert.equal(rektorAuth.user.role, 'pimpinan');
+    assert.equal(wr1Auth.user.role, 'pimpinan');
+    assert.equal(wr1Auth.user.shortName, 'WR 1');
+    assert.equal(wr2Auth.user.shortName, 'WR 2');
+    assert.equal(wr3Auth.user.shortName, 'WR 3');
+    assert.equal(wr4Auth.user.shortName, 'WR 4');
+
+    // 2. Persyaratan #1: Aturan 1 Superadmin Tunggal di POST /api/v1/users & POST /api/v1/sync/push
+    const dupSuperadmin = await invokeApi('POST', '/api/v1/users', {
+      token: adminAuth.accessToken,
+      body: {
+        name: 'Superadmin Ganda',
+        email: 'admin2@itpln.ac.id',
+        role: 'superadmin_prp',
+        unit: 'PRP',
+        status: 'Aktif',
+      },
+    });
+    assert.equal(dupSuperadmin.status, 409, 'Membuat akun Superadmin kedua wajib ditolak dengan HTTP 409');
+    assert.equal(dupSuperadmin.json.code, 'SINGLE_SUPERADMIN_ONLY');
+
+    const promoteBakt = await invokeApi('POST', '/api/v1/users', {
+      token: adminAuth.accessToken,
+      body: {
+        name: 'Biro Akuntansi',
+        email: 'bakt@itpln.ac.id',
+        role: 'superadmin_prp',
+        unit: 'BAKT',
+        status: 'Aktif',
+      },
+    });
+    assert.equal(promoteBakt.status, 409, 'Mempromosikan akun lain menjadi Superadmin kedua wajib ditolak dengan HTTP 409');
+
+    const pushTwoSuperadmins = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'req1-dup-sa',
+        stores: {
+          prp_users: [
+            { email: 'admin@itpln.ac.id', name: 'Admin 1', role: 'superadmin_prp', status: 'Aktif' },
+            { email: 'admin.dua@itpln.ac.id', name: 'Admin 2', role: 'superadmin_prp', status: 'Aktif' },
+          ],
+        },
+      },
+    });
+    assert.equal(pushTwoSuperadmins.status, 409, 'Sync push prp_users berisi >1 superadmin aktif wajib ditolak dengan HTTP 409');
+
+    // Membuat akun pimpinan tambahan (view-only) diizinkan
+    const createExtraPimpinan = await invokeApi('POST', '/api/v1/users', {
+      token: adminAuth.accessToken,
+      body: {
+        name: 'Staf Khusus Rektorat',
+        shortName: 'SKR',
+        email: 'skr@itpln.ac.id',
+        role: 'pimpinan',
+        unit: 'Pimpinan / Rektorat ITPLN',
+        status: 'Aktif',
+      },
+    });
+    assert.ok([200, 201].includes(createExtraPimpinan.status), `Buat akun pimpinan baru wajib berhasil, diterima ${createExtraPimpinan.status}`);
+    assert.equal(createExtraPimpinan.json.user.role, 'pimpinan');
+
+    // 3. Persyaratan #3: Batas unggah maksimal 2 MB di backend (/api/v1/evidence/upload)
+    // Pastikan periode 2026 terbuka (end > tanggal saat ini) agar BAKT dapat mengunggah bukti
+    const openPeriodPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminAuth.accessToken,
+      body: {
+        clientId: 'req3-open-period',
+        stores: {
+          prp_periods: [
+            { id: 'PER-2026', label: 'Tahun Akademik 2025/2026', start: '2025-09-01', end: '2027-12-31', status: 'Active', inputOpen: true, submissionDeadline: '2027-12-31T23:59' },
+          ],
+        },
+      },
+    });
+    assert.equal(openPeriodPush.status, 200);
+    const adminBoot0 = await invokeApi('GET', '/api/v1/bootstrap', { token: adminAuth.accessToken });
+    const form0 = adminBoot0.json.stores.prp_kpi_distribution_v1.forms[0];
+    assert.ok(form0, 'Formulir aktif wajib tersedia');
+    // Reset periode agar status kiriman BAKT bersih sebelum uji upload
+    const resetClean = await invokeApi('POST', '/api/v1/kpi/periods/reset', {
+      token: adminAuth.accessToken,
+      body: { formId: form0.id, period: form0.period, confirmText: 'RESET' },
+    });
+    assert.equal(resetClean.status, 200);
+
+    const oversizeBuf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(2 * 1024 * 1024 + 65536, 0x41), Buffer.from('\n%%EOF\n')]);
+    const oversizeUpload = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: baktAuth.accessToken,
+      body: {
+        formId: form0.id,
+        indicatorId: 'A_1b',
+        period: form0.period,
+        label: 'Lampiran Melebihi 2 MB',
+        fileName: 'terlalu-besar.pdf',
+        mimeType: 'application/pdf',
+        dataUrl: `data:application/pdf;base64,${oversizeBuf.toString('base64')}`,
+      },
+    });
+    assert.equal(oversizeUpload.status, 413, `Unggahan > 2 MB wajib ditolak dengan HTTP 413, diterima ${oversizeUpload.status}: ${JSON.stringify(oversizeUpload.json)}`);
+    assert.match(oversizeUpload.json.error, /2 MB/i);
+    assert.match(oversizeUpload.json.error, /Tautan/i);
+
+    const smallPdfBuf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+    const validUpload = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: baktAuth.accessToken,
+      body: {
+        formId: form0.id,
+        indicatorId: 'A_1b',
+        period: form0.period,
+        label: 'Laporan Kas Valid',
+        fileName: 'kas-valid.pdf',
+        mimeType: 'application/pdf',
+        dataUrl: `data:application/pdf;base64,${smallPdfBuf.toString('base64')}`,
+      },
+    });
+    assert.equal(validUpload.status, 201, 'Unggahan PDF < 2 MB wajib berhasil dengan HTTP 201');
+
+    // 4. BAKT mengirim data KPI nyata pada subrow miliknya agar Dashboard Eksekutif Pimpinan memiliki skor & indikator merah/hijau nyata
+    const baktItems = (form0.sections || [])
+      .flatMap((s) => s.items || [])
+      .filter((it) => Array.isArray(it.pics) && it.pics[0] === 'BAKT');
+    const baktVals = {};
+    const baktEv = [];
+    for (const it of baktItems) {
+      for (const sub of it.subrows || []) {
+        baktVals[sub.key] = (sub.isTextInput || /date|tanggal/i.test(String(it.calcType || ''))) ? '15-Nov-26' : '100';
+      }
+      baktEv.push({
+        id: `ev_req2_${it.id}`,
+        indicatorId: it.id,
+        kind: 'link',
+        label: `Bukti ${it.id}`,
+        url: `https://drive.google.com/file/d/${it.id}`,
+      });
+    }
+    const baktPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: baktAuth.accessToken,
+      body: {
+        clientId: 'req2-bakt',
+        stores: {
+          prp_kpi_distribution_v1: {
+            submissions: {
+              [`${form0.id}:bakt@itpln.ac.id`]: {
+                formId: form0.id,
+                email: 'bakt@itpln.ac.id',
+                unit: 'BAKT',
+                picCodes: ['BAKT'],
+                status: 'SUBMITTED',
+                values: baktVals,
+                notes: { [baktItems[0]?.id || 'A_1b']: 'Catatan rahasia unit yang tidak boleh bocor ke Pimpinan' },
+                submittedAt: new Date().toISOString(),
+              },
+            },
+            evidence: {
+              [`${form0.id}:bakt@itpln.ac.id`]: baktEv,
+            },
+          },
+        },
+      },
+    });
+    assert.equal(baktPush.status, 200, `BAKT push gagal: ${JSON.stringify(baktPush.json)}`);
+
+    // 5. Persyaratan #2: Pimpinan hanya melihat executiveSnapshot (skor + warna indikator), ZERO detail realisasi/bukti/audit/write
+    const wr1Boot = await invokeApi('GET', '/api/v1/bootstrap', { token: wr1Auth.accessToken });
+    assert.equal(wr1Boot.status, 200);
+    const wr1Wf = wr1Boot.json.stores.prp_kpi_distribution_v1;
+    assert.deepEqual(wr1Wf.submissions, {}, 'Pimpinan tidak boleh menerima detail submissions mentah');
+    assert.deepEqual(wr1Wf.evidence, {}, 'Pimpinan tidak boleh menerima daftar berkas eviden');
+    assert.deepEqual(wr1Wf.drafts, {}, 'Pimpinan tidak boleh menerima draf isian unit');
+    assert.equal(wr1Boot.json.stores.prp_users, undefined, 'Pimpinan tidak boleh menerima daftar akun prp_users');
+    assert.equal(wr1Boot.json.stores.prp_notifications_v1, undefined, 'Pimpinan tidak boleh menerima prp_notifications_v1');
+    assert.deepEqual(wr1Boot.json.audit, [], 'Pimpinan tidak boleh menerima audit log');
+    const snap = wr1Wf.forms?.[0]?.executiveSnapshot;
+    const snapRows = (snap?.perspectiveSummaries || []).flatMap((p) => p.rows || []);
+    assert.ok(snap && snapRows.length > 0, 'Server wajib menyediakan executiveSnapshot untuk Pimpinan');
+    assert.ok(snap.institutionScore > 0, 'executiveSnapshot harus merefleksikan skor institusi live dari kiriman BAKT');
+    assert.ok(snap.filledCount > 0, 'executiveSnapshot harus mencatat jumlah indikator terisi');
+    assert.equal(JSON.stringify(snap).includes('Catatan rahasia unit'), false, 'Catatan & detail isian unit tidak boleh bocor ke snapshot Pimpinan');
+    assert.equal(JSON.stringify(snap).includes('ev_req2_'), false, 'Daftar bukti unit tidak boleh bocor ke snapshot Pimpinan');
+    assert.ok(snapRows.some((r) => r.isFilled && r.ratioPercent !== null), 'Snapshot harus memuat persentase capaian untuk indikator warna hijau/kuning/merah');
+
+    // Blokir seluruh endpoint tulis, eviden, laporan, audit, dan manajemen user untuk Pimpinan (HTTP 403)
+    const blockedCalls = [
+      ['POST', '/api/v1/sync/push', { stores: {} }],
+      ['POST', '/api/v1/evidence/upload', { formId: form0.id, itemId: 'A_1b', fileName: 'x.pdf', mimeType: 'application/pdf', dataUrl: `data:application/pdf;base64,${smallPdfBuf.toString('base64')}` }],
+      ['GET', '/api/v1/evidence/files', null],
+      ['GET', '/api/v1/evidence/archive', null],
+      ['POST', '/api/v1/evidence/verify-link', { url: 'https://drive.google.com/file/d/123' }],
+      ['GET', '/api/v1/audit', null],
+      ['GET', '/api/v1/reports/kpi/pdf?period=2026', null],
+      ['GET', '/api/v1/reports/kpi/excel?period=2026', null],
+      ['POST', '/api/v1/users', { name: 'X', email: 'x@itpln.ac.id', role: 'kpi_only' }],
+    ];
+    for (const [method, endpoint, body] of blockedCalls) {
+      const res = await invokeApi(method, endpoint, { token: wr1Auth.accessToken, ...(body ? { body } : {}) });
+      assert.equal(res.status, 403, `Pimpinan wajib ditolak (403) pada ${method} ${endpoint}, bukan ${res.status}`);
+    }
+
+    // 6. Persyaratan #5: Footer PDF kanan (Dicetak oleh | Tanggal | Waktu WIB) pada Dokumen Resmi Evaluasi KPI
+    const pdfRes = await invokeApi('GET', '/api/v1/reports/kpi/pdf?period=2026', { token: adminAuth.accessToken });
+    assert.equal(pdfRes.status, 200);
+    const pdfText = Buffer.from(pdfRes.raw).toString('latin1');
+    assert.ok(pdfText.startsWith('%PDF-1.4'));
+    assert.ok(pdfText.includes('PERFORMA ITPLN - Dokumen Resmi Evaluasi KPI | Halaman'), 'Footer kiri PDF harus tetap ada');
+    assert.ok(pdfText.includes('Dicetak oleh:'), 'Footer kanan PDF harus mencantumkan informasi siapa yang mencetak (printed by)');
+    assert.ok(pdfText.includes('Tanggal:'), 'Footer kanan PDF harus mencantumkan tanggal cetak');
+    assert.ok(pdfText.includes('Waktu:'), 'Footer kanan PDF harus mencantumkan waktu cetak');
+    assert.ok(pdfText.includes('WIB'), 'Footer kanan PDF harus mencantumkan zona waktu WIB');
+
+    // 7. Persyaratan #6: XLSX mendukung header kolom kustom & vertical merge cell tanpa tumpang tindih
+    const xlsxBuf = generateKpiXlsxBuffer({
+      period: '2027',
+      title: 'Rekap KPI Fleksibel 2027',
+      columnHeaders: { B: 'Sasaran Strategis 2027', K: 'Nilai Akhir 2027' },
+      rows: [
+        { sectionCode: 'A', sectionTitle: 'Perspektif 2027', no: '1a', indikator: 'Indikator Gabungan', pic: 'BAKT', bobot: 10, target: '100', satuan: '%', realizationSummary: '90', achievementPct: 90, score: 9, spiStatus: 'Belum Diperiksa' },
+        { sectionCode: 'A', sectionTitle: 'Perspektif 2027', no: '1b', indikator: 'Indikator Gabungan', pic: 'BAKT', bobot: 10, target: '100', satuan: '%', realizationSummary: '100', achievementPct: 100, score: 10, spiStatus: 'Belum Diperiksa', hideExcelNo: true, hideIndikatorCell: true, mergedUpCols: ['A', 'B', 'C'] },
+      ],
+    });
+    assert.ok(Buffer.isBuffer(xlsxBuf) && xlsxBuf[0] === 0x50 && xlsxBuf[1] === 0x4b, 'Output XLSX harus berupa arsip ZIP valid (PK)');
+    // Ekstrak sheet1.xml dari buffer ZIP untuk memverifikasi header kustom & <mergeCells>
+    const findZipEntryText = (zipBuf, targetName) => {
+      let offset = 0;
+      while (offset + 30 < zipBuf.length) {
+        if (zipBuf.readUInt32LE(offset) !== 0x04034b50) break;
+        const compMethod = zipBuf.readUInt16LE(offset + 8);
+        const compSize = zipBuf.readUInt32LE(offset + 18);
+        const nameLen = zipBuf.readUInt16LE(offset + 26);
+        const extraLen = zipBuf.readUInt16LE(offset + 28);
+        const entryName = zipBuf.subarray(offset + 30, offset + 30 + nameLen).toString('utf8');
+        const dataStart = offset + 30 + nameLen + extraLen;
+        const rawData = zipBuf.subarray(dataStart, dataStart + compSize);
+        if (entryName === targetName) {
+          return (compMethod === 8 ? zlib.inflateRawSync(rawData) : rawData).toString('utf8');
+        }
+        offset = dataStart + compSize;
+      }
+      return '';
+    };
+    const sheet1Xml = findZipEntryText(xlsxBuf, 'xl/worksheets/sheet1.xml');
+    assert.ok(sheet1Xml.includes('Sasaran Strategis 2027'), 'XLSX wajib memakai header kolom B kustom');
+    assert.ok(sheet1Xml.includes('Nilai Akhir 2027'), 'XLSX wajib memakai header kolom K kustom');
+    assert.ok(sheet1Xml.includes('<mergeCells'), 'XLSX wajib menulis elemen <mergeCells> untuk sel yang digabung');
+    assert.equal(verifyAuditChain().valid, true);
+  } finally {
+    if (prevUploadsDir === undefined) delete process.env.PERFORMA_UPLOADS_DIR;
+    else process.env.PERFORMA_UPLOADS_DIR = prevUploadsDir;
+    closeDatabase();
+    getDatabase(':memory:');
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });

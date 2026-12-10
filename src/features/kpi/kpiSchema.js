@@ -12,6 +12,60 @@ export const KPI_LIVE_SYNC_KEY = 'prp_kpi_live_sync';
 export const KPI_VALIDATION_RULES_KEY = 'prp_kpi_validation_rules';
 export const KPI_CONFIG_EVENT = 'prp-kpi-config-updated';
 
+export const KPI_COLUMN_LETTERS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K']);
+export const DEFAULT_KPI_COLUMN_HEADERS = Object.freeze({
+  A: 'No',
+  B: 'Indikator kinerja',
+  C: 'PIC',
+  D: 'Rumusan isian',
+  E: 'Isian (simulasi)',
+  F: 'Bobot',
+  G: 'Target',
+  H: 'Satuan',
+  I: 'Rumus',
+  J: 'Capaian',
+  K: 'Skor',
+});
+export const MERGEABLE_VERTICAL_COLS = Object.freeze(['A', 'B', 'C', 'F', 'G', 'H', 'I', 'J', 'K']);
+
+export function normalizeKpiTableConfig(rawConfig = null) {
+  const srcHeaders = rawConfig?.columnHeaders && typeof rawConfig.columnHeaders === 'object'
+    ? rawConfig.columnHeaders
+    : {};
+  const columnHeaders = {};
+  KPI_COLUMN_LETTERS.forEach((letter) => {
+    const val = String(srcHeaders[letter] ?? '').trim();
+    columnHeaders[letter] = val ? val.slice(0, 64) : DEFAULT_KPI_COLUMN_HEADERS[letter];
+  });
+  const rawMerges = Array.isArray(rawConfig?.customMerges) ? rawConfig.customMerges : [];
+  const seenIds = new Set();
+  const customMerges = [];
+  rawMerges.forEach((m, idx) => {
+    if (!m || typeof m !== 'object') return;
+    const startCol = String(m.startCol || '').trim().toUpperCase();
+    const endCol = String(m.endCol || '').trim().toUpperCase();
+    const c1 = KPI_COLUMN_LETTERS.indexOf(startCol);
+    const c2 = KPI_COLUMN_LETTERS.indexOf(endCol);
+    if (c1 < 0 || c2 < 0) return;
+    const startItemId = String(m.startItemId || '').trim();
+    const endItemId = String(m.endItemId || startItemId).trim();
+    if (!startItemId) return;
+    const id = String(m.id || `mrg_${idx}_${startItemId}_${startCol}_${endCol}`);
+    if (seenIds.has(id)) return;
+    seenIds.add(id);
+    customMerges.push({
+      id,
+      sectionCode: String(m.sectionCode || '').trim(),
+      startItemId,
+      endItemId,
+      startCol: KPI_COLUMN_LETTERS[Math.min(c1, c2)],
+      endCol: KPI_COLUMN_LETTERS[Math.max(c1, c2)],
+      label: typeof m.label === 'string' ? m.label : '',
+    });
+  });
+  return { columnHeaders, customMerges };
+}
+
 export const MASTER_KPI_PICS = Object.freeze([
   { code: 'PPA', name: 'Pusat Pelayanan Akademik (PPA)', category: 'units' },
   { code: 'BAKT', name: 'Biro Akuntansi (BAKT)', category: 'bureaus' },
@@ -784,8 +838,8 @@ export function buildKpiCellDirectory(sections = [], values = {}, { skipDerivedO
       });
     };
     presetEntries.forEach(evaluateEntry);
-    customEntries.forEach(evaluateEntry);
-    if (customEntries.length > 1) {
+    const maxPasses = Math.min(Math.max(2, customEntries.length), 6);
+    for (let pass = 0; pass < maxPasses; pass += 1) {
       customEntries.forEach(evaluateEntry);
     }
   }
@@ -1111,6 +1165,16 @@ export function normalizeKpiSections(sections) {
       const pics = allPics;
       const picDisplay = formatPicDisplay(pics, item.picDisplay);
 
+      const rawMergedUp = Array.isArray(item.mergedUpCols)
+        ? item.mergedUpCols.map((c) => String(c || '').trim().toUpperCase()).filter((c) => MERGEABLE_VERTICAL_COLS.includes(c))
+        : [];
+      const mergedUpSet = new Set(itemIndex > 0 ? rawMergedUp : []);
+      if (itemIndex > 0 && Boolean(item.hideExcelNo)) mergedUpSet.add('A');
+      if (itemIndex > 0 && Boolean(item.hideIndikatorCell)) mergedUpSet.add('B');
+      if (item.hideExcelNo === false) mergedUpSet.delete('A');
+      if (item.hideIndikatorCell === false) mergedUpSet.delete('B');
+      const mergedUpCols = [...mergedUpSet];
+
       return {
         ...item,
         id: item.id || createId(code),
@@ -1128,33 +1192,31 @@ export function normalizeKpiSections(sections) {
         targetDisplay: item.targetDisplay?.toString().trim() ? String(item.targetDisplay) : toDisplay(targetNum),
         satuan: item.satuan || '-',
         calcType: CALC_TYPES[item.calcType] ? item.calcType : 'single_target',
-        hideExcelNo: itemIndex > 0 && Boolean(item.hideExcelNo),
-        hideIndikatorCell: itemIndex > 0 && Boolean(item.hideIndikatorCell),
+        hideExcelNo: itemIndex > 0 && mergedUpSet.has('A'),
+        hideIndikatorCell: itemIndex > 0 && mergedUpSet.has('B'),
+        mergedUpCols,
         subrows,
       };
     });
 
     items.forEach((item, index) => {
-      if (!item.hideExcelNo) {
-        let span = 0;
-        for (let j = index; j < items.length; j += 1) {
-          if (j > index && !items[j].hideExcelNo) break;
-          span += items[j].subrows.length;
+      const colRowSpans = {};
+      MERGEABLE_VERTICAL_COLS.forEach((colLetter) => {
+        const isMergedUp = Array.isArray(item.mergedUpCols) && item.mergedUpCols.includes(colLetter);
+        if (!isMergedUp) {
+          let span = 0;
+          for (let j = index; j < items.length; j += 1) {
+            if (j > index && !(Array.isArray(items[j].mergedUpCols) && items[j].mergedUpCols.includes(colLetter))) break;
+            span += items[j].subrows.length;
+          }
+          colRowSpans[colLetter] = span;
+        } else {
+          colRowSpans[colLetter] = 0;
         }
-        item.excelNoRowSpan = span;
-      } else {
-        item.excelNoRowSpan = 0;
-      }
-      if (!item.hideIndikatorCell) {
-        let span = 0;
-        for (let j = index; j < items.length; j += 1) {
-          if (j > index && !items[j].hideIndikatorCell) break;
-          span += items[j].subrows.length;
-        }
-        item.indikatorRowSpan = span;
-      } else {
-        item.indikatorRowSpan = 0;
-      }
+      });
+      item.colRowSpans = colRowSpans;
+      item.excelNoRowSpan = colRowSpans.A;
+      item.indikatorRowSpan = colRowSpans.B;
     });
 
     const rawTotal = Math.abs(Number(section.totalWeight) || 0);
@@ -1397,17 +1459,34 @@ export function validateKpiSections(sections, rulesOverride = null) {
 export const readPublishedKpiConfig = () => readJSON(KPI_CONFIG_KEY, null);
 export const readKpiHistory = () => readJSON(KPI_HISTORY_KEY, []);
 
-export function publishKpiSections(sections, { actor = 'Superadmin PRP', note = '', snapshot = false, period = null } = {}) {
+export function publishKpiSections(
+  sections,
+  { actor = 'Superadmin PRP', note = '', snapshot = false, period = null, tableConfig = null } = {},
+) {
   const normalized = normalizeKpiSections(sections);
   const previous = readPublishedKpiConfig();
   const cleanPeriod = period !== null && period !== undefined && String(period).trim() !== ''
     ? String(period).trim()
     : undefined;
+  const resolvedTableConfig = tableConfig
+    ? normalizeKpiTableConfig(tableConfig)
+    : (previous?.tableConfig ? normalizeKpiTableConfig(previous.tableConfig) : normalizeKpiTableConfig(null));
+  const prevByPeriod = previous?.byPeriod && typeof previous.byPeriod === 'object' ? { ...previous.byPeriod } : {};
+  if (cleanPeriod) {
+    prevByPeriod[cleanPeriod] = {
+      sections: normalized,
+      tableConfig: resolvedTableConfig,
+      publishedAt: new Date().toISOString(),
+      publishedBy: actor,
+    };
+  }
   const config = {
     version: (previous?.version && previous.version < 1e9 ? previous.version : 0) + 1,
     publishedAt: new Date().toISOString(),
     publishedBy: actor,
     ...(cleanPeriod ? { period: cleanPeriod } : {}),
+    tableConfig: resolvedTableConfig,
+    byPeriod: prevByPeriod,
     sections: normalized,
   };
   localStorage.setItem(KPI_CONFIG_KEY, JSON.stringify(config));

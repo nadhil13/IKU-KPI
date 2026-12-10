@@ -45,6 +45,7 @@ function RouteLoadingFallback() {
 
 function AdminOnlyUsers() {
   const { currentUser } = useAuth();
+  if (currentUser?.role === 'pimpinan') return <Navigate to="/internal/executive" replace />;
   return currentUser?.role === 'superadmin_prp' && currentUser?.status !== 'Nonaktif'
     ? <Users />
     : <Navigate to="/internal/profile" replace />;
@@ -52,15 +53,37 @@ function AdminOnlyUsers() {
 
 function SuperadminOnly({ children }) {
   const { currentUser } = useAuth();
+  if (currentUser?.role === 'pimpinan') return <Navigate to="/internal/executive" replace />;
   return currentUser?.role === 'superadmin_prp' && currentUser?.status !== 'Nonaktif'
     ? children
     : <Navigate to="/internal/profile" replace />;
+}
+
+function PimpinanOrAdmin({ children }) {
+  const { currentUser } = useAuth();
+  if (!currentUser || currentUser.status === 'Nonaktif') {
+    return <Navigate to="/login" replace />;
+  }
+  return ['pimpinan', 'superadmin_prp'].includes(currentUser.role)
+    ? children
+    : <Navigate to="/internal" replace />;
+}
+
+function NoPimpinanRoute({ children }) {
+  const { currentUser } = useAuth();
+  if (currentUser?.role === 'pimpinan') {
+    return <Navigate to="/internal/executive" replace />;
+  }
+  return children;
 }
 
 function SpiOnly({ children }) {
   const { currentUser } = useAuth();
   if (!currentUser || currentUser.status === 'Nonaktif') {
     return <Navigate to="/login" replace />;
+  }
+  if (currentUser.role === 'pimpinan') {
+    return <Navigate to="/internal/executive" replace />;
   }
   return currentUser.role === 'spi'
     ? children
@@ -71,6 +94,9 @@ function SpiOrAdmin({ children }) {
   const { currentUser } = useAuth();
   if (!currentUser || currentUser.status === 'Nonaktif') {
     return <Navigate to="/login" replace />;
+  }
+  if (currentUser.role === 'pimpinan') {
+    return <Navigate to="/internal/executive" replace />;
   }
   return ['spi', 'superadmin_prp'].includes(currentUser.role)
     ? children
@@ -83,6 +109,9 @@ function InternalIndex() {
   if (currentUser?.role === 'superadmin_prp') {
     return <Navigate to={`/internal/admin${search}`} replace />;
   }
+  if (currentUser?.role === 'pimpinan') {
+    return <Navigate to={`/internal/executive${search}`} replace />;
+  }
   if (currentUser?.role === 'spi') {
     return <Navigate to={`/internal/spi-rekap${search}`} replace />;
   }
@@ -92,6 +121,9 @@ function InternalIndex() {
 function KpiUnitInputRoute() {
   const { currentUser } = useAuth();
   const { search } = useLocation();
+  if (currentUser?.role === 'pimpinan') {
+    return <Navigate to={`/internal/executive${search}`} replace />;
+  }
   if (currentUser?.role === 'spi') {
     return <Navigate to={`/internal/spi-kpi${search}`} replace />;
   }
@@ -106,6 +138,9 @@ function KpiUnitInputRoute() {
 function KpiUnitDashboardRoute() {
   const { currentUser } = useAuth();
   const { search } = useLocation();
+  if (currentUser?.role === 'pimpinan') {
+    return <Navigate to={`/internal/executive${search}`} replace />;
+  }
   if (currentUser?.role === 'spi') {
     return <Navigate to={`/internal/spi-rekap${search}`} replace />;
   }
@@ -145,7 +180,8 @@ function App() {
                 {/* Internal Routes (Khusus KPI) */}
                 <Route path="/internal" element={<InternalLayout />}>
                   <Route index element={<InternalIndex />} />
-                  <Route path="guide" element={<UserManual />} />
+                  <Route path="executive" element={<PimpinanOrAdmin><AdminPRPDashboard executiveOnly /></PimpinanOrAdmin>} />
+                  <Route path="guide" element={<NoPimpinanRoute><UserManual /></NoPimpinanRoute>} />
                   <Route path="dashboard" element={<KpiUnitDashboardRoute />} />
                   <Route path="kpi" element={<KpiUnitInputRoute />} />
                   <Route path="spi-kpi" element={<SpiOnly><Dashboard mode="spi-input" /></SpiOnly>} />
@@ -153,8 +189,8 @@ function App() {
                   <Route path="admin" element={<SuperadminOnly><AdminPRPDashboard /></SuperadminOnly>} />
                   <Route path="admin/governance" element={<SuperadminOnly><PRPGovernance /></SuperadminOnly>} />
                   <Route path="users" element={<AdminOnlyUsers />} />
-                  <Route path="team" element={<TeamPIC />} />
-                  <Route path="documents" element={<Navigate to="/internal/guide" replace />} />
+                  <Route path="team" element={<NoPimpinanRoute><TeamPIC /></NoPimpinanRoute>} />
+                  <Route path="documents" element={<NoPimpinanRoute><Navigate to="/internal/guide" replace /></NoPimpinanRoute>} />
                   <Route path="profile" element={<Profile />} />
                 </Route>
 

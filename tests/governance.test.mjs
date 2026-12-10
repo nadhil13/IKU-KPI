@@ -156,7 +156,7 @@ test('Regresi Temuan 6: seluruh 22 entitas Master PIC memiliki akun 1-to-1 terpi
   const { DEFAULT_ITPLN_ORGANIZATION } = await import('../src/features/internal/adminStore.js');
 
   assert.equal(MASTER_KPI_PICS.length, 22);
-  assert.equal(MOCK_ACCOUNTS.length, 23, 'Harus ada tepat 1 Admin + 22 akun unit/SPI');
+  assert.equal(MOCK_ACCOUNTS.length, 28, 'Harus ada tepat 1 Admin + 22 akun unit/SPI + 5 akun Pimpinan (Rektor, WR 1-4)');
 
   for (const pic of MASTER_KPI_PICS) {
     const owners = MOCK_ACCOUNTS.filter((acc) => Array.isArray(acc.picCodes) && acc.picCodes.includes(pic.code));
@@ -184,4 +184,29 @@ test('Regresi Temuan 6: seluruh 22 entitas Master PIC memiliki akun 1-to-1 terpi
   assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'lppm@itpln.ac.id')?.avatar, 'LPPM');
   assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'prp.unit@itpln.ac.id')?.shortName, 'PRP');
   assert.equal(MOCK_ACCOUNTS.find((a) => a.email === 'fak@itpln.ac.id')?.shortName, 'FAK');
+});
+
+test('Persyaratan #1: 5 akun Pimpinan (Rektor, WR 1-4) tersedia dengan role pimpinan, monogram unik, dan tanpa picCodes input', async () => {
+  const { MOCK_ACCOUNTS, portalsForRole } = await import('../src/features/auth/authAccounts.js');
+  const pimpinanEmails = [
+    ['rektor@itpln.ac.id', 'REKT', 'Rektor'],
+    ['wr1@itpln.ac.id', 'WR1', 'WR 1'],
+    ['wr2@itpln.ac.id', 'WR2', 'WR 2'],
+    ['wr3@itpln.ac.id', 'WR3', 'WR 3'],
+    ['wr4@itpln.ac.id', 'WR4', 'WR 4'],
+  ];
+  const pimpinanAccounts = MOCK_ACCOUNTS.filter((a) => a.role === 'pimpinan');
+  assert.equal(pimpinanAccounts.length, 5, 'Harus ada tepat 5 akun pimpinan (Rektor + WR 1-4)');
+  assert.equal(MOCK_ACCOUNTS.filter((a) => a.role === 'superadmin_prp').length, 1, 'Superadmin harus tunggal (tidak ganda)');
+
+  for (const [email, avatar, shortName] of pimpinanEmails) {
+    const acc = MOCK_ACCOUNTS.find((a) => a.email === email);
+    assert.ok(acc, `Akun ${email} wajib tersedia`);
+    assert.equal(acc.role, 'pimpinan');
+    assert.equal(acc.avatar, avatar);
+    assert.equal(acc.shortName, shortName);
+    assert.deepEqual(acc.picCodes, [], `Akun pimpinan ${email} tidak boleh memiliki hak input PIC`);
+  }
+
+  assert.deepEqual(portalsForRole('pimpinan'), ['kpi']);
 });

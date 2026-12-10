@@ -29,7 +29,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_UPLOADS_ROOT = path.resolve(__dirname, '../../storage/app/private/uploads');
-export const MAX_EVIDENCE_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB per berkas biner
+export const MAX_EVIDENCE_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB per berkas biner
 
 const ALLOWED_MAGIC_SPECS = Object.freeze([
   { mime: 'application/pdf', ext: 'pdf' },
@@ -131,7 +131,7 @@ export function decodeBase64DataUrl(rawDataUrl) {
   const approxBytes = Math.ceil((b64Clean.length * 3) / 4);
   if (approxBytes > MAX_EVIDENCE_UPLOAD_BYTES + 4096) {
     throw Object.assign(
-      new Error('Ukuran berkas melebihi batas maksimum keamanan (5 MB). Gunakan tautan Google Drive untuk dokumen besar.'),
+      new Error('Ukuran berkas melebihi kapasitas maksimal 2 MB. Untuk dokumen besar yang tidak dapat dikompres, gunakan opsi Tautan (Link) Dokumen.'),
       { status: 413 },
     );
   }
@@ -177,8 +177,12 @@ export function saveEvidenceBinaryToDisk({
     throw Object.assign(new Error('Isi berkas kosong dan tidak dapat disimpan.'), { status: 400 });
   }
   if (fileBuffer.length > MAX_EVIDENCE_UPLOAD_BYTES) {
+    const mbLabel = (fileBuffer.length / (1024 * 1024)).toLocaleString('id-ID', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
     throw Object.assign(
-      new Error('Ukuran berkas melebihi batas maksimum keamanan (5 MB). Gunakan tautan Google Drive untuk berkas besar.'),
+      new Error(`Ukuran berkas (${mbLabel} MB) melebihi kapasitas maksimal 2 MB. Untuk berkas berukuran besar yang tidak dapat dikompres, gunakan opsi Tautan (Link) Dokumen.`),
       { status: 413 },
     );
   }

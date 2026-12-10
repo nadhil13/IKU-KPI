@@ -386,6 +386,86 @@ export const SEED_ACCOUNTS = Object.freeze([
     avatar: 'AKNT',
     status: 'Aktif',
   },
+  {
+    id: 'user-pimpinan-rektor',
+    code: '24',
+    email: 'rektor@itpln.ac.id',
+    password: 'password',
+    name: 'Rektor ITPLN (R)',
+    shortName: 'Rektor',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Rektor (R)',
+    badge: 'PIMPINAN · R',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Rektorat ITPLN (R)',
+    avatar: 'REKT',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-pimpinan-wr1',
+    code: '25',
+    email: 'wr1@itpln.ac.id',
+    password: 'password',
+    name: 'Wakil Rektor I (WR 1)',
+    shortName: 'WR 1',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Wakil Rektor I (WR 1)',
+    badge: 'PIMPINAN · WR 1',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Wakil Rektor I (WR 1)',
+    avatar: 'WR1',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-pimpinan-wr2',
+    code: '26',
+    email: 'wr2@itpln.ac.id',
+    password: 'password',
+    name: 'Wakil Rektor II (WR 2)',
+    shortName: 'WR 2',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Wakil Rektor II (WR 2)',
+    badge: 'PIMPINAN · WR 2',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Wakil Rektor II (WR 2)',
+    avatar: 'WR2',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-pimpinan-wr3',
+    code: '27',
+    email: 'wr3@itpln.ac.id',
+    password: 'password',
+    name: 'Wakil Rektor III (WR 3)',
+    shortName: 'WR 3',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Wakil Rektor III (WR 3)',
+    badge: 'PIMPINAN · WR 3',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Wakil Rektor III (WR 3)',
+    avatar: 'WR3',
+    status: 'Aktif',
+  },
+  {
+    id: 'user-pimpinan-wr4',
+    code: '28',
+    email: 'wr4@itpln.ac.id',
+    password: 'password',
+    name: 'Wakil Rektor IV (WR 4)',
+    shortName: 'WR 4',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Wakil Rektor IV (WR 4)',
+    badge: 'PIMPINAN · WR 4',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Wakil Rektor IV (WR 4)',
+    avatar: 'WR4',
+    status: 'Aktif',
+  },
 ]);
 
 let dbInstance = null;
@@ -836,6 +916,40 @@ function applyKpiRoleSeparationMigrations(db) {
     `).run(now);
   }
 
+  // Migrasi akun Pimpinan / Rektorat (Rektor, WR 1, WR 2, WR 3, WR 4) bagi basis data eksisting
+  const pimpinanMigrated = db.prepare("SELECT 1 FROM kv_store WHERE store_key = 'prp_pimpinan_migration_v1'").get();
+  if (!pimpinanMigrated) {
+    const insertPimpinan = db.prepare(`
+      INSERT OR IGNORE INTO users (
+        email, id, code, password_hash, name, short_name, role, role_title,
+        badge, allowed_portals_json, pic_codes_json, unit, avatar, status, must_change_password, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    `);
+    for (const acc of SEED_ACCOUNTS.filter((a) => a.role === 'pimpinan')) {
+      insertPimpinan.run(
+        acc.email.toLowerCase(),
+        acc.id,
+        acc.code,
+        sharedDefaultPasswordHash,
+        acc.name,
+        acc.shortName,
+        acc.role,
+        acc.roleTitle,
+        acc.badge,
+        JSON.stringify(acc.allowedPortals),
+        JSON.stringify([]),
+        acc.unit,
+        acc.avatar,
+        acc.status,
+        now,
+      );
+    }
+    db.prepare(`
+      INSERT OR IGNORE INTO kv_store (store_key, payload_json, version, checksum, updated_by, updated_at)
+      VALUES ('prp_pimpinan_migration_v1', 'true', 1, 'migrated', 'system', ?)
+    `).run(now);
+  }
+
   // Pulihkan last_login_at historis dari audit_logs bagi akun yang sudah pernah login sebelum migrasi kolom
   try {
     db.exec(`
@@ -1092,9 +1206,9 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
       const mustChangePw = typeof u.mustChangePassword === 'boolean'
         ? (u.mustChangePassword ? 1 : 0)
         : (existing ? Number(existing.must_change_password) || 0 : 0);
-      const role = ['superadmin_prp', 'kpi_only', 'dual', 'spi'].includes(u.role) ? u.role : 'kpi_only';
+      const role = ['superadmin_prp', 'pimpinan', 'kpi_only', 'dual', 'spi'].includes(u.role) ? u.role : 'kpi_only';
       const portals = ['kpi'];
-      const picCodes = role === 'superadmin_prp'
+      const picCodes = role === 'superadmin_prp' || role === 'pimpinan'
         ? []
         : (Array.isArray(u.picCodes) ? u.picCodes : []);
       const nextStatus = u.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
@@ -1103,17 +1217,23 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
         ? rawAvatar.slice(0, 4)
         : (role === 'superadmin_prp'
             ? 'ADM'
-            : (role === 'spi'
-                ? 'SPI'
-                : (picCodes.length > 0
-                    ? String(picCodes[0]).trim().toUpperCase().slice(0, 4)
-                    : String(u.shortName || u.name || email)
-                        .replace(/[^a-zA-Z0-9]+/g, '')
-                        .toUpperCase()
-                        .slice(0, 4) || 'USR')));
+            : (role === 'pimpinan'
+                ? 'PIMP'
+                : (role === 'spi'
+                    ? 'SPI'
+                    : (picCodes.length > 0
+                        ? String(picCodes[0]).trim().toUpperCase().slice(0, 4)
+                        : String(u.shortName || u.name || email)
+                            .replace(/[^a-zA-Z0-9]+/g, '')
+                            .toUpperCase()
+                            .slice(0, 4) || 'USR'))));
       const derivedShortName = String(
         u.shortName
-        || (role === 'superadmin_prp' ? 'Admin' : (picCodes[0] || u.name || email)),
+        || (role === 'superadmin_prp'
+            ? 'Admin'
+            : role === 'pimpinan'
+              ? (u.name || 'Pimpinan')
+              : (picCodes[0] || u.name || email)),
       );
       const resolvedCreatedAt = existing
         ? (existing.created_at || null)
@@ -1145,11 +1265,43 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
       }
     });
 
+    // Aturan Tata Kelola Superadmin Tunggal: pastikan tepat 1 akun Superadmin aktif (tidak boleh ganda atau nol)
+    const superadminRows = db.prepare("SELECT email, status FROM users WHERE role = 'superadmin_prp'").all();
+    const activeSuperadmins = superadminRows.filter((r) => r.status === 'Aktif');
+    if (superadminRows.length > 1) {
+      throw Object.assign(
+        new Error('Aturan Tata Kelola: Akun Superadmin hanya boleh dimiliki oleh satu pihak tunggal agar tidak terjadi bentrok data dan konfigurasi.'),
+        { status: 409 },
+      );
+    }
+    if (activeSuperadmins.length === 0) {
+      throw Object.assign(
+        new Error('Minimal satu akun Superadmin aktif harus tetap tersedia.'),
+        { status: 400 },
+      );
+    }
+
     db.exec('RELEASE SAVEPOINT sp_sync_users');
   } catch (err) {
     try {
       db.exec('ROLLBACK TO SAVEPOINT sp_sync_users');
-      db.exec('RELEASE SAVEPOINT sp_sync_users');
+      // Aturan Tata Kelola Superadmin Tunggal: pastikan tepat 1 akun Superadmin aktif (tidak boleh ganda atau nol)
+    const superadminRows = db.prepare("SELECT email, status FROM users WHERE role = 'superadmin_prp'").all();
+    const activeSuperadmins = superadminRows.filter((r) => r.status === 'Aktif');
+    if (superadminRows.length > 1) {
+      throw Object.assign(
+        new Error('Aturan Tata Kelola: Akun Superadmin hanya boleh dimiliki oleh satu pihak tunggal agar tidak terjadi bentrok data dan konfigurasi.'),
+        { status: 409 },
+      );
+    }
+    if (activeSuperadmins.length === 0) {
+      throw Object.assign(
+        new Error('Minimal satu akun Superadmin aktif harus tetap tersedia.'),
+        { status: 400 },
+      );
+    }
+
+    db.exec('RELEASE SAVEPOINT sp_sync_users');
     } catch {
       // Abaikan bila savepoint sudah ditutup
     }
@@ -1740,9 +1892,9 @@ export function doesBroadcastMatchUser(broadcast, user) {
   const userEmail = String(user.email || '').trim().toLowerCase();
   const senderEmail = String(broadcast.senderEmail || '').trim().toLowerCase();
   if (broadcast.targetType === 'ALL') {
-    // Siaran "Semua Akun" ditujukan untuk seluruh akun portal penerima (Unit Kerja & SPI),
-    // bukan menumpuk banner peringatan di akun Superadmin PRP pengirim.
-    return user.role !== 'superadmin_prp' && (!senderEmail || userEmail !== senderEmail);
+    // Siaran "Semua Akun" ditujukan untuk seluruh akun unit kerja & SPI,
+    // bukan menumpuk banner pada Admin pengirim maupun akun pemantauan Pimpinan.
+    return user.role !== 'superadmin_prp' && user.role !== 'pimpinan' && (!senderEmail || userEmail !== senderEmail);
   }
   if (broadcast.targetType === 'ROLE') {
     const tRole = String(broadcast.targetValue || '').trim().toLowerCase();
@@ -1834,6 +1986,7 @@ export const INTERNAL_KV_KEYS = new Set([
   'prp_seed_initialized_v1',
   'prp_pic22_migration_v1',
   'prp_pic22_migration_v2',
+  'prp_pimpinan_migration_v1',
 ]);
 
 export function getRealtimeDigest(user = null) {
@@ -1934,7 +2087,7 @@ export function getDatabaseTelemetry() {
     db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE revoked_at IS NULL AND expires_at > ?').get(nowSec)?.cnt || 0,
   );
   const kvStoresCount = Number(
-    db.prepare("SELECT COUNT(*) AS cnt FROM kv_store WHERE store_key NOT IN ('prp_vapid_keys_v1', 'prp_web_push_subscriptions_v1', 'prp_seed_initialized_v1')").get()?.cnt || 0,
+    db.prepare("SELECT COUNT(*) AS cnt FROM kv_store WHERE store_key NOT IN ('prp_vapid_keys_v1', 'prp_web_push_subscriptions_v1', 'prp_seed_initialized_v1', 'prp_pic22_migration_v1', 'prp_pic22_migration_v2', 'prp_pimpinan_migration_v1')").get()?.cnt || 0,
   );
   const broadcastsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM broadcasts WHERE active = 1').get()?.cnt || 0);
   const spiAuditCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM spi_audit_records').get()?.cnt || 0);

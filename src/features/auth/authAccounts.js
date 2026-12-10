@@ -369,6 +369,86 @@ export const MOCK_ACCOUNTS = [
     avatar: 'AKNT',
     description: 'Tim kolaborasi pencatatan dan kepatuhan pelaporan keuangan institusi.',
   },
+  {
+    id: 'user-pimpinan-rektor',
+    code: '24',
+    email: 'rektor@itpln.ac.id',
+    password: 'password',
+    name: 'Rektor ITPLN (R)',
+    shortName: 'Rektor',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Rektor (R)',
+    badge: 'PIMPINAN · R',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Rektorat ITPLN (R)',
+    avatar: 'REKT',
+    description: 'Akun pemantauan eksekutif Rektor (Hanya Lihat) untuk memantau Dashboard Eksekutif serta Capaian & Skor Institusi.',
+  },
+  {
+    id: 'user-pimpinan-wr1',
+    code: '25',
+    email: 'wr1@itpln.ac.id',
+    password: 'password',
+    name: 'Wakil Rektor I (WR 1)',
+    shortName: 'WR 1',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Wakil Rektor I (WR 1)',
+    badge: 'PIMPINAN · WR 1',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Wakil Rektor I (WR 1)',
+    avatar: 'WR1',
+    description: 'Akun pemantauan eksekutif Wakil Rektor I (Hanya Lihat) untuk memantau progres capaian dan status indikator institusi.',
+  },
+  {
+    id: 'user-pimpinan-wr2',
+    code: '26',
+    email: 'wr2@itpln.ac.id',
+    password: 'password',
+    name: 'Wakil Rektor II (WR 2)',
+    shortName: 'WR 2',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Wakil Rektor II (WR 2)',
+    badge: 'PIMPINAN · WR 2',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Wakil Rektor II (WR 2)',
+    avatar: 'WR2',
+    description: 'Akun pemantauan eksekutif Wakil Rektor II (Hanya Lihat) untuk memantau progres capaian dan status indikator institusi.',
+  },
+  {
+    id: 'user-pimpinan-wr3',
+    code: '27',
+    email: 'wr3@itpln.ac.id',
+    password: 'password',
+    name: 'Wakil Rektor III (WR 3)',
+    shortName: 'WR 3',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Wakil Rektor III (WR 3)',
+    badge: 'PIMPINAN · WR 3',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Wakil Rektor III (WR 3)',
+    avatar: 'WR3',
+    description: 'Akun pemantauan eksekutif Wakil Rektor III (Hanya Lihat) untuk memantau progres capaian dan status indikator institusi.',
+  },
+  {
+    id: 'user-pimpinan-wr4',
+    code: '28',
+    email: 'wr4@itpln.ac.id',
+    password: 'password',
+    name: 'Wakil Rektor IV (WR 4)',
+    shortName: 'WR 4',
+    role: 'pimpinan',
+    roleTitle: 'Pimpinan · Wakil Rektor IV (WR 4)',
+    badge: 'PIMPINAN · WR 4',
+    allowedPortals: ['kpi'],
+    picCodes: [],
+    unit: 'Wakil Rektor IV (WR 4)',
+    avatar: 'WR4',
+    description: 'Akun pemantauan eksekutif Wakil Rektor IV (Hanya Lihat) untuk memantau progres capaian dan status indikator institusi.',
+  },
 ];
 
 export const getStoredUsers = () => {
@@ -381,7 +461,7 @@ export const getStoredUsers = () => {
 };
 
 export const portalsForRole = (role) =>
-  ['superadmin_prp', 'kpi_only', 'spi', 'dual'].includes(role) ? ['kpi'] : [];
+  ['superadmin_prp', 'pimpinan', 'kpi_only', 'spi', 'dual'].includes(role) ? ['kpi'] : [];
 
 const LEGACY_ADMIN_LABELS = new Set([
   'direktorat perencanaan & pengembangan (prp)',
@@ -430,6 +510,17 @@ export const readMergedUsers = () => {
         patch.avatar = 'ADM';
       }
       patch.badge = 'ADMIN';
+    } else if (nextRole === 'pimpinan') {
+      nextPicCodes = [];
+      if (!patch.roleTitle) {
+        patch.roleTitle = 'Pimpinan / Rektorat (Hanya Lihat)';
+      }
+      if (!patch.badge) {
+        patch.badge = 'PIMPINAN';
+      }
+      if (!patch.avatar) {
+        patch.avatar = 'PIMP';
+      }
     } else if (nextRole === 'spi') {
       if (!nextPicCodes.some((c) => String(c).toUpperCase() === 'SPI')) {
         nextPicCodes = ['SPI', ...nextPicCodes];

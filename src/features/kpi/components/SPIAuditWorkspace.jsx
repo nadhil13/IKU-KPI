@@ -1034,6 +1034,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         <KPIDataEntrySheet
           key={`spi-full:${periodForm?.id || localPeriod}:${periodForm?.resetAt || ''}`}
           sectionsOverride={sections}
+          tableConfigOverride={periodForm?.tableConfig || null}
           valuesOverride={integratedBoard.values}
           notesOverride={integratedBoard.notes}
           evidenceOverride={allBoardEvidence}

@@ -308,11 +308,13 @@ export default function InternalLayout() {
 
   const isSpiAuditor = currentUser?.role === 'spi';
   const isSuperadminPrp = currentUser?.role === 'superadmin_prp';
+  const isPimpinan = currentUser?.role === 'pimpinan';
   const showPRP = isSuperadminPrp;
   const effectiveWorkspace = 'kpi';
 
   const userNotifications = useMemo(() => {
     void telemetryTick;
+    if (currentUser?.role === 'pimpinan') return [];
     return getNotificationsForUser(currentUser);
   }, [currentUser, telemetryTick]);
 
@@ -372,7 +374,7 @@ export default function InternalLayout() {
 
     const nowMs = Date.now();
     const RECENT_TOAST_WINDOW_MS = 90000;
-    const isUnitRole = currentUser.role !== 'superadmin_prp';
+    const isUnitRole = currentUser.role !== 'superadmin_prp' && currentUser.role !== 'pimpinan';
     const currentEmailLower = String(currentUser.email || '').trim().toLowerCase();
 
     let liveUnitStatusByFormId = null;
@@ -436,7 +438,7 @@ export default function InternalLayout() {
 
   const telemetry = useMemo(() => {
     void telemetryTick;
-    if (!currentUser) {
+    if (!currentUser || currentUser.role === 'pimpinan') {
       return {
         kpiPending: 0,
         totalPending: 0,
@@ -704,6 +706,11 @@ export default function InternalLayout() {
         { code: 'AKN.02', group: 'Kelompok Menu Akun', label: 'Manajemen Organisasi Unit', run: () => navigate('/internal/team') },
         { code: 'AKN.03', group: 'Kelompok Menu Akun', label: 'Manajemen Pengguna', run: () => navigate('/internal/users') },
       );
+    } else if (isPimpinan) {
+      list.push(
+        { code: 'PIM.01', group: 'Menu Pimpinan', label: 'Dashboard Eksekutif & Skor Institusi', run: () => navigate('/internal/executive') },
+        { code: 'PIM.02', group: 'Menu Pimpinan', label: 'Profil & Keamanan Akun Pimpinan', run: () => navigate('/internal/profile') },
+      );
     } else if (isSpiAuditor) {
       list.push(
         { code: 'SPI.01', group: 'Menu Unit SPI', label: 'Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit', run: () => navigate('/internal/spi-rekap') },
@@ -723,10 +730,16 @@ export default function InternalLayout() {
     const q = cmdQuery.trim().toLowerCase();
     if (!q) return list;
     return list.filter((item) => `${item.code} ${item.group} ${item.label}`.toLowerCase().includes(q));
-  }, [isSuperadminPrp, isSpiAuditor, cmdQuery, navigate]);
+  }, [isSuperadminPrp, isPimpinan, isSpiAuditor, cmdQuery, navigate]);
 
   const breadcrumb = useMemo(() => {
     const p = location.pathname;
+    if (p.startsWith('/internal/executive') || isPimpinan) {
+      if (p.startsWith('/internal/profile')) {
+        return { code: 'PIM.PRF', group: 'Pimpinan / Rektorat', current: 'Profil & Keamanan Akun' };
+      }
+      return { code: 'PIM.01', group: 'Pimpinan / Rektorat', current: 'Dashboard Eksekutif KPI' };
+    }
     if (p === '/internal/admin') {
       return { code: 'KPI.01', group: 'KPI', current: 'Dashboard Eksekutif KPI' };
     }
@@ -771,7 +784,7 @@ export default function InternalLayout() {
       group: 'Unit Kerja',
       current: 'Dashboard KPI Unit',
     };
-  }, [location.pathname, currentGovTab, isSuperadminPrp, isSpiAuditor]);
+  }, [location.pathname, currentGovTab, isSuperadminPrp, isPimpinan, isSpiAuditor]);
 
   if (!currentUser) {
     return null;
@@ -861,7 +874,7 @@ export default function InternalLayout() {
           }}
         >
           <Link
-            to={showPRP ? '/internal/admin' : '/internal'}
+            to={showPRP ? '/internal/admin' : isPimpinan ? '/internal/executive' : '/internal'}
             onClick={closeMobileSidebar}
             style={{
               display: 'flex',
@@ -994,10 +1007,10 @@ export default function InternalLayout() {
             }}
           >
             <span style={{ color: '#475569', fontWeight: 700 }}>
-              {isSuperadminPrp ? 'STATUS OTORITAS' : isSpiAuditor ? 'OTORITAS AUDIT' : 'UNIT KERJA'}
+              {isSuperadminPrp ? 'STATUS OTORITAS' : isPimpinan ? 'PIMPINAN · HANYA LIHAT' : isSpiAuditor ? 'OTORITAS AUDIT' : 'UNIT KERJA'}
             </span>
             <strong style={{ fontWeight: 800, color: '#094E68', textAlign: 'right' }}>
-              {isSuperadminPrp ? 'Admin' : isSpiAuditor ? 'Unit SPI' : (currentUser.picCodes?.[0] || 'KPI Unit')}
+              {isSuperadminPrp ? 'Admin' : isPimpinan ? (currentUser.shortName || 'Rektorat') : isSpiAuditor ? 'Unit SPI' : (currentUser.picCodes?.[0] || 'KPI Unit')}
             </strong>
           </div>
         </div>
@@ -1198,7 +1211,51 @@ export default function InternalLayout() {
               </>
             )}
 
-            {/* 2. Struktur Navigasi Khusus Akun SPI (4 Menu Utama Terurut) */}
+            {/* 2. Struktur Navigasi Khusus Akun Pimpinan / Rektorat (Hanya Dashboard Eksekutif & Profil, Tanpa Inputan/Panduan) */}
+            {isPimpinan && (
+              <div className="sidebar-stagger nav-context-item">
+                <div className="corp-nav-section-label">
+                  <span>MENU PIMPINAN</span>
+                  <span>[02]</span>
+                </div>
+                <ul className="corp-nav-ul">
+                  <li>
+                    <Link
+                      to="/internal/executive"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={
+                        isActivePrefix('/internal/executive') || isExactPath('/internal') ? 'true' : undefined
+                      }
+                      aria-current={
+                        isActivePrefix('/internal/executive') || isExactPath('/internal') ? 'page' : undefined
+                      }
+                      className={`corp-nav-item ${
+                        isActivePrefix('/internal/executive') || isExactPath('/internal') ? 'active' : ''
+                      }`}
+                    >
+                      <LayoutDashboard size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Dashboard Eksekutif KPI</span>
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/internal/profile"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={isActivePrefix('/internal/profile') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/profile') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/profile') ? 'active' : ''}`}
+                    >
+                      <UserCircle size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Profil Pimpinan</span>
+                    </Link>
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            {/* 3. Struktur Navigasi Khusus Akun SPI (4 Menu Utama Terurut) */}
             {isSpiAuditor && (
               <div className="sidebar-stagger nav-context-item">
                 <div className="corp-nav-section-label">
@@ -1271,8 +1328,8 @@ export default function InternalLayout() {
               </div>
             )}
 
-            {/* 3. Struktur Navigasi Standar Akun Unit Kerja (4 Menu Utama Terurut) */}
-            {!isSuperadminPrp && !isSpiAuditor && (
+            {/* 4. Struktur Navigasi Standar Akun Unit Kerja (4 Menu Utama Terurut) */}
+            {!isSuperadminPrp && !isSpiAuditor && !isPimpinan && (
               <div className="sidebar-stagger nav-context-item">
                 <div className="corp-nav-section-label">
                   <span>MENU UNIT KERJA</span>
@@ -1585,6 +1642,7 @@ export default function InternalLayout() {
               </button>
             )}
 
+            {!isPimpinan && (
             <div ref={notifRef} style={{ position: 'relative' }}>
               <button
                 type="button"
@@ -1916,8 +1974,9 @@ export default function InternalLayout() {
                 </div>
               )}
             </div>
+            )}
 
-            {/* User Session Identity (Status Murni Admin / SPI / Unit) */}
+            {/* User Session Identity (Status Murni Admin / Pimpinan / SPI / Unit) */}
             <Link
               to="/internal/profile"
               aria-label={`Profil pengguna ${isSuperadminPrp ? 'Admin' : currentUser.name}`}
@@ -1980,7 +2039,7 @@ export default function InternalLayout() {
                         letterSpacing: '0.04em',
                       }}
                     >
-                      {isSuperadminPrp ? 'Admin' : isSpiAuditor ? 'SPI' : (currentUser.picCodes?.[0] || 'Unit')}
+                      {isSuperadminPrp ? 'Admin' : isPimpinan ? (currentUser.shortName || 'Pimpinan') : isSpiAuditor ? 'SPI' : (currentUser.picCodes?.[0] || 'Unit')}
                     </strong>
                   </>
                 )}

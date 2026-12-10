@@ -1460,13 +1460,28 @@ test('Regresi Batch 4 (#2 pesan file .txt & >5MB spesifik, #3 status pemeriksaan
   assert.equal(txtCheck.reason, 'unsupported_format');
   assert.match(txtCheck.error, /Format berkas tidak didukung \(\.txt\)/i);
 
-  // #2: Berkas PDF 5,12 MB ditolak dengan pesan spesifik menyebut ukuran & batas 5 MB
+  // #2 & Persyaratan #3: Berkas PDF > 2 MB (2,15 MB & 5,12 MB) ditolak dengan pesan menyebut kapasitas maksimal 2 MB + opsi Tautan (Link) Dokumen
+  const over2MbBytes = Math.round(2.15 * 1024 * 1024);
+  const over2Check = validateEvidenceFileSelection({ name: 'dokumen-2mb-lebih.pdf', type: 'application/pdf', size: over2MbBytes });
+  assert.equal(over2Check.valid, false);
+  assert.equal(over2Check.reason, 'oversize');
+  assert.match(over2Check.error, /2,15 MB/);
+  assert.match(over2Check.error, /kapasitas maksimal 2 MB/i);
+  assert.match(over2Check.error, /Tautan \(Link\) Dokumen/i);
+
   const bigPdfBytes = Math.round(5.12 * 1024 * 1024);
   const oversizeCheck = validateEvidenceFileSelection({ name: 'lampiran-besar.pdf', type: 'application/pdf', size: bigPdfBytes });
   assert.equal(oversizeCheck.valid, false);
   assert.equal(oversizeCheck.reason, 'oversize');
   assert.match(oversizeCheck.error, /5,12 MB/);
-  assert.match(oversizeCheck.error, /melebihi batas maksimum 5 MB/i);
+  assert.match(oversizeCheck.error, /kapasitas maksimal 2 MB/i);
+
+  // Tepat 2 MB (2 * 1024 * 1024 byte) masih diterima, 2 MB + 1 byte ditolak
+  const exact2Mb = validateEvidenceFileSelection({ name: 'pas-2mb.pdf', type: 'application/pdf', size: 2 * 1024 * 1024 });
+  assert.equal(exact2Mb.valid, true);
+  const exact2MbPlusOne = validateEvidenceFileSelection({ name: 'lebih-1byte.pdf', type: 'application/pdf', size: 2 * 1024 * 1024 + 1 });
+  assert.equal(exact2MbPlusOne.valid, false);
+  assert.equal(exact2MbPlusOne.reason, 'oversize');
 
   // #2: Berkas PDF valid 1,2 MB lolos
   const okPdf = validateEvidenceFileSelection({ name: 'sk-valid.pdf', type: 'application/pdf', size: 1200000 });
@@ -1856,4 +1871,174 @@ test('Regresi Batch 8 (#4 U2 progressPercent=0 saat rekap dikunci & SPI self-sub
   assert.equal(removed, true, '#11e: removeKpiFormsForDeletedPeriod harus cocok lewat periodId meski label berubah');
   assert.equal(store.readKpiWorkflow().forms.some((f) => f.id === customForm.id), false);
   assert.ok(memory.size > 0);
+});
+
+test('Persyaratan #3 & #6: Formula Engine (AVERAGE/COUNT/AND/OR/IFERROR/Unicode), Merge & Unmerge Multi-Kolom, serta Isolasi Tabel Dinamis Multi-Periode (2026 vs 2027)', async () => {
+  const { evaluateKpiFormula } = await import('../src/features/kpi/formulaEngine.js');
+  const { normalizeKpiTableConfig, normalizeKpiSections, DEFAULT_KPI_COLUMN_HEADERS } = await import(schemaUrl);
+
+  // 1. Uji Formula Engine: AVERAGE, COUNT, AND, OR, IFERROR, operator Unicode (≤ ≥ ≠ −)
+  const cells = { E3: 80, E4: 90, E5: 100, G3: 90 };
+  assert.equal(evaluateKpiFormula('AVERAGE(E3:E5)', { cells }).value, 90);
+  assert.equal(evaluateKpiFormula('COUNT(E3:E5)', { cells }).value, 3);
+  assert.equal(evaluateKpiFormula('IF(AND(E3≥80; E4≤95); 100; 0)', { cells }).value, 100);
+  assert.equal(evaluateKpiFormula('IF(OR(E3≠80; E5≥100); 75; 0)', { cells }).value, 75);
+  assert.equal(evaluateKpiFormula('IFERROR(E3/0; 12)', { cells }).value, 12);
+  assert.equal(evaluateKpiFormula('100 − 25', { cells }).value, 75);
+
+  // 2. Uji normalizeKpiTableConfig (judul kolom fleksibel tetap menjaga struktur A..K)
+  const customCfg = normalizeKpiTableConfig({
+    columnHeaders: { B: 'Sasaran Strategis 2027', K: 'Nilai Akhir' },
+  });
+  assert.equal(customCfg.columnHeaders.B, 'Sasaran Strategis 2027');
+  assert.equal(customCfg.columnHeaders.K, 'Nilai Akhir');
+  assert.equal(customCfg.columnHeaders.A, DEFAULT_KPI_COLUMN_HEADERS.A);
+  assert.equal(customCfg.columnHeaders.I, DEFAULT_KPI_COLUMN_HEADERS.I);
+
+  // 3. Uji Merge Cell & Batal Merge Cell multi-kolom (A, B, C, F, G)
+  const sampleSections = [
+    {
+      code: 'A',
+      title: 'Perspektif Uji Dinamis',
+      totalWeight: 20,
+      isPenaltySection: false,
+      items: [
+        {
+          id: 'UJI_1',
+          no: '1a',
+          indikator: 'Indikator Induk',
+          pics: ['BAKT'],
+          bobot: 10,
+          targetNum: 100,
+          satuan: '%',
+          calcType: 'direct_ratio',
+          subrows: [{ key: 'uji_1_v1', label: 'Realisasi 1' }],
+        },
+        {
+          id: 'UJI_2',
+          no: '1b',
+          indikator: 'Indikator Induk',
+          pics: ['BAKT'],
+          bobot: 10,
+          targetNum: 100,
+          satuan: '%',
+          calcType: 'direct_ratio',
+          mergedUpCols: ['A', 'B', 'C', 'F', 'G'],
+          subrows: [{ key: 'uji_2_v1', label: 'Realisasi 2' }, { key: 'uji_2_v2', label: 'Total 2', isDenominator: true }],
+        },
+      ],
+    },
+  ];
+  const mergedNorm = normalizeKpiSections(sampleSections);
+  const firstItem = mergedNorm[0].items[0];
+  const secondItem = mergedNorm[0].items[1];
+  assert.equal(firstItem.colRowSpans.A, 3, 'Span kolom A harus mencakup item 1 (1 subrow) + item 2 (2 subrow) = 3');
+  assert.equal(firstItem.colRowSpans.B, 3);
+  assert.equal(firstItem.colRowSpans.C, 3);
+  assert.equal(firstItem.colRowSpans.F, 3);
+  assert.equal(firstItem.colRowSpans.G, 3);
+  assert.equal(secondItem.hideExcelNo, true);
+  assert.equal(secondItem.hideIndikatorCell, true);
+  assert.ok(secondItem.mergedUpCols.includes('C'));
+
+  // Batal Merge Cell (Unmerge) -> span kembali ke jumlah subrow masing-masing
+  const unmergedInput = mergedNorm.map((sec) => ({
+    ...sec,
+    items: sec.items.map((it) => ({ ...it, hideExcelNo: false, hideIndikatorCell: false, mergedUpCols: [] })),
+  }));
+  const unmergedNorm = normalizeKpiSections(unmergedInput);
+  assert.equal(unmergedNorm[0].items[0].colRowSpans.A, 1);
+  assert.equal(unmergedNorm[0].items[0].colRowSpans.C, 1);
+  assert.equal(unmergedNorm[0].items[1].hideExcelNo, false);
+  assert.deepEqual(unmergedNorm[0].items[1].mergedUpCols, []);
+
+  // 4. Uji Isolasi Multi-Periode (2026 vs 2027) tanpa merusak data 2026
+  memory.clear();
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin KPI', role: 'superadmin_prp', status: 'Aktif' };
+  const baktUser = { email: 'bakt@itpln.ac.id', name: 'Biro Akuntansi', unit: 'BAKT', role: 'kpi_only', status: 'Aktif', picCodes: ['BAKT'] };
+  const form2026 = store.syncPeriodMasterTable(sampleSections, {
+    period: '2026',
+    periodId: 'PER-2026',
+    periodLabel: 'Periode Evaluasi KPI 2026',
+    actor: adminUser,
+    openPeriod: true,
+    tableConfig: { columnHeaders: { B: 'Indikator 2026' } },
+  });
+  // 5. Uji addUnitEvidence menolak file > 2 MB secara eksplisit sebelum submit mengunci bukti
+  assert.throws(
+    () => store.addUnitEvidence(form2026.id, baktUser, {
+      indicatorId: 'UJI_1',
+      kind: 'file',
+      label: 'Berkas Terlalu Besar',
+      fileName: 'terlalu-besar.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 2 * 1024 * 1024 + 512,
+      dataUrl: 'data:application/pdf;base64,JVBERi0xLjQ=',
+    }),
+    /kapasitas maksimal 2 MB/i,
+  );
+
+  store.addUnitEvidence(form2026.id, baktUser, {
+    indicatorId: 'UJI_1',
+    kind: 'link',
+    label: 'Dokumen Uji 1',
+    url: 'https://drive.google.com/file/d/uji-1',
+  });
+  store.addUnitEvidence(form2026.id, baktUser, {
+    indicatorId: 'UJI_2',
+    kind: 'link',
+    label: 'Dokumen Uji 2',
+    url: 'https://drive.google.com/file/d/uji-2',
+  });
+  store.submitUnitKpi(form2026.id, baktUser, { uji_1_v1: '95', uji_2_v1: '80', uji_2_v2: '100' });
+
+  // syncActiveKpiFormSections untuk 2027 sebelum form 2027 dibuat TIDAK boleh menimpa 2026
+  const prematureSync = store.syncActiveKpiFormSections(unmergedNorm, {
+    period: '2027',
+    actor: adminUser.email,
+    tableConfig: customCfg,
+  });
+  assert.equal(prematureSync, null, 'Sync untuk periode 2027 yang belum dibuat tidak boleh menimpa form 2026');
+  assert.equal(store.getFormForPeriod('2026')?.tableConfig?.columnHeaders?.B, 'Indikator 2026');
+
+  // Buat periode 2027 dengan struktur & header berbeda; data & kiriman 2026 wajib utuh 100%
+  const sections2027 = [
+    ...unmergedNorm,
+    {
+      code: 'B',
+      title: 'Perspektif Khusus 2027',
+      totalWeight: 80,
+      isPenaltySection: false,
+      items: [
+        {
+          id: 'B2027_1',
+          no: '1',
+          indikator: 'Indikator Baru Tahun 2027',
+          pics: ['BAKT'],
+          bobot: 80,
+          targetNum: 100,
+          satuan: '%',
+          calcType: 'direct_ratio',
+          subrows: [{ key: 'b2027_1_v1', label: 'Capaian 2027' }],
+        },
+      ],
+    },
+  ];
+  const form2027 = store.syncPeriodMasterTable(sections2027, {
+    period: '2027',
+    periodId: 'PER-2027',
+    periodLabel: 'Periode Evaluasi KPI 2027',
+    actor: adminUser,
+    openPeriod: false,
+    lockPreviousPeriods: false,
+    tableConfig: customCfg,
+  });
+  assert.ok(form2027 && form2027.id !== form2026.id);
+  const reloaded2026 = store.getFormForPeriod('2026');
+  const reloaded2027 = store.getFormForPeriod('2027');
+  assert.equal(reloaded2026.sections.length, 1, 'Struktur tabel 2026 wajib tetap 1 perspektif');
+  assert.equal(reloaded2026.tableConfig.columnHeaders.B, 'Indikator 2026', 'Header 2026 tidak boleh berubah');
+  assert.equal(store.readUnitSubmission(form2026.id, baktUser.email)?.values?.uji_1_v1, '95', 'Kiriman BAKT 2026 wajib tetap utuh');
+  assert.equal(reloaded2027.sections.length, 2, 'Struktur tabel 2027 memiliki 2 perspektif dinamis');
+  assert.equal(reloaded2027.tableConfig.columnHeaders.B, 'Sasaran Strategis 2027');
 });

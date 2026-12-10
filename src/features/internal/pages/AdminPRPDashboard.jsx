@@ -23,6 +23,7 @@ import {
   Users,
 } from 'lucide-react';
 import { readMergedUsers } from '../../auth/authAccounts';
+import { useAuth } from '../../auth/hooks/useAuth';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
 import { readAudit, readSystemConfig } from '../adminStore';
 import { readNotifications, subscribeNotifications } from '../notificationStore';
@@ -78,14 +79,18 @@ function LiveClock() {
   return <span>JAKARTA {clock} WIB</span>;
 }
 
-export default function AdminPRPDashboard() {
+export default function AdminPRPDashboard({ executiveOnly = false } = {}) {
+  const { currentUser } = useAuth();
+  const isPimpinanView = Boolean(executiveOnly || currentUser?.role === 'pimpinan');
   const pageRef = useRef(null);
   const [tick, refresh] = useState(0);
   const [exportStatus, setExportStatus] = useState(null);
 
   useEffect(() => {
-    const sections = readPublishedKpiConfig()?.sections || normalizeKpiSections(KPI_SECTIONS_CONFIG);
-    ensureDefaultKpiDistribution(sections, '2026', { silent: true });
+    if (!isPimpinanView) {
+      const sections = readPublishedKpiConfig()?.sections || normalizeKpiSections(KPI_SECTIONS_CONFIG);
+      ensureDefaultKpiDistribution(sections, '2026', { silent: true });
+    }
     const RELEVANT_KEYS = new Set([
       'prp_kpi_distribution_v1',
       'prp_kpi_config',
@@ -114,7 +119,7 @@ export default function AdminPRPDashboard() {
       window.removeEventListener('storage', onStorage);
       offNotif();
     };
-  }, []);
+  }, [isPimpinanView]);
 
   const kpiPeriods = useMemo(() => {
     void tick;
@@ -128,6 +133,7 @@ export default function AdminPRPDashboard() {
 
   const [userSelectedPeriod, setUserSelectedPeriod] = useState('');
   const [perspectiveFilter, setPerspectiveFilter] = useState('ALL');
+  const [statusTierFilter, setStatusTierFilter] = useState('ALL');
   const [showIndicatorRows, setShowIndicatorRows] = useState(true);
 
   const selectedPeriodId = useMemo(() => {
@@ -171,6 +177,83 @@ export default function AdminPRPDashboard() {
     const fallbackSections =
       readPublishedKpiConfig()?.sections || normalizeKpiSections(KPI_SECTIONS_CONFIG);
     const periodForm = getFormForPeriod(selectedPeriodId, currentWorkflow, { fallbackToLatest: false });
+
+    // Jalur snapshot server khusus Pimpinan (tanpa detail angka realisasi mentah maupun berkas eviden)
+    if (periodForm?.executiveSnapshot && Array.isArray(periodForm.executiveSnapshot.perspectiveSummaries)) {
+      const snap = periodForm.executiveSnapshot;
+      const perspectiveSummaries = snap.perspectiveSummaries.map((sec) => {
+        const rows = (sec.rows || []).map((row) => {
+          const isFilled = Boolean(row.isFilled && row.ratioPercent !== null && Number.isFinite(Number(row.ratioPercent)));
+          const ratioNum = isFilled ? Number(row.ratioPercent) : null;
+          const meta = isFilled
+            ? getKpiAchievementMeta(ratioNum, { isPenaltySection: Boolean(sec.isPenaltySection) })
+            : { tier: 'empty', label: 'Belum Diisi', color: '#475569' };
+          return {
+            ...row,
+            excelCoord: '-',
+            targetNum: 0,
+            targetLabel: '-',
+            actualDisplay: '-',
+            primaryNumericActual: 0,
+            ratioPercent: ratioNum,
+            weightedScore: Number(row.weightedScore) || 0,
+            isFilled,
+            meta,
+          };
+        });
+        const avgRatio = sec.avgRatio !== null && sec.avgRatio !== undefined && Number.isFinite(Number(sec.avgRatio))
+          ? Number(sec.avgRatio)
+          : null;
+        return {
+          ...sec,
+          avgRatio,
+          avgMeta: avgRatio !== null
+            ? getKpiAchievementMeta(avgRatio, { isPenaltySection: Boolean(sec.isPenaltySection) })
+            : null,
+          rows,
+        };
+      });
+      const allRows = perspectiveSummaries.flatMap((s) => s.rows);
+      const filledRows = allRows.filter((r) => r.isFilled && r.ratioPercent !== null);
+      const avgRatioPercent = snap.avgRatioPercent !== null && snap.avgRatioPercent !== undefined && Number.isFinite(Number(snap.avgRatioPercent))
+        ? Number(snap.avgRatioPercent)
+        : null;
+      const baseRows = perspectiveFilter === 'ALL'
+        ? allRows
+        : allRows.filter((r) => String(r.sectionId) === String(perspectiveFilter));
+      const filteredRows = statusTierFilter === 'ALL'
+        ? baseRows
+        : baseRows.filter((r) => r.meta?.tier === statusTierFilter);
+      return {
+        hasSnapshot: true,
+        renbangExplicitlyLocked: Boolean(periodForm?.renbangExplicitlyLocked),
+        formVersion: periodForm?.version || null,
+        sections: Array.isArray(periodForm.sections) ? periodForm.sections : fallbackSections,
+        board: { values: {}, notes: {}, evidenceByItem: {}, unitStatuses: [] },
+        contributingUnitCount: Number(snap.contributingUnitCount) || 0,
+        institutionScore: Number(snap.institutionScore) || 0,
+        positiveScore: Number(snap.positiveScore) || 0,
+        penaltyScore: Number(snap.penaltyScore) || 0,
+        totalWeightPositive: Number(snap.totalWeightPositive) || 100,
+        totalIndicators: allRows.length,
+        filledCount: filledRows.length,
+        greenCount: filledRows.filter((r) => r.meta.tier === 'green').length,
+        yellowCount: filledRows.filter((r) => r.meta.tier === 'yellow').length,
+        redCount: filledRows.filter((r) => r.meta.tier === 'red').length,
+        belowTargetCount: filledRows.filter((r) => r.ratioPercent < 100).length,
+        belowTargetCoreCount: filledRows.filter((r) => !r.isPenaltySection && r.ratioPercent < 100).length,
+        belowTargetPenaltyCount: filledRows.filter((r) => r.isPenaltySection && r.ratioPercent < 100).length,
+        emptyCount: allRows.length - filledRows.length,
+        totalActualSum: 0,
+        totalTargetSum: 0,
+        avgRatioPercent,
+        avgMeta: avgRatioPercent !== null ? getKpiAchievementMeta(avgRatioPercent) : null,
+        perspectiveSummaries,
+        allRows,
+        filteredRows,
+      };
+    }
+
     const sections = periodForm?.sections?.length
       ? normalizeKpiSections(periodForm.sections)
       : fallbackSections;
@@ -317,12 +400,16 @@ export default function AdminPRPDashboard() {
       avgMeta: avgRatioPercent !== null ? getKpiAchievementMeta(avgRatioPercent) : null,
       perspectiveSummaries,
       allRows,
-      filteredRows:
-        perspectiveFilter === 'ALL'
+      filteredRows: (() => {
+        const byPersp = perspectiveFilter === 'ALL'
           ? allRows
-          : allRows.filter((r) => String(r.sectionId) === String(perspectiveFilter)),
+          : allRows.filter((r) => String(r.sectionId) === String(perspectiveFilter));
+        return statusTierFilter === 'ALL'
+          ? byPersp
+          : byPersp.filter((r) => r.meta?.tier === statusTierFilter);
+      })(),
     };
-  }, [selectedPeriodId, perspectiveFilter, tick]);
+  }, [selectedPeriodId, perspectiveFilter, statusTierFilter, tick]);
 
   const controlLedger = [
     {
@@ -348,7 +435,7 @@ export default function AdminPRPDashboard() {
       code: 'AUTH.USR',
       label: 'Akun Portal KPI Terdaftar',
       value: users.length,
-      meta: `${active} aktif · Admin, SPI, & Unit Kerja`,
+      meta: `${active} aktif · Admin, Pimpinan, SPI, & Unit`,
       to: '/internal/users',
     },
     {
@@ -836,7 +923,11 @@ export default function AdminPRPDashboard() {
       {/* Top System Metadata Strip: Information as plain bold thematic text */}
       <div className="prp-meta-strip">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
-          <strong style={{ color: '#094E68', fontWeight: 800 }}>DASHBOARD EKSEKUTIF KPI · OTORITAS ADMIN</strong>
+          <strong style={{ color: '#094E68', fontWeight: 800 }}>
+            {isPimpinanView
+              ? `DASHBOARD EKSEKUTIF KPI · PEMANTAUAN PIMPINAN (${currentUser?.shortName || currentUser?.name || 'REKTORAT'})`
+              : 'DASHBOARD EKSEKUTIF KPI · OTORITAS ADMIN'}
+          </strong>
           <span>·</span>
           <span>SIKLUS AKTIF {activePeriodLabel}</span>
           {sysConfig.maintenanceMode && (
@@ -848,7 +939,9 @@ export default function AdminPRPDashboard() {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
           <LiveClock />
-          <strong style={{ color: '#166534', fontWeight: 800 }}>STATUS: ADMIN</strong>
+          <strong style={{ color: isPimpinanView ? '#094E68' : '#166534', fontWeight: 800 }}>
+            {isPimpinanView ? 'STATUS: HANYA LIHAT (VIEW-ONLY)' : 'STATUS: ADMIN'}
+          </strong>
         </div>
       </div>
 
@@ -866,10 +959,13 @@ export default function AdminPRPDashboard() {
             </span>
           </h1>
           <p className="prp-mast-lede prp-mast-sub">
-            Pemantauan terpusat seluruh indikator KPI unit kerja Institut Teknologi PLN, status pengesahan ke SPI, penanda indikator di bawah standar 100% (Perlu Evaluasi), serta ekspor dokumen laporan PDF dan Excel.
+            {isPimpinanView
+              ? `Pemantauan eksekutif bagi ${currentUser?.name || 'Jajaran Pimpinan / Rektorat'} untuk melihat skor institusi, progres capaian per perspektif, serta status indikator Hijau, Kuning, dan Merah secara langsung tanpa rincian isian maupun berkas eviden.`
+              : 'Pemantauan terpusat seluruh indikator KPI unit kerja Institut Teknologi PLN, status pengesahan ke SPI, penanda indikator di bawah standar 100% (Perlu Evaluasi), serta ekspor dokumen laporan PDF dan Excel.'}
           </p>
         </div>
 
+        {!isPimpinanView && (
         <div className="prp-mast-sub" style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
           <button
             type="button"
@@ -962,6 +1058,7 @@ export default function AdminPRPDashboard() {
             <span>Desainer KPI</span>
           </Link>
         </div>
+        )}
       </div>
 
       {exportStatus && (
@@ -1046,6 +1143,24 @@ export default function AdminPRPDashboard() {
                     {sec.code}. {sec.title}
                   </option>
                 ))}
+              </select>
+            </label>
+
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
+              <span>Status Warna:</span>
+              <select
+                name="exec_status_tier_filter"
+                aria-label="Filter Status Warna Indikator KPI"
+                className="ent-select"
+                style={{ minHeight: '44px', minWidth: '165px', fontWeight: 700 }}
+                value={statusTierFilter}
+                onChange={(e) => setStatusTierFilter(e.target.value)}
+              >
+                <option value="ALL">Semua Status</option>
+                <option value="green">Hijau (&gt;= 100%)</option>
+                <option value="yellow">Kuning (90% - 99%)</option>
+                <option value="red">Merah (&lt; 90%)</option>
+                <option value="empty">Belum Diisi</option>
               </select>
             </label>
 
@@ -1175,7 +1290,7 @@ export default function AdminPRPDashboard() {
 
           <div className="prp-exec-kpi-card">
             <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.07em' }}>
-              03 · TOTAL ANGKA &amp; CAKUPAN
+              {isPimpinanView ? '03 · PROGRES KETERISIAN INDIKATOR' : '03 · TOTAL ANGKA & CAKUPAN'}
             </span>
             <div>
               <strong style={{ fontFamily: 'Outfit, sans-serif', fontSize: '2.35rem', fontWeight: 800, color: '#094E68', letterSpacing: '-0.04em', fontVariantNumeric: 'tabular-nums' }}>
@@ -1186,8 +1301,22 @@ export default function AdminPRPDashboard() {
               </span>
             </div>
             <div style={{ fontSize: '0.75rem', color: '#334155', lineHeight: 1.45 }}>
-              Total angka realisasi: <strong>{formatIndonesianNumber(execDashboard.totalActualSum, 2)}</strong> ·{' '}
-              <strong>{execDashboard.contributingUnitCount}</strong> unit kerja melapor
+              {isPimpinanView ? (
+                <>
+                  Progres keterisian:{' '}
+                  <strong>
+                    {execDashboard.totalIndicators > 0
+                      ? `${formatIndonesianNumber((execDashboard.filledCount / execDashboard.totalIndicators) * 100, 1)}%`
+                      : '0%'}
+                  </strong>{' '}
+                  · <strong>{execDashboard.contributingUnitCount}</strong> unit kerja melapor
+                </>
+              ) : (
+                <>
+                  Total angka realisasi: <strong>{formatIndonesianNumber(execDashboard.totalActualSum, 2)}</strong> ·{' '}
+                  <strong>{execDashboard.contributingUnitCount}</strong> unit kerja melapor
+                </>
+              )}
             </div>
           </div>
 
@@ -1328,24 +1457,49 @@ export default function AdminPRPDashboard() {
             <table className="prp-exec-table">
               <thead>
                 <tr>
-                  <th>Kode / Sel</th>
+                  <th>{isPimpinanView ? 'Kode' : 'Kode / Sel'}</th>
                   <th>Indikator Kinerja</th>
                   <th>PIC Utama &amp; Co-PIC</th>
                   <th style={{ textAlign: 'right' }}>Bobot / Penalti</th>
-                  <th style={{ textAlign: 'right' }}>Target</th>
-                  <th style={{ textAlign: 'right' }}>Angka Realisasi</th>
-                  <th style={{ textAlign: 'right' }}>Capaian Riil (%)</th>
+                  {!isPimpinanView && <th style={{ textAlign: 'right' }}>Target</th>}
+                  {!isPimpinanView && <th style={{ textAlign: 'right' }}>Angka Realisasi</th>}
+                  <th style={{ textAlign: 'right' }}>Capaian (%)</th>
+                  {isPimpinanView && <th>Status Warna</th>}
                   <th style={{ textAlign: 'right' }}>Skor / Penalti</th>
                 </tr>
               </thead>
               <tbody>
-                {execDashboard.filteredRows.map((row) => (
+                {execDashboard.filteredRows.map((row) => {
+                  const tierBg = row.meta.tier === 'green'
+                    ? '#ECFDF5'
+                    : row.meta.tier === 'yellow'
+                      ? '#FFFBEB'
+                      : row.meta.tier === 'red'
+                        ? '#FEF2F2'
+                        : '#F1F5F9';
+                  const tierBorder = row.meta.tier === 'green'
+                    ? '#86EFAC'
+                    : row.meta.tier === 'yellow'
+                      ? '#FCD34D'
+                      : row.meta.tier === 'red'
+                        ? '#FCA5A5'
+                        : '#CBD5E1';
+                  const tierLabel = row.meta.tier === 'green'
+                    ? 'HIJAU · TERCAPAI'
+                    : row.meta.tier === 'yellow'
+                      ? 'KUNING · PERHATIAN'
+                      : row.meta.tier === 'red'
+                        ? 'MERAH · DI BAWAH TARGET'
+                        : 'BELUM DIISI';
+                  return (
                   <tr key={row.id}>
                     <td style={{ fontFamily: 'var(--ent-mono)', fontWeight: 800, color: '#094E68', whiteSpace: 'nowrap' }}>
                       <div>{row.code}</div>
-                      <span style={{ fontSize: '0.64rem', color: '#475569', fontWeight: 700 }}>
-                        {row.excelCoord === '-' ? '-' : `[${row.excelCoord}]`}
-                      </span>
+                      {!isPimpinanView && (
+                        <span style={{ fontSize: '0.64rem', color: '#475569', fontWeight: 700 }}>
+                          {row.excelCoord === '-' ? '-' : `[${row.excelCoord}]`}
+                        </span>
+                      )}
                     </td>
                     <td style={{ minWidth: '240px', fontWeight: 600, lineHeight: 1.45 }}>
                       {row.indikator}
@@ -1365,12 +1519,16 @@ export default function AdminPRPDashboard() {
                         ? `Maks. ${formatIndonesianNumber(row.bobot, 2)}`
                         : formatIndonesianNumber(row.bobot, 2)}
                     </td>
-                    <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-                      {row.targetLabel}
-                    </td>
-                    <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
-                      {row.actualDisplay}
-                    </td>
+                    {!isPimpinanView && (
+                      <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                        {row.targetLabel}
+                      </td>
+                    )}
+                    {!isPimpinanView && (
+                      <td style={{ textAlign: 'right', fontFamily: 'var(--ent-mono)', fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                        {row.actualDisplay}
+                      </td>
+                    )}
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <strong
                         style={{
@@ -1384,10 +1542,43 @@ export default function AdminPRPDashboard() {
                       >
                         {row.ratioPercent !== null ? `${formatIndonesianNumber(row.ratioPercent, 2)}%` : '-'}
                       </strong>
-                      <span style={{ fontSize: '0.66rem', fontWeight: 800, color: row.meta.color }}>
-                        {row.meta.label}
-                      </span>
+                      {!isPimpinanView && (
+                        <span style={{ fontSize: '0.66rem', fontWeight: 800, color: row.meta.color }}>
+                          {row.meta.label}
+                        </span>
+                      )}
                     </td>
+                    {isPimpinanView && (
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.35rem',
+                            padding: '0.22rem 0.55rem',
+                            borderRadius: '999px',
+                            background: tierBg,
+                            border: `1px solid ${tierBorder}`,
+                            color: row.meta.color,
+                            fontFamily: 'var(--ent-mono)',
+                            fontSize: '0.64rem',
+                            fontWeight: 800,
+                            letterSpacing: '0.03em',
+                          }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: '7px',
+                              height: '7px',
+                              borderRadius: '50%',
+                              background: row.meta.color,
+                            }}
+                          />
+                          {tierLabel}
+                        </span>
+                      </td>
+                    )}
                     <td
                       style={{
                         textAlign: 'right',
@@ -1405,7 +1596,8 @@ export default function AdminPRPDashboard() {
                         : formatIndonesianNumber(row.weightedScore, 2)}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </HorizontalTableViewport>
@@ -1489,7 +1681,9 @@ export default function AdminPRPDashboard() {
         )}
       </div>
 
-      {/* Operational Control Ledger */}
+      {/* Operational Control Ledger & Lower Governance Panels (Khusus Admin, tersembunyi pada akun Pimpinan) */}
+      {!isPimpinanView && (
+      <>
       <div className="prp-ledger-grid exec-anim-block">
         {controlLedger.map((item) => (
           <Link className="prp-ledger-cell" key={item.idx} to={item.to}>
@@ -1642,6 +1836,8 @@ export default function AdminPRPDashboard() {
           </div>
         </div>
       </div>
+      </>
+      )}
     </section>
   );
 }

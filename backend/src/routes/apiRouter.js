@@ -286,6 +286,19 @@ function sanitizeStoresAndMetaForCaller(rawStores = {}, rawMeta = {}, caller = n
       });
     }
   }
+  if (caller?.role === 'pimpinan') {
+    delete safeStores.prp_users;
+    delete safeMeta.prp_users;
+    delete safeStores.prp_notifications_v1;
+    delete safeMeta.prp_notifications_v1;
+    delete safeStores.prp_email_outbox_v1;
+    delete safeMeta.prp_email_outbox_v1;
+    delete safeStores.prp_spi_audit_v1;
+    delete safeMeta.prp_spi_audit_v1;
+    delete safeStores.prp_kpi_config;
+    delete safeMeta.prp_kpi_config;
+    return { stores: safeStores, meta: safeMeta };
+  }
   if (caller && ['superadmin_prp', 'spi'].includes(caller.role)) {
     safeStores.prp_spi_audit_v1 = readSpiAuditRecords();
   } else {
@@ -698,7 +711,11 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
   const filteredWorkflow = filterKpiWorkflowForCaller(rawWorkflow, caller);
   const forms = Array.isArray(filteredWorkflow?.forms) ? filteredWorkflow.forms : [];
   const requestedPeriod = String(params.period || '2026').trim();
-  const targetForm = forms.find((f) => String(f?.period || '').trim() === requestedPeriod || String(f?.id || '') === requestedPeriod)
+  const targetForm = forms.find(
+    (f) => doesServerFormMatchPeriodObj(f, { id: requestedPeriod, label: requestedPeriod })
+      || String(f?.period || '').trim() === requestedPeriod
+      || String(f?.id || '') === requestedPeriod,
+  )
     || forms[forms.length - 1]
     || null;
 
@@ -932,6 +949,9 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
         spiStatusCode,
         spiStatusLabel,
         spiAuditNote: String(spiItemAudit?.auditNote || '').trim(),
+        hideExcelNo: Boolean(item.hideExcelNo),
+        hideIndikatorCell: Boolean(item.hideIndikatorCell),
+        mergedUpCols: Array.isArray(item.mergedUpCols) ? item.mergedUpCols : [],
         evidences: enrichedEvidences,
       });
     });
@@ -959,6 +979,28 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
 
   const sysCfgForReport = readKvStore('prp_system_config', {}).value || {};
   const institutionName = String(sysCfgForReport.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN';
+  const printNow = new Date();
+  const printedDate = printNow.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Jakarta',
+  });
+  const printedTime = `${printNow.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Jakarta',
+  }).replace(/:/g, '.')} WIB`;
+  const callerRoleTag = caller.role === 'superadmin_prp'
+    ? 'Admin'
+    : caller.role === 'spi'
+      ? 'SPI'
+      : caller.role === 'pimpinan'
+        ? (caller.shortName || 'Pimpinan')
+        : (caller.shortName || caller.picCodes?.[0] || caller.role.toUpperCase());
+  const printedBy = `${caller.name || caller.email} (${callerRoleTag})`;
 
   return {
     institution: `${institutionName.toUpperCase()} - PERFORMA ITPLN`,
@@ -971,8 +1013,11 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
     scopeLabel: (caller.role === 'superadmin_prp' && params.scopeLabel)
       ? String(params.scopeLabel).slice(0, 120)
       : defaultScopeLabel,
-    generatedBy: `${caller.name || caller.email} (${caller.role === 'superadmin_prp' ? 'Admin' : caller.role.toUpperCase()})`,
-    generatedAt: new Date().toLocaleString('id-ID'),
+    generatedBy: printedBy,
+    generatedAt: `${printedDate}, ${printedTime}`,
+    printedBy,
+    printedDate,
+    printedTime,
     approvalStatus,
     totalScore,
     maxPositiveScore,
@@ -980,6 +1025,8 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
     filledIndicatorCount,
     totalIndicatorCount,
     avgRatioPercent,
+    columnHeaders: targetForm?.tableConfig?.columnHeaders || null,
+    customMerges: targetForm?.tableConfig?.customMerges || [],
     rows: reportRows,
   };
 }
@@ -1765,15 +1812,20 @@ export async function handleApiRequest(req, res) {
       }
       const broadcasts = listBroadcastsForUser(caller);
       const rawAudit = listAuditLogs(500);
-      const audit = ['superadmin_prp', 'spi'].includes(caller.role)
-        ? rawAudit
-        : rawAudit.filter((entry) => String(entry.actor || '').toLowerCase() === caller.email.toLowerCase());
+      const audit = caller.role === 'pimpinan'
+        ? []
+        : ['superadmin_prp', 'spi'].includes(caller.role)
+          ? rawAudit
+          : rawAudit.filter((entry) => String(entry.actor || '').toLowerCase() === caller.email.toLowerCase());
+      const safeUsersList = caller.role === 'pimpinan'
+        ? users.filter((u) => String(u.email || '').toLowerCase() === caller.email.toLowerCase())
+        : users;
       sendJson(res, 200, {
         ok: true,
         authenticatedAs: { email: caller.email, role: caller.role, picCodes: caller.picCodes },
         stores: safeStores,
         meta: safeMeta,
-        users,
+        users: safeUsersList,
         broadcasts,
         audit,
         serverTime: new Date().toISOString(),
@@ -1845,8 +1897,13 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mencatat pengiriman email.' });
         return true;
       }
-      if (caller.role === 'spi') {
-        sendJson(res, 403, { ok: false, error: 'Akun Auditor SPI bersifat Hanya Lihat (Read-Only).' });
+      if (caller.role === 'spi' || caller.role === 'pimpinan') {
+        sendJson(res, 403, {
+          ok: false,
+          error: caller.role === 'pimpinan'
+            ? 'Akun Pimpinan bersifat Hanya Lihat (View-Only) pada Dashboard Eksekutif.'
+            : 'Akun Auditor SPI bersifat Hanya Lihat (Read-Only).',
+        });
         return true;
       }
       const body = (await readJsonBody(req)) || {};
@@ -2018,6 +2075,10 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk memverifikasi tautan bukti.' });
         return true;
       }
+      if (caller.role === 'pimpinan') {
+        sendJson(res, 403, { ok: false, error: 'Akun Pimpinan hanya mengakses ringkasan Dashboard Eksekutif tanpa pemeriksaan berkas eviden.' });
+        return true;
+      }
       const body = await readJsonBody(req);
       const rawRef = body?.fileUrl || body?.url || body?.dataUrl || '';
       const rawKind = body?.kind || (body?.fileId || body?.fileUrl || body?.dataUrl ? 'file' : 'link');
@@ -2162,6 +2223,10 @@ export async function handleApiRequest(req, res) {
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk melihat indeks folder bukti.' });
+        return true;
+      }
+      if (caller.role === 'pimpinan') {
+        sendJson(res, 403, { ok: false, error: 'Akun Pimpinan hanya memantau ringkasan Dashboard Eksekutif tanpa akses berkas eviden.' });
         return true;
       }
       const periodFilter = urlObj.searchParams.get('period') || '';
@@ -2324,6 +2389,10 @@ export async function handleApiRequest(req, res) {
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mengunduh arsip ZIP eviden.' });
+        return true;
+      }
+      if (caller.role === 'pimpinan') {
+        sendJson(res, 403, { ok: false, error: 'Akun Pimpinan hanya memantau ringkasan Dashboard Eksekutif tanpa unduhan berkas eviden.' });
         return true;
       }
       const reqFormId = String(urlObj.searchParams.get('formId') || '').trim();
@@ -2604,6 +2673,10 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mengunduh laporan PDF.' });
         return true;
       }
+      if (caller.role === 'pimpinan') {
+        sendJson(res, 403, { ok: false, error: 'Akun Pimpinan dibatasi pada pemantauan Dashboard Eksekutif tanpa rincian isian maupun berkas eviden.' });
+        return true;
+      }
       const body = req.method === 'POST' ? await readJsonBody(req) : {};
       const rawConfirmed = body?.confirmedOnly ?? urlObj.searchParams.get('confirmedOnly');
       const confirmedOnly = rawConfirmed === true || rawConfirmed === 'true' || rawConfirmed === '1';
@@ -2625,6 +2698,7 @@ export async function handleApiRequest(req, res) {
             scopeLabel: body.scopeLabel || body.unitLabel || serverBuilt.scopeLabel,
             approvalStatus: body.approvalStatus || serverBuilt.approvalStatus,
             totalScore: body.totalScore ?? serverBuilt.totalScore,
+            ...(body.columnHeaders ? { columnHeaders: body.columnHeaders } : {}),
             rows: enrichReportRowsWithServerEvidence(body.rows, serverBuilt.rows, {
               reqOrigin,
               caller,
@@ -2661,6 +2735,10 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mengunduh laporan Excel.' });
         return true;
       }
+      if (caller.role === 'pimpinan') {
+        sendJson(res, 403, { ok: false, error: 'Akun Pimpinan dibatasi pada pemantauan Dashboard Eksekutif tanpa rincian isian maupun berkas eviden.' });
+        return true;
+      }
       const body = req.method === 'POST' ? await readJsonBody(req) : {};
       const rawConfirmed = body?.confirmedOnly ?? urlObj.searchParams.get('confirmedOnly');
       const confirmedOnly = rawConfirmed === true || rawConfirmed === 'true' || rawConfirmed === '1';
@@ -2682,6 +2760,7 @@ export async function handleApiRequest(req, res) {
             scopeLabel: body.scopeLabel || body.unitLabel || serverBuilt.scopeLabel,
             approvalStatus: body.approvalStatus || serverBuilt.approvalStatus,
             totalScore: body.totalScore ?? serverBuilt.totalScore,
+            ...(body.columnHeaders ? { columnHeaders: body.columnHeaders } : {}),
             rows: enrichReportRowsWithServerEvidence(body.rows, serverBuilt.rows, {
               reqOrigin,
               caller,
@@ -3231,6 +3310,20 @@ export async function handleApiRequest(req, res) {
       const body = await readJsonBody(req);
       const incomingStores = body.stores && typeof body.stores === 'object' ? body.stores : {};
 
+      if (caller.role === 'pimpinan') {
+        appendAuditLog(
+          'SECURITY_VIOLATION',
+          `Percobaan tulis data melalui sync/push oleh akun Pimpinan (${caller.email}) ditolak (Hanya Lihat).`,
+          caller.email,
+          ip,
+        );
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Akun Pimpinan / Rektorat bersifat ketat Hanya Lihat (View-Only) tanpa hak input atau ubah data.',
+        });
+        return true;
+      }
+
       // Akun SPI hanya diizinkan menyinkronkan input KPI mandiri milik spi@itpln.ac.id (bila memiliki picCodes SPI);
       // segala upaya mutasi notifikasi umum, email outbox, konfigurasi, atau data unit lain diblokir ketat (403 Read-Only).
       if (caller.role === 'spi') {
@@ -3505,7 +3598,15 @@ export async function handleApiRequest(req, res) {
             // Sinkronkan juga sections di prp_kpi_distribution_v1 apabila prp_kpi_config diperbarui dan tidak disertakan di request yang sama
             if (storeKey === 'prp_kpi_config' && Array.isArray(incomingVal?.sections) && !incomingStores.prp_kpi_distribution_v1) {
               const existingWorkflow = readKvStore('prp_kpi_distribution_v1', null).value;
-              const syncedWorkflow = syncActiveFormWithPublishedSections(existingWorkflow, incomingVal.sections, caller.email);
+              const syncedWorkflow = syncActiveFormWithPublishedSections(
+                existingWorkflow,
+                incomingVal.sections,
+                caller.email,
+                {
+                  period: incomingVal.period || '',
+                  tableConfig: incomingVal.tableConfig || null,
+                },
+              );
               if (syncedWorkflow) {
                 const wfRes = writeKvStore('prp_kpi_distribution_v1', syncedWorkflow, caller.email);
                 if (wfRes.changed && !updatedKeys.includes('prp_kpi_distribution_v1')) {
@@ -4209,12 +4310,32 @@ export async function handleApiRequest(req, res) {
       const rawPw = typeof userPayload.password === 'string' ? userPayload.password : '';
       const sysCfgForUsers = readKvStore('prp_system_config', {}).value || {};
       const minPwLen = Math.max(8, Math.min(64, Number(sysCfgForUsers.minimumPasswordLength) || 8));
-      const nextRole = ['superadmin_prp', 'kpi_only', 'dual', 'spi'].includes(userPayload.role) ? userPayload.role : (priorUser?.role || 'kpi_only');
+      const nextRole = ['superadmin_prp', 'pimpinan', 'kpi_only', 'dual', 'spi'].includes(userPayload.role) ? userPayload.role : (priorUser?.role || 'kpi_only');
       const nextStatus = userPayload.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
 
       if (targetEmail === caller.email.toLowerCase() && (nextRole !== 'superadmin_prp' || nextStatus !== 'Aktif')) {
         sendJson(res, 400, { ok: false, error: 'Peran atau status akun Superadmin sesi aktif sendiri tidak dapat diturunkan.' });
         return true;
+      }
+      // Aturan Tata Kelola Superadmin Tunggal: dilarang membuat atau mempromosikan akun Superadmin kedua
+      if (nextRole === 'superadmin_prp') {
+        const otherSuperadmins = listAllUsers().filter(
+          (u) => u.email.toLowerCase() !== targetEmail && u.role === 'superadmin_prp',
+        );
+        if (otherSuperadmins.length > 0) {
+          appendAuditLog(
+            'SECURITY_VIOLATION',
+            `Percobaan penambahan/promosi Superadmin ganda (${targetEmail}) ditolak sesuai aturan Superadmin tunggal.`,
+            caller.email,
+            ip,
+          );
+          sendJson(res, 409, {
+            ok: false,
+            code: 'SINGLE_SUPERADMIN_ONLY',
+            error: 'Aturan Tata Kelola: Akun Superadmin hanya boleh dimiliki satu pihak tunggal agar tidak terjadi bentrok data dan konfigurasi.',
+          });
+          return true;
+        }
       }
       if (priorUser?.role === 'superadmin_prp' && priorUser.status === 'Aktif' && (nextRole !== 'superadmin_prp' || nextStatus !== 'Aktif')) {
         const otherActiveAdmins = listAllUsers().filter(

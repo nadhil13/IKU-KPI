@@ -2289,6 +2289,9 @@ export default function KPISubmissionInbox({
                                 }}
                                 style={{ fontSize: '0.73rem', color: '#334155', width: '100%' }}
                               />
+                              <div style={{ fontSize: '0.67rem', color: '#475569', marginTop: '0.2rem' }}>
+                                Batas maksimal unggah berkas: <strong>2 MB</strong> (PDF/PNG/JPG/WEBP). Untuk berkas &gt; 2 MB, gunakan opsi Tautan (Link) Dokumen.
+                              </div>
                               {newUnitEv.fileError && (
                                 <div role="alert" aria-live="assertive" style={{ fontSize: '0.69rem', fontWeight: 700, color: '#7F1D1D', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '5px', padding: '0.35rem 0.5rem', marginTop: '0.3rem' }}>
                                   {newUnitEv.fileError}
@@ -2674,7 +2677,7 @@ export default function KPISubmissionInbox({
                                     <div style={{ fontSize: '0.67rem', color: '#475569', marginTop: '0.2rem' }}>
                                       {evActionPanel.file
                                         ? `Berkas pengganti siap: ${evActionPanel.file.fileName} (${formatBytes(evActionPanel.file.fileSize)})`
-                                        : (e.fileName ? `Saat ini: ${e.fileName}. Biarkan kosong jika tidak mengganti berkas.` : 'Pilih file PDF/PNG/JPG/WEBP maks. 5 MB.')}
+                                        : (e.fileName ? `Saat ini: ${e.fileName}. Biarkan kosong jika tidak mengganti berkas.` : 'Pilih file PDF/PNG/JPG/WEBP maks. 2 MB (gunakan Tautan Link untuk berkas > 2 MB).')}
                                     </div>
                                   </div>
                                 )}

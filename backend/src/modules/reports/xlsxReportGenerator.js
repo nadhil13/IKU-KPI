@@ -235,18 +235,25 @@ export function generateKpiXlsxBuffer(reportPayload = {}) {
   );
   sheet1Rows.push('<row r="4" ht="8" customHeight="1"/>');
 
+  const colHdr = reportPayload.columnHeaders && typeof reportPayload.columnHeaders === 'object'
+    ? reportPayload.columnHeaders
+    : {};
+  const hdrLabel = (letter, fallback) => {
+    const custom = String(colHdr[letter] || '').trim();
+    return custom ? `${custom}` : fallback;
+  };
   const sheet1Headers = [
     'Sel Excel',
-    'Kode',
-    'Indikator Kinerja KPI',
-    'PIC Utama & Co-PIC',
-    'Bobot (F)',
-    'Target 100% (G)',
-    'Satuan / Label Target',
-    'Isian Realisasi (E)',
-    'Capaian % (J)',
+    hdrLabel('A', 'Kode'),
+    hdrLabel('B', 'Indikator Kinerja KPI'),
+    hdrLabel('C', 'PIC Utama & Co-PIC'),
+    hdrLabel('F', 'Bobot (F)'),
+    hdrLabel('G', 'Target 100% (G)'),
+    hdrLabel('H', 'Satuan / Label Target'),
+    hdrLabel('E', 'Isian Realisasi (E)'),
+    hdrLabel('J', 'Capaian % (J)'),
     'Status Evaluasi',
-    'Skor (K)',
+    hdrLabel('K', 'Skor (K)'),
     'Status Pemeriksaan SPI',
     'Catatan & Bukti Eviden',
   ];
@@ -346,6 +353,51 @@ export function generateKpiXlsxBuffer(reportPayload = {}) {
 
   const lastDataRow = Math.max(firstDataRow, curRow - 1);
   const totalRowNum = curRow;
+
+  // Terapkan merge vertikal yang valid (No/Kode col B & Indikator col C) tanpa pernah menumpuk range Excel
+  const occupiedMergeCells = new Set();
+  const tryPushSafeMerge = (c1, r1, c2, r2) => {
+    if (r1 > r2 || c1 > c2 || (r1 === r2 && c1 === c2)) return;
+    for (let r = r1; r <= r2; r += 1) {
+      for (let c = c1; c <= c2; c += 1) {
+        if (occupiedMergeCells.has(`${r}:${c}`)) return;
+      }
+    }
+    for (let r = r1; r <= r2; r += 1) {
+      for (let c = c1; c <= c2; c += 1) {
+        occupiedMergeCells.add(`${r}:${c}`);
+      }
+    }
+    sheet1Merges.push(`${colLetter(c1)}${r1}:${colLetter(c2)}${r2}`);
+  };
+  const mergeColMapping = [
+    { schemaCol: 'A', xlsxColIdx: 2 },
+    { schemaCol: 'B', xlsxColIdx: 3 },
+    { schemaCol: 'C', xlsxColIdx: 4 },
+    { schemaCol: 'H', xlsxColIdx: 7 },
+  ];
+  mergeColMapping.forEach(({ schemaCol, xlsxColIdx }) => {
+    let runStart = -1;
+    for (let idx = 0; idx < rows.length; idx += 1) {
+      const r = rows[idx];
+      const mergedUp = (Array.isArray(r?.mergedUpCols) && r.mergedUpCols.includes(schemaCol))
+        || (schemaCol === 'A' && Boolean(r?.hideExcelNo))
+        || (schemaCol === 'B' && Boolean(r?.hideIndikatorCell));
+      const sameSection = idx > 0 && String(rows[idx - 1]?.sectionCode || '') === String(r?.sectionCode || '');
+      if (idx > 0 && mergedUp && sameSection) {
+        if (runStart < 0) runStart = idx - 1;
+      } else {
+        if (runStart >= 0) {
+          tryPushSafeMerge(xlsxColIdx, firstDataRow + runStart, xlsxColIdx, firstDataRow + idx - 1);
+          runStart = -1;
+        }
+      }
+    }
+    if (runStart >= 0) {
+      tryPushSafeMerge(xlsxColIdx, firstDataRow + runStart, xlsxColIdx, firstDataRow + rows.length - 1);
+    }
+  });
+
   sheet1Merges.push(`A${totalRowNum}:D${totalRowNum}`);
 
   if (rows.length > 0) {

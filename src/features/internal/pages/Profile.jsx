@@ -35,10 +35,18 @@ export default function Profile() {
 
   const displayName = nameDraft ?? (currentUser?.name || '');
   const isSuperadmin = currentUser?.role === 'superadmin_prp';
-  const canAccess = (key) => {
-    if (typeof authCanAccess === 'function' && authCanAccess(key)) return true;
-    return key === 'admin' ? isSuperadmin : Boolean(currentUser?.allowedPortals?.includes(key));
-  };
+  const isPimpinan = currentUser?.role === 'pimpinan';
+  const resolvedAccessRows = isPimpinan
+    ? [
+        { label: 'Dashboard Eksekutif & Capaian Skor Institusi (Hanya Lihat)', key: 'executive', permitted: true },
+        { label: 'Menu Inputan KPI & Pengelolaan Berkas Eviden', key: 'kpi_input', permitted: false },
+        { label: 'Tata Kelola Admin & Manajemen Pengguna', key: 'admin', permitted: false },
+      ]
+    : accessRows.map((row) => ({
+        ...row,
+        permitted: (typeof authCanAccess === 'function' && authCanAccess(row.key))
+          || (row.key === 'admin' ? isSuperadmin : Boolean(currentUser?.allowedPortals?.includes(row.key))),
+      }));
 
   useEffect(() => subscribeRealtimeStatus((next) => setRtStatus({ ...next })), []);
 
@@ -179,8 +187,8 @@ export default function Profile() {
             </div>
           </div>
           <div className="profile-access-list">
-            {accessRows.map((row) => {
-              const permitted = canAccess(row.key);
+            {resolvedAccessRows.map((row) => {
+              const permitted = row.permitted;
               return (
                 <div className="profile-access-row" key={row.key}>
                   <div>

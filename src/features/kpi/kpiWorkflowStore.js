@@ -4,6 +4,7 @@ import { apiUrl } from '../../lib/apiConfig';
 import {
   createId,
   normalizeKpiSections,
+  normalizeKpiTableConfig,
   validateKpiSections,
   computeKpiItem,
   computeKpiMaxPositiveScore,
@@ -30,7 +31,7 @@ export const SPI_FOLLOWUP_STATUSES = Object.freeze([
   'ON_PROGRESS',
   'CLOSED',
 ]);
-export const MAX_EVIDENCE_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_EVIDENCE_FILE_BYTES = 2 * 1024 * 1024;
 export const ALLOWED_EVIDENCE_MIME_TYPES = Object.freeze([
   'application/pdf',
   'image/png',
@@ -614,7 +615,7 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
         throw new Error('Format berkas wajib berupa PDF atau gambar (PNG, JPG, WEBP).');
       }
       if (fileSize <= 0 || fileSize > MAX_EVIDENCE_FILE_BYTES) {
-        throw new Error('Ukuran berkas maksimal 5 MB. Gunakan tautan Google Drive untuk dokumen berukuran besar.');
+        throw new Error('Ukuran berkas melebihi kapasitas maksimal 2 MB. Gunakan opsi Tautan (Link) Dokumen untuk berkas berukuran besar.');
       }
       return {
         id: createId('evidence'),
@@ -653,7 +654,7 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
       throw new Error('Format berkas wajib berupa PDF atau gambar (PNG, JPG, WEBP).');
     }
     if (fileSize <= 0 || fileSize > MAX_EVIDENCE_FILE_BYTES) {
-      throw new Error('Ukuran berkas maksimal 5 MB. Gunakan tautan Google Drive untuk dokumen berukuran besar.');
+      throw new Error('Ukuran berkas melebihi kapasitas maksimal 2 MB. Gunakan opsi Tautan (Link) Dokumen untuk berkas berukuran besar.');
     }
 
     return {
@@ -1592,6 +1593,9 @@ export function ensureKpiFormForPeriod(periodObj, actor = null, fallbackSections
     formId = `${formId}_${Math.random().toString(36).slice(2, 5)}`;
   }
 
+  const templateTableConfig = savedCfg?.tableConfig
+    ? normalizeKpiTableConfig(savedCfg.tableConfig)
+    : (forms[forms.length - 1]?.tableConfig ? normalizeKpiTableConfig(forms[forms.length - 1].tableConfig) : normalizeKpiTableConfig(null));
   const newForm = {
     id: formId,
     version: 1,
@@ -1601,6 +1605,7 @@ export function ensureKpiFormForPeriod(periodObj, actor = null, fallbackSections
     title: `Lembar Evaluasi KPI ITPLN - ${periodObj.label || periodKey}`,
     deadline: nextDeadline,
     sections: normalizedSections,
+    tableConfig: templateTableConfig,
     units,
     structureRevision: 1,
     publishedBy: actor?.name || actor?.email || 'Admin',
@@ -1679,7 +1684,7 @@ export function syncActiveKpiFormSections(sections, options = {}) {
   const normalized = normalizeKpiSections(sections);
   const state = readKpiWorkflow();
   if (!state.forms.length) return null;
-  let targetIdx = state.forms.length - 1;
+  let targetIdx = -1;
   if (options.period) {
     for (let i = state.forms.length - 1; i >= 0; i -= 1) {
       if (doesFormMatchPeriod(state.forms[i], options.period)) {
@@ -1687,18 +1692,29 @@ export function syncActiveKpiFormSections(sections, options = {}) {
         break;
       }
     }
+    // Bila periode ditunjuk eksplisit (mis. draf 2027) namun belum punya form di workflow,
+    // JANGAN timpa formulir periode lain (mis. 2026).
+    if (targetIdx < 0) return null;
+  } else {
+    targetIdx = state.forms.length - 1;
   }
   const latestForm = state.forms[targetIdx];
+  const nextTableConfig = options.tableConfig
+    ? normalizeKpiTableConfig(options.tableConfig)
+    : (latestForm.tableConfig ? normalizeKpiTableConfig(latestForm.tableConfig) : undefined);
   const prevJson = JSON.stringify(latestForm.sections || []);
   const nextJson = JSON.stringify(normalized);
+  const prevCfgJson = JSON.stringify(latestForm.tableConfig || null);
+  const nextCfgJson = JSON.stringify(nextTableConfig || null);
   const units = getKpiUnits();
   const nextUnits = units.length > 0 ? units : latestForm.units || [];
-  if (prevJson === nextJson && JSON.stringify(latestForm.units || []) === JSON.stringify(nextUnits)) {
+  if (prevJson === nextJson && prevCfgJson === nextCfgJson && JSON.stringify(latestForm.units || []) === JSON.stringify(nextUnits)) {
     return latestForm;
   }
   const updatedForm = {
     ...latestForm,
     sections: normalized,
+    ...(nextTableConfig ? { tableConfig: nextTableConfig } : {}),
     units: nextUnits,
     structureRevision: (Number(latestForm.structureRevision) || 1) + 1,
     updatedAt: new Date().toISOString(),
@@ -1718,14 +1734,18 @@ export function syncActiveKpiFormSections(sections, options = {}) {
 
 export function syncPeriodMasterTable(sections, {
   period = String(new Date().getFullYear()),
+  periodId = '',
+  periodLabel = '',
   actor = null,
   openPeriod = true,
   lockPreviousPeriods = false,
   note = '',
+  tableConfig = null,
 } = {}) {
   maintenance();
   reviewer(actor);
   const normalized = normalizeKpiSections(sections);
+  const cleanTableConfig = normalizeKpiTableConfig(tableConfig);
   if (validateKpiSections(normalized).issues.some((issue) => issue.level === 'error')) {
     throw new Error('Perbaiki rumus atau pelanggaran aturan struktur wajib sebelum menyinkronkan periode.');
   }
@@ -1739,9 +1759,28 @@ export function syncPeriodMasterTable(sections, {
 
   let existingIdx = -1;
   for (let i = state.forms.length - 1; i >= 0; i -= 1) {
-    if (doesFormMatchPeriod(state.forms[i], targetPeriod)) {
+    if (doesFormMatchPeriod(state.forms[i], targetPeriod) || (periodId && doesFormMatchPeriod(state.forms[i], periodId))) {
       existingIdx = i;
       break;
+    }
+  }
+
+  let resolvedPeriodId = String(periodId || '').trim() || `PER-${targetYear}`;
+  let resolvedPeriodLabel = String(periodLabel || '').trim() || `Periode Evaluasi KPI ${targetPeriod}`;
+
+  if (typeof localStorage !== 'undefined') {
+    const rawPeriods = read('prp_periods', []);
+    const list = Array.isArray(rawPeriods) ? [...rawPeriods] : [];
+    const periodIdx = list.findIndex(
+      (p) => (periodId && String(p.id).toLowerCase() === String(periodId).toLowerCase())
+        || String(p.id).toLowerCase() === targetPeriod.toLowerCase()
+        || String(p.label || '').toLowerCase() === targetPeriod.toLowerCase()
+        || (yearMatch && String(p.id).toLowerCase() === `per-${targetYear}`.toLowerCase())
+        || (yearMatch && String(p.start || '').startsWith(targetYear) && String(p.end || '').startsWith(targetYear)),
+    );
+    if (periodIdx >= 0) {
+      resolvedPeriodId = list[periodIdx].id || resolvedPeriodId;
+      resolvedPeriodLabel = list[periodIdx].label || resolvedPeriodLabel;
     }
   }
 
@@ -1751,8 +1790,11 @@ export function syncPeriodMasterTable(sections, {
     const prevForm = state.forms[existingIdx];
     syncedForm = {
       ...prevForm,
+      periodId: prevForm.periodId || resolvedPeriodId,
       period: targetPeriod,
+      periodLabel: prevForm.periodLabel || resolvedPeriodLabel,
       sections: normalized,
+      tableConfig: cleanTableConfig,
       units,
       structureRevision: (Number(prevForm.structureRevision) || 1) + 1,
       syncedAt: new Date().toISOString(),
@@ -1763,8 +1805,11 @@ export function syncPeriodMasterTable(sections, {
     syncedForm = {
       id: createId('form'),
       version: state.forms.length + 1,
+      periodId: resolvedPeriodId,
       period: targetPeriod,
+      periodLabel: resolvedPeriodLabel,
       sections: normalized,
+      tableConfig: cleanTableConfig,
       units,
       structureRevision: 1,
       sentAt: new Date().toISOString(),
@@ -1777,10 +1822,14 @@ export function syncPeriodMasterTable(sections, {
   if (typeof localStorage !== 'undefined') {
     const rawPeriods = read('prp_periods', []);
     const list = Array.isArray(rawPeriods) ? [...rawPeriods] : [];
-    const periodIdx = list.findIndex((p) => String(p.id) === targetPeriod || String(p.label) === targetPeriod || String(p.start || '').startsWith(targetYear));
+    const periodIdx = list.findIndex(
+      (p) => String(p.id).toLowerCase() === String(resolvedPeriodId).toLowerCase()
+        || String(p.id).toLowerCase() === targetPeriod.toLowerCase()
+        || String(p.label || '').toLowerCase() === targetPeriod.toLowerCase(),
+    );
     const nextPeriodRecord = {
-      id: periodIdx >= 0 ? list[periodIdx].id : `PER-${targetYear}`,
-      label: periodIdx >= 0 ? list[periodIdx].label : `Periode Evaluasi KPI ${targetPeriod}`,
+      id: periodIdx >= 0 ? list[periodIdx].id : resolvedPeriodId,
+      label: periodIdx >= 0 ? list[periodIdx].label : resolvedPeriodLabel,
       start: periodIdx >= 0 && list[periodIdx].start ? list[periodIdx].start : `${targetYear}-01-01`,
       end: periodIdx >= 0 && list[periodIdx].end ? list[periodIdx].end : `${targetYear}-12-31`,
       status: openPeriod ? 'Active' : (periodIdx >= 0 ? list[periodIdx].status : 'Archived'),
@@ -1802,7 +1851,7 @@ export function syncPeriodMasterTable(sections, {
   }
 
   write(
-    { ...state, forms: nextForms },
+    { ...state, ...(openPeriod ? { activeFormId: syncedForm.id } : {}), forms: nextForms },
     {
       auditEntry: {
         action: 'KPI_WORKFLOW',
@@ -1811,12 +1860,15 @@ export function syncPeriodMasterTable(sections, {
       },
     },
   );
-  publishKpiSections(normalized, {
-    actor: actor?.email || 'Superadmin PRP',
-    snapshot: true,
-    period: targetPeriod,
-    note: note || `Sinkronisasi Master Tabel Periode ${targetPeriod} (${syncedForm.id})`,
-  });
+  if (openPeriod) {
+    publishKpiSections(normalized, {
+      actor: actor?.email || 'Superadmin PRP',
+      snapshot: true,
+      period: targetPeriod,
+      tableConfig: cleanTableConfig,
+      note: note || `Sinkronisasi Master Tabel Periode ${targetPeriod} (${syncedForm.id})`,
+    });
+  }
 
   dispatchWorkflowNotification({
     kind: 'STRUCTURE_SYNC',
@@ -1934,7 +1986,7 @@ export function ensureDefaultKpiDistribution(defaultSections, period = String(ne
           picDisplay: ref.picDisplay || fallbackPics.join(', '),
         };
       });
-      if (sec.code === 'D' && defaultD6 && !mappedItems.some((it) => it.id === 'D_6') && mappedItems.some((it) => it.id === 'D_5')) {
+      if (!synced.structureRevision && sec.code === 'D' && defaultD6 && !mappedItems.some((it) => it.id === 'D_6') && mappedItems.some((it) => it.id === 'D_5')) {
         hydratedAnyPic = true;
         return {
           ...sec,
@@ -1998,10 +2050,11 @@ export function ensureDefaultKpiDistribution(defaultSections, period = String(ne
   return form;
 }
 
-export function distributeKpiForm(sections, { period = String(new Date().getFullYear()), actor } = {}) {
+export function distributeKpiForm(sections, { period = String(new Date().getFullYear()), periodId = '', periodLabel = '', actor, tableConfig = null, syncPeriodRegistry = false } = {}) {
   maintenance();
   reviewer(actor);
   const normalized = normalizeKpiSections(sections);
+  const cleanTableConfig = normalizeKpiTableConfig(tableConfig);
   if (validateKpiSections(normalized).issues.some((issue) => issue.level === 'error')) {
     throw new Error('Perbaiki rumus atau pelanggaran aturan struktur wajib sebelum mendistribusikan.');
   }
@@ -2009,10 +2062,14 @@ export function distributeKpiForm(sections, { period = String(new Date().getFull
   const units = getKpiUnits();
   if (!units.length) throw new Error('Belum ada akun unit KPI aktif.');
   const cleanPeriod = String(period || new Date().getFullYear()).trim();
+  const yearMatch = cleanPeriod.match(/\b(20\d{2})\b/);
+  const targetYear = yearMatch ? yearMatch[1] : cleanPeriod;
+  const resolvedPeriodId = String(periodId || '').trim() || `PER-${targetYear}`;
+  const resolvedPeriodLabel = String(periodLabel || '').trim() || `Periode Evaluasi KPI ${cleanPeriod}`;
 
   let existingIdx = -1;
   for (let i = state.forms.length - 1; i >= 0; i -= 1) {
-    if (String(state.forms[i]?.period || '').trim() === cleanPeriod) {
+    if (doesFormMatchPeriod(state.forms[i], cleanPeriod) || (periodId && doesFormMatchPeriod(state.forms[i], periodId))) {
       existingIdx = i;
       break;
     }
@@ -2025,8 +2082,11 @@ export function distributeKpiForm(sections, { period = String(new Date().getFull
     form = {
       ...prevForm,
       version: (Number(prevForm.version) || state.forms.length) + 1,
+      periodId: prevForm.periodId || resolvedPeriodId,
       period: cleanPeriod,
+      periodLabel: prevForm.periodLabel || resolvedPeriodLabel,
       sections: normalized,
+      tableConfig: cleanTableConfig,
       units,
       structureRevision: (Number(prevForm.structureRevision) || 1) + 1,
       sentAt: new Date().toISOString(),
@@ -2036,16 +2096,43 @@ export function distributeKpiForm(sections, { period = String(new Date().getFull
     form = {
       id: createId('form'),
       version: state.forms.length + 1,
+      periodId: resolvedPeriodId,
       period: cleanPeriod,
+      periodLabel: resolvedPeriodLabel,
       sections: normalized,
+      tableConfig: cleanTableConfig,
       units,
+      structureRevision: 1,
       sentAt: new Date().toISOString(),
     };
     nextForms = [...state.forms, form];
   }
 
+  if (syncPeriodRegistry && typeof localStorage !== 'undefined') {
+    const rawPeriods = read('prp_periods', []);
+    const list = Array.isArray(rawPeriods) ? [...rawPeriods] : [];
+    const existsInPeriods = list.some(
+      (p) => String(p?.id || '').toLowerCase() === resolvedPeriodId.toLowerCase()
+        || String(p?.id || '').toLowerCase() === cleanPeriod.toLowerCase()
+        || String(p?.label || '').toLowerCase() === cleanPeriod.toLowerCase(),
+    );
+    if (!existsInPeriods) {
+      list.unshift({
+        id: resolvedPeriodId,
+        label: resolvedPeriodLabel,
+        start: `${targetYear}-01-01`,
+        end: `${targetYear}-12-31`,
+        status: 'Active',
+        inputOpen: true,
+        syncedAt: new Date().toISOString(),
+        structureRevision: form.structureRevision,
+      });
+      localStorage.setItem('prp_periods', JSON.stringify(list));
+    }
+  }
+
   write(
-    { ...state, forms: nextForms },
+    { ...state, activeFormId: form.id, forms: nextForms },
     {
       auditEntry: {
         action: 'KPI_WORKFLOW',
@@ -2054,7 +2141,13 @@ export function distributeKpiForm(sections, { period = String(new Date().getFull
       },
     },
   );
-  publishKpiSections(normalized, { actor: actor?.email || 'Superadmin PRP', snapshot: true, period: cleanPeriod, note: `Distribusi periode ${cleanPeriod} (${form.id})` });
+  publishKpiSections(normalized, {
+    actor: actor?.email || 'Superadmin PRP',
+    snapshot: true,
+    period: cleanPeriod,
+    tableConfig: cleanTableConfig,
+    note: `Distribusi periode ${cleanPeriod} (${form.id})`,
+  });
   dispatchWorkflowNotification({
     kind: 'STRUCTURE_SYNC',
     title: `Formulir Evaluasi KPI Periode ${cleanPeriod} Didistribusikan`,
@@ -2998,7 +3091,9 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
     const subRec = state.submissions?.[key];
     return Boolean(subRec && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(subRec.status));
   };
-  const boardUnits = (form.units || []).filter((u) => isEmailEligibleForUnitList(u?.email, submissionKey(form.id, u?.email)));
+  const boardUnits = (form.units || []).filter(
+    (u) => u?.role !== 'pimpinan' && u?.role !== 'superadmin_prp' && isEmailEligibleForUnitList(u?.email, submissionKey(form.id, u?.email)),
+  );
   const boardUnitEmails = new Set(boardUnits.map((u) => String(u.email || '').toLowerCase()).filter(Boolean));
   const formPrefix = `${form.id}:`;
   const appendMissingUnitFromMap = (mapObj, { requireOfficialSub = false } = {}) => {
@@ -3651,6 +3746,7 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
   const serverSummary = form.renbangValidationSummary || state?.validationByFormId?.[form.id] || null;
   const rawUnits = Array.isArray(form.units) && form.units.length > 0 ? form.units : getKpiUnits();
   const scopedUnits = rawUnits.filter((unit) => {
+    if (unit?.role === 'pimpinan' || unit?.role === 'superadmin_prp') return false;
     const email = String(unit?.email || '').trim().toLowerCase();
     if (!email) return false;
     const isSpiUnit = email === 'spi@itpln.ac.id';

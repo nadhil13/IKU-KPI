@@ -52,6 +52,7 @@ import {
   canUserEditKpiItem, getUserPicCodes, formatPicDisplay, normalizePicCodes, readKpiValidationRules, createId,
   getKpiAchievementMeta, resolveItemPicRoles, isUserCoPicOnKpiItem, clampInstitutionTotalScore, computeKpiMaxPositiveScore,
   buildKpiCellDirectory, computeKpiExcelRowMap, formatPresetExcelFormula, toExcelFormulaExpr,
+  DEFAULT_KPI_COLUMN_HEADERS, normalizeKpiTableConfig,
 } from '../kpiSchema';
 import {
   downloadKpiExcelViaBackend,
@@ -262,6 +263,18 @@ export default function KPIDataEntrySheet(props) {
     return props.sectionsOverride;
   }, [activeForm, props.sectionsOverride, requestedPeriod, revision]);
 
+  const resolvedTableConfig = useMemo(() => {
+    void revision;
+    if (props.tableConfigOverride) return normalizeKpiTableConfig(props.tableConfigOverride);
+    if (activeForm?.tableConfig) return normalizeKpiTableConfig(activeForm.tableConfig);
+    const published = readPublishedKpiConfig();
+    const periodMatchesPublished = !published?.period || !activeForm?.period || String(published.period).trim() === String(activeForm.period).trim();
+    if (published?.tableConfig && periodMatchesPublished) {
+      return normalizeKpiTableConfig(published.tableConfig);
+    }
+    return normalizeKpiTableConfig(null);
+  }, [props.tableConfigOverride, activeForm?.tableConfig, activeForm?.period, revision]);
+
   if (isUnit && !activeForm) {
     const isArchivedPeriod = periodStatusMeta?.status === 'Archived';
     return (
@@ -315,6 +328,7 @@ export default function KPIDataEntrySheet(props) {
       spiSelfInputMode={isSelfInputSpi}
       readOnly={effectiveReadOnly}
       sectionsOverride={resolvedSectionsOverride}
+      tableConfigOverride={resolvedTableConfig}
       unitForm={isUnit ? activeForm : null}
       activeForm={activeForm}
       periodStatusMeta={periodStatusMeta}
@@ -876,7 +890,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null, s
                     <span style={{ fontSize: '0.68rem', color: '#475569' }}>
                       {replacementFile
                         ? `Berkas pengganti siap: ${replacementFile.fileName} (${formatFileSize(replacementFile.fileSize)})`
-                        : (evidence.fileName ? `Berkas saat ini: ${evidence.fileName}. Biarkan kosong jika tidak mengganti berkas.` : 'Pilih file PDF/PNG/JPG/WEBP maksimal 5 MB.')}
+                        : (evidence.fileName ? `Berkas saat ini: ${evidence.fileName}. Biarkan kosong jika tidak mengganti berkas.` : 'Pilih file PDF/PNG/JPG/WEBP maksimal 2 MB (gunakan Tautan Link untuk berkas > 2 MB).')}
                     </span>
                   </div>
                 )}
@@ -1551,7 +1565,7 @@ function RowEvidenceAndNotesCell({
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
                 <strong style={{ fontSize: '0.69rem', color: '#072534' }}>
-                  {composerMode === 'file' ? 'Unggah Dokumen (PDF/PNG/JPG/WEBP maks. 5 MB)' : 'Tautkan Penyimpanan HTTPS / Google Drive'}
+                  {composerMode === 'file' ? 'Unggah Dokumen (PDF/PNG/JPG/WEBP maks. 2 MB · >2 MB gunakan Tautan Link)' : 'Tautkan Penyimpanan HTTPS / Google Drive (Untuk Dokumen > 2 MB)'}
                 </strong>
                 <button
                   type="button"
@@ -1789,6 +1803,7 @@ function KPIEntryContent({
   confirmedOnly = undefined,
   unitEmailOverride = undefined,
   sectionsOverride = null,
+  tableConfigOverride = null,
   persist = true,
   unitForm = null,
   activeForm = null,
@@ -1853,6 +1868,12 @@ function KPIEntryContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [governanceRevision, sectionsOverride]
   );
+
+  const resolvedHeaders = useMemo(() => {
+    void governanceRevision;
+    const cfg = tableConfigOverride || activeForm?.tableConfig || readPublishedKpiConfig()?.tableConfig || null;
+    return normalizeKpiTableConfig(cfg).columnHeaders || DEFAULT_KPI_COLUMN_HEADERS;
+  }, [tableConfigOverride, activeForm?.tableConfig, governanceRevision]);
 
   const excelRowMap = useMemo(() => computeKpiExcelRowMap(governedSections), [governedSections]);
   const cellDirectory = useMemo(
@@ -3771,6 +3792,7 @@ function KPIEntryContent({
       confirmedOnly: effectiveConfirmedOnly,
       title: titleText,
       sections: exportableSections,
+      columnHeaders: resolvedHeaders,
       values: effectiveValues,
       notes: effectiveNotes,
       evidence: exportEv,
@@ -3862,14 +3884,26 @@ function KPIEntryContent({
         return;
       }
 
-      const dateStr = new Date().toLocaleDateString('id-ID', {
-        day: 'numeric',
-        month: 'long',
+      const escapeHtml = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+      const printNow = new Date();
+      const dateStr = printNow.toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: 'short',
         year: 'numeric',
+        timeZone: 'Asia/Jakarta',
       });
+      const timeStr = `${printNow.toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+        timeZone: 'Asia/Jakarta',
+      }).replace(/:/g, '.')} WIB`;
+      const printerLabel = escapeHtml(
+        `${unitUser?.name || unitUser?.email || 'Sistem PERFORMA ITPLN'} (${isAdminPrp ? 'Admin' : isSpiMode ? 'SPI' : (unitUser?.shortName || userPicCodes[0] || 'Unit')})`,
+      );
 
       const rowsHtml = buildDocumentRowsHtml(false);
-      const escapeHtml = (value) => String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
       const sectionSummaryHtml = exportableSections.map((sec) => `
             <div class="summary-box">
               <div class="summary-label">Bagian ${escapeHtml(sec.code)} • ${escapeHtml(sec.title)} (${escapeHtml(sec.weightDisplay ?? sec.totalWeight)})</div>
@@ -4018,13 +4052,10 @@ function KPIEntryContent({
             </tbody>
           </table>
 
-          <div class="doc-footer">
-            <div>Dihasilkan otomatis melalui Sistem Performa Kinerja Terpadu ITPLN.</div>
-            <div style="text-align: center; width: 220px;">
-              <div>Jakarta, ${dateStr}</div>
-              <div style="margin-top: 40px; border-top: 1px solid #94a3b8; padding-top: 4px; font-weight: 700; color: #0f172a;">
-                Otoritas Penanggung Jawab Unit
-              </div>
+          <div class="doc-footer" style="border-top: 1px solid #cbd5e1; padding-top: 6px; align-items: center;">
+            <div><strong>PERFORMA ITPLN - Dokumen Resmi Evaluasi KPI</strong></div>
+            <div style="text-align: right;">
+              Dicetak oleh: <strong>${printerLabel}</strong> | Tanggal: <strong>${dateStr}</strong> | Waktu: <strong>${timeStr}</strong>
             </div>
           </div>
 
@@ -5187,45 +5218,45 @@ function KPIEntryContent({
                 <tr>
                   <th style={{ textAlign: 'center' }}>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[A]</span>}
-                    NO
+                    {String(resolvedHeaders.A || 'NO').toUpperCase()}
                   </th>
                   <th>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[B]</span>}
-                    INDIKATOR KINERJA
+                    {String(resolvedHeaders.B || 'INDIKATOR KINERJA').toUpperCase()}
                   </th>
                   <th style={{ textAlign: 'center' }}>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[C]</span>}
-                    PENANGGUNG JAWAB (PIC)
+                    {resolvedHeaders.C && resolvedHeaders.C !== DEFAULT_KPI_COLUMN_HEADERS.C ? String(resolvedHeaders.C).toUpperCase() : 'PENANGGUNG JAWAB (PIC)'}
                   </th>
                   <th>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[D]</span>}
-                    RUMUSAN CAPAIAN
+                    {resolvedHeaders.D && resolvedHeaders.D !== DEFAULT_KPI_COLUMN_HEADERS.D ? String(resolvedHeaders.D).toUpperCase() : 'RUMUSAN CAPAIAN'}
                   </th>
                   <th style={{ textAlign: 'right', background: '#EDF3F6', color: '#072534' }}>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[E]</span>}
-                    ISIAN
+                    {resolvedHeaders.E && resolvedHeaders.E !== DEFAULT_KPI_COLUMN_HEADERS.E ? String(resolvedHeaders.E).toUpperCase() : 'ISIAN'}
                   </th>
                   <th style={{ textAlign: 'center' }}>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[F]</span>}
-                    BOBOT
+                    {String(resolvedHeaders.F || 'BOBOT').toUpperCase()}
                   </th>
                   <th style={{ textAlign: 'center' }}>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[G]</span>}
-                    TARGET
+                    {String(resolvedHeaders.G || 'TARGET').toUpperCase()}
                   </th>
                   <th style={{ textAlign: 'center' }}>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[H]</span>}
-                    SATUAN
+                    {String(resolvedHeaders.H || 'SATUAN').toUpperCase()}
                   </th>
                   {showExcelFormulaColumn && (
                     <th>
                       <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[I]</span>
-                      FORMULA EXCEL
+                      {resolvedHeaders.I && resolvedHeaders.I !== DEFAULT_KPI_COLUMN_HEADERS.I ? String(resolvedHeaders.I).toUpperCase() : 'FORMULA EXCEL'}
                     </th>
                   )}
                   <th style={{ textAlign: 'right', background: '#EDF3F6', color: '#072534' }}>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[J · K]</span>}
-                    CAPAIAN &amp; SKOR
+                    {`${String(resolvedHeaders.J || 'CAPAIAN').toUpperCase()} & ${String(resolvedHeaders.K || 'SKOR').toUpperCase()}`}
                   </th>
                   <th>
                     {showExcelFormulaColumn && <span style={{ display: 'block', fontFamily: 'JetBrains Mono, monospace', fontSize: '0.6rem', color: '#0E7480' }}>[L]</span>}
@@ -5239,10 +5270,25 @@ function KPIEntryContent({
 
                 const renderItemRows = (item, itemIdx) => {
                   const rowCount = item.parsedSubs.length;
-                  const effHideNo = isSectionUnfiltered && Boolean(item.hideExcelNo);
-                  const effNoSpan = isSectionUnfiltered ? (item.excelNoRowSpan || rowCount) : rowCount;
-                  const effHideInd = isSectionUnfiltered && Boolean(item.hideIndikatorCell);
-                  const effIndSpan = isSectionUnfiltered ? (item.indikatorRowSpan || rowCount) : rowCount;
+                  const mergedUpSet = new Set(Array.isArray(item.mergedUpCols) ? item.mergedUpCols : []);
+                  const effHideNo = isSectionUnfiltered && (Boolean(item.hideExcelNo) || mergedUpSet.has('A'));
+                  const effNoSpan = isSectionUnfiltered ? (item.colRowSpans?.A || item.excelNoRowSpan || rowCount) : rowCount;
+                  const effHideInd = isSectionUnfiltered && (Boolean(item.hideIndikatorCell) || mergedUpSet.has('B'));
+                  const effIndSpan = isSectionUnfiltered ? (item.colRowSpans?.B || item.indikatorRowSpan || rowCount) : rowCount;
+                  const effHidePic = isSectionUnfiltered && mergedUpSet.has('C');
+                  const effPicSpan = isSectionUnfiltered ? (item.colRowSpans?.C || rowCount) : rowCount;
+                  const effHideBobot = isSectionUnfiltered && mergedUpSet.has('F');
+                  const effBobotSpan = isSectionUnfiltered ? (item.colRowSpans?.F || rowCount) : rowCount;
+                  const effHideTarget = isSectionUnfiltered && mergedUpSet.has('G');
+                  const effTargetSpan = isSectionUnfiltered ? (item.colRowSpans?.G || rowCount) : rowCount;
+                  const effHideSatuan = isSectionUnfiltered && mergedUpSet.has('H');
+                  const effSatuanSpan = isSectionUnfiltered ? (item.colRowSpans?.H || rowCount) : rowCount;
+                  const effHideRumus = isSectionUnfiltered && mergedUpSet.has('I');
+                  const effRumusSpan = isSectionUnfiltered ? (item.colRowSpans?.I || rowCount) : rowCount;
+                  const effHideCapSkor = isSectionUnfiltered && mergedUpSet.has('J') && mergedUpSet.has('K');
+                  const effCapSkorSpan = isSectionUnfiltered && item.colRowSpans?.J > rowCount && item.colRowSpans?.J === item.colRowSpans?.K
+                    ? item.colRowSpans.J
+                    : rowCount;
                   const progressPct =
                     item.ratioPercent !== null ? Math.min(100, Math.max(0, item.ratioPercent)) : 0;
                   const capMeta = getKpiAchievementMeta(item.ratioPercent, { isPenaltySection: sec.isPenaltySection });
@@ -5356,73 +5402,75 @@ function KPIEntryContent({
                               </td>
                             )}
 
-                            <td
-                              rowSpan={rowCount}
-                              style={{
-                                textAlign: 'center',
-                                background: '#FFFFFF',
-                              }}
-                            >
-                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.22rem', lineHeight: 1.3 }}>
-                                {picRoles.primaryPic ? (
-                                  <>
-                                    <strong
-                                      style={{
-                                        fontSize: '0.73rem',
-                                        fontWeight: 800,
-                                        color: '#094E68',
-                                        fontFamily: 'JetBrains Mono, monospace',
-                                      }}
-                                    >
-                                      Utama: {picRoles.primaryPic}
-                                    </strong>
-                                    {picRoles.coPics.length > 0 && (
-                                      <span
+                            {!effHidePic && (
+                              <td
+                                rowSpan={effPicSpan}
+                                style={{
+                                  textAlign: 'center',
+                                  background: '#FFFFFF',
+                                }}
+                              >
+                                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.22rem', lineHeight: 1.3 }}>
+                                  {picRoles.primaryPic ? (
+                                    <>
+                                      <strong
                                         style={{
-                                          fontSize: '0.65rem',
-                                          fontWeight: 600,
-                                          color: '#475569',
+                                          fontSize: '0.73rem',
+                                          fontWeight: 800,
+                                          color: '#094E68',
+                                          fontFamily: 'JetBrains Mono, monospace',
                                         }}
                                       >
-                                        Co-PIC: {picRoles.coPics.join(', ')}
-                                      </span>
-                                    )}
-                                  </>
-                                ) : (
-                                  <span style={{ fontSize: '0.68rem', color: '#475569', fontWeight: 700 }}>
-                                    {picDisplayLabel}
-                                  </span>
-                                )}
+                                        Utama: {picRoles.primaryPic}
+                                      </strong>
+                                      {picRoles.coPics.length > 0 && (
+                                        <span
+                                          style={{
+                                            fontSize: '0.65rem',
+                                            fontWeight: 600,
+                                            color: '#475569',
+                                          }}
+                                        >
+                                          Co-PIC: {picRoles.coPics.join(', ')}
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <span style={{ fontSize: '0.68rem', color: '#475569', fontWeight: 700 }}>
+                                      {picDisplayLabel}
+                                    </span>
+                                  )}
 
-                                {isUnitMode && (
-                                  <span
-                                    style={{
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: '3px',
-                                      fontSize: '0.65rem',
-                                      fontWeight: 800,
-                                      color: canEditRow ? '#166534' : item.isCoPicRow ? '#094E68' : '#475569',
-                                    }}
-                                  >
-                                    {!canEditRow && <LockKeyhole size={10} />}
-                                    {canEditRow ? 'PIC Utama (Input Aktif)' : item.isCoPicRow ? 'Co-PIC (Kolaborasi Info)' : 'Hanya Lihat'}
-                                  </span>
-                                )}
+                                  {isUnitMode && (
+                                    <span
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '3px',
+                                        fontSize: '0.65rem',
+                                        fontWeight: 800,
+                                        color: canEditRow ? '#166534' : item.isCoPicRow ? '#094E68' : '#475569',
+                                      }}
+                                    >
+                                      {!canEditRow && <LockKeyhole size={10} />}
+                                      {canEditRow ? 'PIC Utama (Input Aktif)' : item.isCoPicRow ? 'Co-PIC (Kolaborasi Info)' : 'Hanya Lihat'}
+                                    </span>
+                                  )}
 
-                                {!isUnitMode && isHighlightedForReview && (
-                                  <span
-                                    style={{
-                                      fontSize: '0.65rem',
-                                      fontWeight: 800,
-                                      color: '#166534',
-                                    }}
-                                  >
-                                    Tugas PIC Utama Unit Ini
-                                  </span>
-                                )}
-                              </div>
-                            </td>
+                                  {!isUnitMode && isHighlightedForReview && (
+                                    <span
+                                      style={{
+                                        fontSize: '0.65rem',
+                                        fontWeight: 800,
+                                        color: '#166534',
+                                      }}
+                                    >
+                                      Tugas PIC Utama Unit Ini
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            )}
                           </>
                         )}
 
@@ -5495,9 +5543,9 @@ function KPIEntryContent({
                           )}
                         </td>
 
-                        {sIdx === 0 && (
+                        {sIdx === 0 && !effHideBobot && (
                           <td
-                            rowSpan={rowCount}
+                            rowSpan={effBobotSpan}
                             style={{
                               textAlign: 'center',
                               fontWeight: 700,
@@ -5538,9 +5586,9 @@ function KPIEntryContent({
                             )}
                           </td>
                         ) : (
-                          sIdx === 0 && (
+                          sIdx === 0 && !effHideTarget && (
                             <td
-                              rowSpan={rowCount}
+                              rowSpan={effTargetSpan}
                               style={{
                                 textAlign: 'center',
                                 fontWeight: 600,
@@ -5561,21 +5609,23 @@ function KPIEntryContent({
 
                         {sIdx === 0 && (
                           <>
-                            <td
-                              rowSpan={rowCount}
-                              style={{
-                                textAlign: 'center',
-                                fontSize: '0.75rem',
-                                color: '#475569',
-                                background: '#FFFFFF',
-                              }}
-                            >
-                              {item.satuan}
-                            </td>
-
-                            {showExcelFormulaColumn && (
+                            {!effHideSatuan && (
                               <td
-                                rowSpan={rowCount}
+                                rowSpan={effSatuanSpan}
+                                style={{
+                                  textAlign: 'center',
+                                  fontSize: '0.75rem',
+                                  color: '#475569',
+                                  background: '#FFFFFF',
+                                }}
+                              >
+                                {item.satuan}
+                              </td>
+                            )}
+
+                            {showExcelFormulaColumn && !effHideRumus && (
+                              <td
+                                rowSpan={effRumusSpan}
                                 style={{
                                   color: '#334155',
                                   fontSize: '0.76rem',
@@ -5610,14 +5660,15 @@ function KPIEntryContent({
                               </td>
                             )}
 
-                            <td
-                              rowSpan={rowCount}
-                              style={{
-                                textAlign: 'right',
-                                background: '#F7FAFB',
-                                fontVariantNumeric: 'tabular-nums',
-                              }}
-                            >
+                            {!effHideCapSkor && (
+                              <td
+                                rowSpan={effCapSkorSpan}
+                                style={{
+                                  textAlign: 'right',
+                                  background: '#F7FAFB',
+                                  fontVariantNumeric: 'tabular-nums',
+                                }}
+                              >
                               <div
                                 style={{
                                   fontFamily: 'Outfit, sans-serif',
@@ -5685,6 +5736,7 @@ function KPIEntryContent({
                                 )}
                               </div>
                             </td>
+                            )}
 
                             <td
                               rowSpan={rowCount}

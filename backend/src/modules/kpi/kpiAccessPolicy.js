@@ -4,7 +4,13 @@
  * serta menyinkronkan penambahan/perubahan baris indikator ke formulir aktif seluruh unit secara realtime.
  */
 import { appendAuditLog } from '../../services/database.js';
-import { normalizeKpiSections, validateKpiSubrowValue } from '../../../../src/features/kpi/kpiSchema.js';
+import {
+  clampInstitutionTotalScore,
+  computeKpiItem,
+  normalizeKpiSections,
+  resolveItemPicRoles,
+  validateKpiSubrowValue,
+} from '../../../../src/features/kpi/kpiSchema.js';
 import { KPI_SECTIONS_CONFIG } from '../../../../src/features/kpi/kpiTemplateConfig.js';
 
 export function normalizePicList(raw) {
@@ -65,25 +71,50 @@ function keyEmailLabel(entryKey) {
  * Ketika Superadmin PRP menerbitkan atau menyinkronkan prp_kpi_config,
  * perbarui sections pada formulir aktif di prp_kpi_distribution_v1 tanpa menghapus submission/draf/bukti unit.
  */
-export function syncActiveFormWithPublishedSections(existingWorkflow, nextSections, actorEmail = 'Admin') {
+export function syncActiveFormWithPublishedSections(
+  existingWorkflow,
+  nextSections,
+  actorEmail = 'Admin',
+  options = {},
+) {
   if (!Array.isArray(nextSections) || nextSections.length === 0) return null;
   const base = existingWorkflow && typeof existingWorkflow === 'object'
     ? existingWorkflow
     : { forms: [], submissions: {}, evidence: {}, drafts: {} };
   if (!Array.isArray(base.forms) || base.forms.length === 0) return null;
 
-  const activeIdx = base.activeFormId
-    ? base.forms.findIndex((f) => String(f?.id) === String(base.activeFormId))
-    : -1;
-  const targetIdx = activeIdx >= 0 ? activeIdx : base.forms.length - 1;
+  const targetPeriod = String(options?.period || '').trim();
+  let targetIdx = -1;
+  if (targetPeriod) {
+    for (let i = base.forms.length - 1; i >= 0; i -= 1) {
+      if (doesServerFormMatchPeriodObj(base.forms[i], { id: targetPeriod, label: targetPeriod })) {
+        targetIdx = i;
+        break;
+      }
+    }
+    // Bila periode diterbitkan secara eksplisit (mis. draf 2027) namun belum punya form di workflow,
+    // JANGAN timpa formulir periode aktif lain (mis. 2026).
+    if (targetIdx < 0) return null;
+  } else {
+    const activeIdx = base.activeFormId
+      ? base.forms.findIndex((f) => String(f?.id) === String(base.activeFormId))
+      : -1;
+    targetIdx = activeIdx >= 0 ? activeIdx : base.forms.length - 1;
+  }
   const latestForm = base.forms[targetIdx];
-  if (JSON.stringify(latestForm.sections || []) === JSON.stringify(nextSections)) {
+  const nextTableConfig = options?.tableConfig && typeof options.tableConfig === 'object'
+    ? options.tableConfig
+    : (latestForm.tableConfig || undefined);
+  const sameSections = JSON.stringify(latestForm.sections || []) === JSON.stringify(nextSections);
+  const sameTableCfg = JSON.stringify(latestForm.tableConfig || null) === JSON.stringify(nextTableConfig || null);
+  if (sameSections && sameTableCfg) {
     return null;
   }
 
   const updatedForm = {
     ...latestForm,
     sections: nextSections,
+    ...(nextTableConfig ? { tableConfig: nextTableConfig } : {}),
     structureRevision: (Number(latestForm.structureRevision) || 1) + 1,
     updatedAt: new Date().toISOString(),
     updatedBy: actorEmail,
@@ -404,6 +435,7 @@ export function evaluateRenbangValidationForForm(form, workflow) {
 
   if (Array.isArray(form.units) && form.units.length > 0) {
     form.units.forEach((u) => {
+      if (u?.role === 'pimpinan' || u?.role === 'superadmin_prp') return;
       const email = String(u?.email || '').trim().toLowerCase();
       if (!email) return;
       const isSpiUnit = email === 'spi@itpln.ac.id';
@@ -497,6 +529,143 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
   }
   if (callerUser.role === 'superadmin_prp') {
     return workflow;
+  }
+  if (callerUser.role === 'pimpinan') {
+    // Akun Pimpinan (Rektor, WR 1-4): hanya menerima ringkasan eksekutif (skor institusi, progres capaian,
+    // serta status indikator merah/kuning/hijau) tanpa detail angka realisasi mentah, draf, catatan, maupun berkas eviden.
+    const forms = Array.isArray(workflow.forms) ? workflow.forms : [];
+    const executiveForms = forms.map((form) => {
+      const sections = normalizeKpiSections(Array.isArray(form?.sections) ? form.sections : []);
+      const prefix = `${form.id}:`;
+      const mergedValues = {};
+      const contributingUnits = new Set();
+
+      for (const [entryKey, draftVal] of Object.entries(workflow.drafts || {})) {
+        if (!entryKey.startsWith(prefix) || !draftVal?.values) continue;
+        const { email } = splitFormAndEmailKey(entryKey);
+        const hasVal = Object.values(draftVal.values).some((v) => String(v ?? '').trim() !== '');
+        if (hasVal && email) contributingUnits.add(email);
+        for (const [k, v] of Object.entries(draftVal.values)) {
+          if (String(v ?? '').trim() !== '') mergedValues[k] = v;
+        }
+      }
+      for (const [entryKey, subVal] of Object.entries(workflow.submissions || {})) {
+        if (!entryKey.startsWith(prefix) || !subVal) continue;
+        const { email } = splitFormAndEmailKey(entryKey);
+        if (email && subVal.status && subVal.status !== 'BELUM_MENGISI') {
+          contributingUnits.add(email);
+        }
+        for (const [k, v] of Object.entries(subVal.values || {})) {
+          if (String(v ?? '').trim() !== '') mergedValues[k] = v;
+        }
+      }
+      const adminOvr = workflow.adminOverrides?.[form.id];
+      if (adminOvr?.values) {
+        for (const [k, v] of Object.entries(adminOvr.values)) {
+          if (String(v ?? '').trim() !== '') mergedValues[k] = v;
+        }
+      }
+
+      const perspectiveSummaries = sections.map((sec) => {
+        const secCode = sec.code || 'A';
+        const rows = (sec.items || []).map((item) => {
+          const computed = computeKpiItem(item, mergedValues, Boolean(sec.isPenaltySection), sections);
+          const { primaryPic, coPics } = resolveItemPicRoles(item);
+          const parsedSubs = computed.parsedSubs || [];
+          const hasFilledSubRow = parsedSubs.some((sr) => sr.isFilled);
+          const isFilled = hasFilledSubRow && computed.ratioPercent !== null && Number.isFinite(computed.ratioPercent);
+          return {
+            id: item.id,
+            sectionId: secCode,
+            sectionCode: secCode,
+            isPenaltySection: Boolean(sec.isPenaltySection),
+            code: `${secCode}.${item.no}`,
+            indikator: item.indikator,
+            primaryPic,
+            coPics,
+            bobot: item.bobot,
+            ratioPercent: isFilled ? computed.ratioPercent : null,
+            weightedScore: isFilled ? (computed.weightedScore || 0) : 0,
+            isFilled,
+          };
+        });
+        const secTotalWeight = rows.reduce((acc, r) => acc + (r.bobot || 0), 0);
+        const secTotalScore = rows.reduce((acc, r) => acc + (r.weightedScore || 0), 0);
+        const filledSecRows = rows.filter((r) => r.isFilled && r.ratioPercent !== null);
+        const secAvgRatio = filledSecRows.length
+          ? filledSecRows.reduce((acc, r) => acc + r.ratioPercent, 0) / filledSecRows.length
+          : null;
+        return {
+          id: secCode,
+          code: secCode,
+          title: sec.title,
+          isPenaltySection: Boolean(sec.isPenaltySection),
+          totalItems: rows.length,
+          filledItems: filledSecRows.length,
+          totalWeight: secTotalWeight,
+          totalScore: secTotalScore,
+          avgRatio: secAvgRatio,
+          rows,
+        };
+      });
+
+      const allRows = perspectiveSummaries.flatMap((s) => s.rows);
+      const positiveScore = allRows.filter((r) => !r.isPenaltySection).reduce((acc, r) => acc + (r.weightedScore || 0), 0);
+      const penaltyScore = allRows.filter((r) => r.isPenaltySection).reduce((acc, r) => acc + (r.weightedScore || 0), 0);
+      const totalWeightPositive = allRows.filter((r) => !r.isPenaltySection && r.bobot > 0).reduce((acc, r) => acc + r.bobot, 0);
+      const filledRows = allRows.filter((r) => r.isFilled && r.ratioPercent !== null);
+      const institutionScore = Number(
+        clampInstitutionTotalScore(positiveScore + penaltyScore, totalWeightPositive || 100).toFixed(2),
+      );
+      const avgRatioPercent = filledRows.length
+        ? filledRows.reduce((acc, r) => acc + r.ratioPercent, 0) / filledRows.length
+        : null;
+
+      return {
+        id: form.id,
+        version: form.version || 1,
+        period: form.period,
+        periodId: form.periodId || '',
+        periodLabel: form.periodLabel || '',
+        renbangExplicitlyLocked: Boolean(form.renbangExplicitlyLocked),
+        renbangValidatedFinal: Boolean(form.renbangValidatedFinal),
+        executiveSnapshot: {
+          contributingUnitCount: contributingUnits.size,
+          institutionScore,
+          positiveScore,
+          penaltyScore,
+          totalWeightPositive: totalWeightPositive || 100,
+          totalIndicators: allRows.length,
+          filledCount: filledRows.length,
+          avgRatioPercent,
+          perspectiveSummaries,
+        },
+        sections: sections.map((sec) => ({
+          code: sec.code,
+          title: sec.title,
+          totalWeight: sec.totalWeight,
+          isPenaltySection: Boolean(sec.isPenaltySection),
+          items: (sec.items || []).map((it) => ({
+            id: it.id,
+            no: it.no,
+            indikator: it.indikator,
+            primaryPic: it.primaryPic,
+            coPics: it.coPics,
+            bobot: it.bobot,
+          })),
+        })),
+      };
+    });
+
+    return {
+      activeFormId: workflow.activeFormId || '',
+      forms: executiveForms,
+      submissions: {},
+      evidence: {},
+      drafts: {},
+      adminOverrides: {},
+      revisions: {},
+    };
   }
   if (callerUser.role === 'spi') {
     const forms = Array.isArray(workflow.forms) ? workflow.forms : [];
@@ -691,8 +860,15 @@ export function doesServerFormMatchPeriodObj(form, periodObj) {
   const fLab = String(form.periodLabel || '').trim().toLowerCase();
   if (pId && (fPid === pId || fPer === pId)) return true;
   if (pLabel && (fLab === pLabel || fPer === pLabel)) return true;
-  // Kompatibilitas mundur hanya untuk form bawaan tanpa periodId yang tahunnya identik (mis. form_kpi_2026 & PER-2026)
-  if (!fPid && pId === 'per-2026' && (fPer === '2026' || fPer.includes('2026'))) return true;
+  // Kompatibilitas mundur hanya untuk form bawaan tanpa periodId yang tahunnya identik (mis. form_kpi_2026 & PER-2026, atau PER-2027 & 2027)
+  if (!fPid) {
+    const idYearMatch = pId.match(/^per-(20\d{2})$/i);
+    if (idYearMatch) {
+      const yr = idYearMatch[1];
+      if (fPer === yr || fPer.includes(yr)) return true;
+    }
+    if (/^20\d{2}$/.test(pId) && (fPer === pId || fPer.includes(pId))) return true;
+  }
   return false;
 }
 
@@ -819,6 +995,7 @@ export function ensureKpiFormsForActivePeriods(
     while (forms.some((f) => String(f?.id) === candidateId)) {
       candidateId = `${candidateId}_${Math.random().toString(36).slice(2, 5)}`;
     }
+    const templateTableConfig = kpiConfig?.tableConfig || forms[forms.length - 1]?.tableConfig || null;
     const newForm = {
       id: candidateId,
       version: 1,
@@ -828,6 +1005,7 @@ export function ensureKpiFormsForActivePeriods(
       title: `Lembar Evaluasi KPI ITPLN - ${periodObj.label || periodObj.id}`,
       deadline: periodObj.submissionDeadline || periodObj.end || '',
       sections: normalizedSections,
+      ...(templateTableConfig ? { tableConfig: JSON.parse(JSON.stringify(templateTableConfig)) } : {}),
       units: kpiUnits,
       structureRevision: 1,
       publishedBy: actorEmail,

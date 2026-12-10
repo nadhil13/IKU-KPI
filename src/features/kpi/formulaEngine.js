@@ -7,8 +7,21 @@
 class FormulaError extends Error {}
 class MissingInputError extends Error {}
 
-const FUNCTION_ARITY = { SUM: [1, Infinity], AVG: [1, Infinity], MIN: [1, Infinity], MAX: [1, Infinity], ABS: [1, 1], ROUND: [1, 2], IF: [2, 3] };
-const RANGE_FUNCTIONS = new Set(['SUM', 'AVG', 'MIN', 'MAX']);
+const FUNCTION_ARITY = {
+  SUM: [1, Infinity],
+  AVG: [1, Infinity],
+  AVERAGE: [1, Infinity],
+  COUNT: [1, Infinity],
+  MIN: [1, Infinity],
+  MAX: [1, Infinity],
+  ABS: [1, 1],
+  ROUND: [1, 2],
+  IF: [2, 3],
+  IFERROR: [2, 2],
+  AND: [1, Infinity],
+  OR: [1, Infinity],
+};
+const RANGE_FUNCTIONS = new Set(['SUM', 'AVG', 'AVERAGE', 'COUNT', 'MIN', 'MAX']);
 
 export const FORMULA_FUNCTIONS = Object.keys(FUNCTION_ARITY);
 
@@ -83,8 +96,16 @@ function tokenize(source) {
       continue;
     }
 
-    const alias = { '×': '*', '÷': '/', ';': ',' };
-    if ('+-*/^(),;:<>=%×÷'.includes(ch)) {
+    const alias = {
+      '×': '*',
+      '÷': '/',
+      ';': ',',
+      '\u2212': '-',
+      '\u2264': '<=',
+      '\u2265': '>=',
+      '\u2260': '<>',
+    };
+    if ('+-*/^(),;:<>=%×÷\u2212\u2264\u2265\u2260'.includes(ch)) {
       tokens.push({ type: 'op', value: alias[ch] || ch });
       i += 1;
       continue;
@@ -244,6 +265,23 @@ function evaluate(node, scope) {
         if (condition) return evaluate(node.args[1], scope);
         return node.args[2] ? evaluate(node.args[2], scope) : 0;
       }
+      if (node.name === 'IFERROR') {
+        try {
+          const primaryVal = evaluate(node.args[0], scope);
+          return Number.isFinite(primaryVal) ? primaryVal : evaluate(node.args[1], scope);
+        } catch (err) {
+          if (err instanceof MissingInputError) return evaluate(node.args[1], scope);
+          return evaluate(node.args[1], scope);
+        }
+      }
+      if (node.name === 'AND') {
+        const vals = node.args.map((arg) => evaluate(arg, scope));
+        return vals.every((v) => Boolean(v)) ? 1 : 0;
+      }
+      if (node.name === 'OR') {
+        const vals = node.args.map((arg) => evaluate(arg, scope));
+        return vals.some((v) => Boolean(v)) ? 1 : 0;
+      }
       if (RANGE_FUNCTIONS.has(node.name)) {
         const values = [];
         let sawRange = false;
@@ -260,12 +298,16 @@ function evaluate(node, scope) {
           }
         }
         if (values.length === 0) {
+          if (node.name === 'COUNT') return 0;
           if (sawRange) throw new MissingInputError('rentang kosong');
           return 0;
         }
         switch (node.name) {
           case 'SUM': return values.reduce((sum, value) => sum + value, 0);
-          case 'AVG': return values.reduce((sum, value) => sum + value, 0) / values.length;
+          case 'AVG':
+          case 'AVERAGE':
+            return values.reduce((sum, value) => sum + value, 0) / values.length;
+          case 'COUNT': return values.length;
           case 'MIN': return Math.min(...values);
           case 'MAX': return Math.max(...values);
           default: break;

@@ -302,6 +302,17 @@ export function AuthProvider({ children }) {
       };
     }
 
+    if (normalizedRole === 'pimpinan') {
+      setActiveWorkspace('kpi');
+      setActiveContext('kpi');
+      return {
+        success: true,
+        user: sessionUser,
+        requiresWorkspaceChoice: false,
+        targetWorkspace: 'executive',
+      };
+    }
+
     setActiveWorkspace('kpi');
     setActiveContext('kpi');
     return {
@@ -488,7 +499,7 @@ export function AuthProvider({ children }) {
   const canAccess = (portal) => {
     if (!currentUser) return false;
     if (portal === 'admin') return currentUser.role === 'superadmin_prp';
-    if (portal === 'kpi') return ['superadmin_prp', 'kpi_only', 'spi', 'dual'].includes(currentUser.role);
+    if (portal === 'kpi') return ['superadmin_prp', 'pimpinan', 'kpi_only', 'spi', 'dual'].includes(currentUser.role);
     return false;
   };
 

@@ -53,6 +53,8 @@ function buildSlimReportPayload(reportPayload = {}) {
     ...(label ? { scopeLabel: label } : {}),
     ...(src.approvalStatus ? { approvalStatus: src.approvalStatus } : {}),
     ...(src.totalScore !== undefined ? { totalScore: src.totalScore } : {}),
+    ...(src.columnHeaders && typeof src.columnHeaders === 'object' ? { columnHeaders: src.columnHeaders } : {}),
+    ...(Array.isArray(src.customMerges) ? { customMerges: src.customMerges } : {}),
   };
 
   if (Array.isArray(src.evidence)) {

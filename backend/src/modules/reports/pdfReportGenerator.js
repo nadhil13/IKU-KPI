@@ -111,6 +111,21 @@ function wrapText(text, maxCharsPerLine = 40, maxLines = 4) {
   return visible;
 }
 
+function estimateHelveticaWidth(text, fontSize = 7.2) {
+  const safe = toAsciiSafe(text);
+  let units = 0;
+  for (let i = 0; i < safe.length; i += 1) {
+    const ch = safe[i];
+    if ('ilI|!:;.,\'` '.includes(ch)) units += 0.28;
+    else if ('fjrt()[]/\\-'.includes(ch)) units += 0.34;
+    else if ('WM@%&'.includes(ch)) units += 0.86;
+    else if (ch >= 'A' && ch <= 'Z') units += 0.66;
+    else if (ch >= '0' && ch <= '9') units += 0.56;
+    else units += 0.52;
+  }
+  return units * fontSize;
+}
+
 function fmtNum(val, decimals = 2) {
   const n = Number(val);
   if (val === null || val === undefined || val === '' || !Number.isFinite(n)) return '-';
@@ -221,7 +236,22 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
   const period = String(reportPayload.period || '2025/2026');
   const scopeLabel = reportPayload.scopeLabel || 'Unit Kerja';
   const generatedBy = reportPayload.generatedBy || 'Sistem PERFORMA ITPLN';
-  const generatedAt = reportPayload.generatedAt || new Date().toLocaleString('id-ID');
+  const nowFallback = new Date();
+  const printedDate = reportPayload.printedDate || nowFallback.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Jakarta',
+  });
+  const printedTime = reportPayload.printedTime || `${nowFallback.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Jakarta',
+  }).replace(/:/g, '.')} WIB`;
+  const printedBy = reportPayload.printedBy || generatedBy;
+  const generatedAt = reportPayload.generatedAt || `${printedDate}, ${printedTime}`;
   const totalScore = reportPayload.totalScore !== undefined ? fmtNum(reportPayload.totalScore, 2) : '-';
   const approvalStatus = reportPayload.approvalStatus || 'Belum Mengirim';
   const rows = Array.isArray(reportPayload.rows) ? reportPayload.rows : [];
@@ -241,18 +271,25 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
     ? ` | Rata-rata Capaian: ${fmtNum(reportPayload.avgRatioPercent, 2)}%`
     : '';
 
-  // Definisi kolom tabel A4 Landscape (total = 785.89 pt)
+  // Definisi kolom tabel A4 Landscape (total = 785.89 pt), menghormati custom columnHeaders bila tersedia
+  const colHdr = reportPayload.columnHeaders && typeof reportPayload.columnHeaders === 'object'
+    ? reportPayload.columnHeaders
+    : {};
+  const customColLabel = (letter, fallback) => {
+    const val = String(colHdr[letter] || '').trim();
+    return val ? val.slice(0, 22) : fallback;
+  };
   const cols = [
     { key: 'coord', label: 'Sel', w: 34, chars: 6 },
-    { key: 'code', label: 'Kode', w: 38, chars: 7 },
-    { key: 'indikator', label: 'Indikator Kinerja KPI', w: 180, chars: 34 },
-    { key: 'pic', label: 'PIC', w: 54, chars: 10 },
-    { key: 'bobot', label: 'Bobot', w: 38, chars: 7 },
-    { key: 'target', label: 'Target (100%)', w: 64, chars: 12 },
-    { key: 'realisasi', label: 'Isian Realisasi', w: 94, chars: 17 },
-    { key: 'capaian', label: 'Capaian (%)', w: 56, chars: 10 },
+    { key: 'code', label: customColLabel('A', 'Kode'), w: 38, chars: 7 },
+    { key: 'indikator', label: customColLabel('B', 'Indikator Kinerja KPI'), w: 180, chars: 34 },
+    { key: 'pic', label: customColLabel('C', 'PIC'), w: 54, chars: 10 },
+    { key: 'bobot', label: customColLabel('F', 'Bobot'), w: 38, chars: 7 },
+    { key: 'target', label: customColLabel('G', 'Target (100%)'), w: 64, chars: 12 },
+    { key: 'realisasi', label: customColLabel('E', 'Isian Realisasi'), w: 94, chars: 17 },
+    { key: 'capaian', label: customColLabel('J', 'Capaian (%)'), w: 56, chars: 10 },
     { key: 'evaluasi', label: 'Status Evaluasi', w: 80, chars: 18 },
-    { key: 'skor', label: 'Skor', w: 38, chars: 7 },
+    { key: 'skor', label: customColLabel('K', 'Skor'), w: 38, chars: 7 },
     { key: 'eviden', label: 'Bukti Eviden (Klik)', w: 109.89, chars: 21 },
   ];
 
@@ -500,12 +537,24 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
   const pagesRootId = addObj(''); // diisi setelah seluruh halaman selesai dibuat
   const pageIds = [];
 
+  const safePrintedByClean = toAsciiSafe(printedBy);
+  const compactPrintedBy = safePrintedByClean.length > 52
+    ? `${safePrintedByClean.slice(0, 49).trimEnd()}...`
+    : safePrintedByClean;
+  const rightFooterLine = `Dicetak oleh: ${compactPrintedBy} | Tanggal: ${toAsciiSafe(printedDate)} | Waktu: ${toAsciiSafe(printedTime)}`;
+  const rightFooterW = estimateHelveticaWidth(rightFooterLine, 7.2);
+  const rightFooterX = Math.max(MARGIN_X + 275, PAGE_W - MARGIN_X - rightFooterW);
+
   pages.forEach((pg, pageIdx) => {
     const footerLine = `PERFORMA ITPLN - Dokumen Resmi Evaluasi KPI | Halaman ${pageIdx + 1} dari ${pages.length}`;
     const fullStream = [
       ...pg.ops,
+      '0.847 0.894 0.918 RG 0.45 w',
+      `${MARGIN_X} 29 m ${(PAGE_W - MARGIN_X).toFixed(2)} 29 l S`,
       'BT /F1 7.2 Tf 0.278 0.333 0.412 rg',
       `${MARGIN_X} 18 Td (${escapePdfLiteral(footerLine)}) Tj ET`,
+      'BT /F1 7.2 Tf 0.278 0.333 0.412 rg',
+      `${rightFooterX.toFixed(2)} 18 Td (${escapePdfLiteral(rightFooterLine)}) Tj ET`,
     ].join('\n');
     const streamBytes = Buffer.byteLength(fullStream, 'latin1');
     const contentId = addObj(`<< /Length ${streamBytes} >>\nstream\n${fullStream}\nendstream`);

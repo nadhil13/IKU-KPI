@@ -19,9 +19,45 @@ const usersList = MOCK_ACCOUNTS;
 const roleLabels = {
   all: 'Semua peran',
   kpi_only: 'Unit Kerja KPI (PIC Utama)',
+  pimpinan: 'Pimpinan / Rektorat (Hanya Lihat)',
   spi: 'Satuan Pengawasan Internal (SPI)',
-  superadmin_prp: 'Admin',
+  superadmin_prp: 'Admin (Superadmin Tunggal)',
 };
+
+const PIMPINAN_PRESETS = [
+  { label: 'Rektor ITPLN (R)', shortName: 'Rektor', avatar: 'REKT', unit: 'Rektorat ITPLN (R)', badge: 'PIMPINAN · R' },
+  { label: 'Wakil Rektor I (WR 1)', shortName: 'WR 1', avatar: 'WR1', unit: 'Wakil Rektor I (WR 1)', badge: 'PIMPINAN · WR 1' },
+  { label: 'Wakil Rektor II (WR 2)', shortName: 'WR 2', avatar: 'WR2', unit: 'Wakil Rektor II (WR 2)', badge: 'PIMPINAN · WR 2' },
+  { label: 'Wakil Rektor III (WR 3)', shortName: 'WR 3', avatar: 'WR3', unit: 'Wakil Rektor III (WR 3)', badge: 'PIMPINAN · WR 3' },
+  { label: 'Wakil Rektor IV (WR 4)', shortName: 'WR 4', avatar: 'WR4', unit: 'Wakil Rektor IV (WR 4)', badge: 'PIMPINAN · WR 4' },
+];
+
+const ROLE_GOVERNANCE_RULES = [
+  {
+    role: 'superadmin_prp',
+    title: 'Admin (Superadmin Tunggal)',
+    scope: 'Otoritas Penuh Sistem & Tata Kelola',
+    rule: 'Wajib tepat 1 akun aktif (tidak boleh ganda) agar tidak terjadi bentrok data, perubahan struktur tabel, maupun konfigurasi.',
+  },
+  {
+    role: 'pimpinan',
+    title: 'Pimpinan / Rektorat (R, WR 1 - WR 4)',
+    scope: 'Dashboard Eksekutif & Skor Institusi (Hanya Lihat)',
+    rule: 'Dapat ditambahkan untuk jajaran pimpinan. Tanpa menu inputan, tanpa rincian isian/eviden, tanpa buku panduan; fokus pantau status Hijau/Kuning/Merah.',
+  },
+  {
+    role: 'kpi_only',
+    title: 'Unit Kerja KPI (PIC Utama)',
+    scope: 'Input Realisasi & Bukti Eviden per Kode PIC',
+    rule: 'Wajib memiliki minimal 1 Kode PIC Penanggung Jawab. Terisolasi penuh per unit kerja dan mendukung unggah dokumen maks. 2 MB atau tautan.',
+  },
+  {
+    role: 'spi',
+    title: 'Satuan Pengawasan Internal (SPI)',
+    scope: 'Pemeriksaan Rekap Tervalidasi & Input Mandiri SPI',
+    rule: 'Hanya melihat data unit lain yang sudah disahkan Admin serta mengisi indikator KPI mandiri unit SPI.',
+  },
+];
 
 const readUsers = () => {
   const auditLogs = readAudit();
@@ -41,13 +77,15 @@ const readUsers = () => {
       : (user.lastActivity || 'Belum tercatat');
     return {
       ...user,
-      picCodes: user.role === 'superadmin_prp' ? [] : (Array.isArray(user.picCodes) ? user.picCodes : []),
+      picCodes: (user.role === 'superadmin_prp' || user.role === 'pimpinan') ? [] : (Array.isArray(user.picCodes) ? user.picCodes : []),
       roleLabel: roleLabels[user.role] || user.role,
       accessScope: user.role === 'superadmin_prp'
-        ? 'OTORITAS PENUH KPI'
-        : user.role === 'spi'
-          ? 'REKAP TERVALIDASI & INPUT MANDIRI SPI'
-          : 'PORTAL KPI UNIT',
+        ? 'OTORITAS PENUH KPI (SUPERADMIN TUNGGAL)'
+        : user.role === 'pimpinan'
+          ? 'DASHBOARD EKSEKUTIF · HANYA LIHAT (VIEW-ONLY)'
+          : user.role === 'spi'
+            ? 'REKAP TERVALIDASI & INPUT MANDIRI SPI'
+            : 'PORTAL KPI UNIT',
       lastLoginAt: loginAt,
       lastActivity: formattedLogin,
     };
@@ -170,6 +208,7 @@ export default function Users() {
     const raw = String(currentAvatar || '').trim().toUpperCase();
     if (raw && raw !== 'PIC') return raw.slice(0, 4);
     if (role === 'superadmin_prp') return 'ADM';
+    if (role === 'pimpinan') return 'PIMP';
     if (role === 'spi') return 'SPI';
     if (Array.isArray(picCodes) && picCodes.length > 0 && picCodes[0]) {
       return String(picCodes[0]).trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'UNIT';
@@ -263,6 +302,13 @@ export default function Users() {
       return;
     }
     if (
+      editing.role === 'superadmin_prp'
+      && latest.some((item) => item.id !== editing.id && item.role === 'superadmin_prp')
+    ) {
+      setModalError('Aturan Tata Kelola: Akun Superadmin hanya boleh dimiliki oleh satu pihak tunggal agar tidak terjadi bentrok data dan konfigurasi.');
+      return;
+    }
+    if (
       original?.role === 'superadmin_prp'
       && original.status === 'Aktif'
       && (editing.role !== 'superadmin_prp' || editing.status !== 'Aktif')
@@ -274,30 +320,40 @@ export default function Users() {
 
     const badgeText = editing.role === 'kpi_only'
       ? `PIC UTAMA: ${cleanPicCodes.join(', ')}`
-      : editing.role === 'spi'
-        ? 'SPI · REKAP & INPUT MANDIRI'
-        : 'ADMIN';
+      : editing.role === 'pimpinan'
+        ? (String(editing.badge || '').trim() || `PIMPINAN · ${String(editing.shortName || 'REKTORAT').trim().toUpperCase()}`)
+        : editing.role === 'spi'
+          ? 'SPI · REKAP & INPUT MANDIRI'
+          : 'ADMIN';
 
     const titleText = editing.role === 'kpi_only'
       ? `PIC Utama Unit ${cleanPicCodes.join(', ')}`
-      : editing.role === 'spi'
-        ? 'Satuan Pengawasan Internal (SPI)'
-        : 'Admin';
+      : editing.role === 'pimpinan'
+        ? `Pimpinan · ${editing.name.trim()}`
+        : editing.role === 'spi'
+          ? 'Satuan Pengawasan Internal (SPI)'
+          : 'Admin';
 
     const scopeText = editing.role === 'spi'
       ? 'Rekapitulasi Tervalidasi & Input Mandiri KPI SPI'
-      : editing.role === 'superadmin_prp'
-        ? 'Otoritas Penuh Seluruh Unit KPI'
-        : `KPI (${cleanPicCodes.join(', ')})`;
+      : editing.role === 'pimpinan'
+        ? 'Dashboard Eksekutif & Skor Institusi (Hanya Lihat)'
+        : editing.role === 'superadmin_prp'
+          ? 'Otoritas Penuh Seluruh Unit KPI (Superadmin Tunggal)'
+          : `KPI (${cleanPicCodes.join(', ')})`;
 
     const derivedAvatar = deriveUserMonogram(
       editing.role,
       cleanPicCodes,
       editing.name,
-      original && original.avatar && original.avatar !== 'PIC' ? editing.avatar : '',
+      editing.avatar && editing.avatar !== 'PIC' ? editing.avatar : '',
     );
     const derivedShortName = String(editing.shortName || '').trim()
-      || (editing.role === 'kpi_only' && cleanPicCodes[0] ? cleanPicCodes[0] : derivedAvatar);
+      || (editing.role === 'kpi_only' && cleanPicCodes[0]
+        ? cleanPicCodes[0]
+        : editing.role === 'pimpinan'
+          ? editing.name.trim()
+          : derivedAvatar);
 
     const normalized = {
       ...original,
@@ -488,7 +544,11 @@ export default function Users() {
   }, []);
 
   const kpiActiveCount = users.filter((item) => item.role === 'kpi_only' && item.status === 'Aktif').length;
+  const pimpinanActiveCount = users.filter((item) => item.role === 'pimpinan' && item.status === 'Aktif').length;
   const spiCount = users.filter((item) => item.role === 'spi' && item.status === 'Aktif').length;
+  const hasOtherSuperadminForModal = Boolean(
+    editing && users.some((item) => item.id !== editing.id && item.role === 'superadmin_prp'),
+  );
 
   return (
     <section ref={pageRef} className="users-page">
@@ -499,11 +559,11 @@ export default function Users() {
           </div>
           <h1 className="users-title">Manajemen Pengguna</h1>
           <p className="users-description">
-            Kelola akun khusus Portal KPI ITPLN, pemisahan tegas akun Admin dan Unit PRP, penugasan Kode PIC unit kerja, akses SPI, serta pantau timestamp login terakhir.
+            Kelola akun Portal KPI ITPLN, jajaran Pimpinan / Rektorat (R, WR 1-4) berstatus Hanya Lihat, aturan Superadmin tunggal, penugasan Kode PIC unit kerja, akses SPI, serta timestamp login terakhir.
           </p>
         </div>
         <button className="users-action users-head-anim" type="button" onClick={openCreate}>
-          <Plus size={16} /> Tambah Akun Unit / PIC
+          <Plus size={16} /> Tambah Akun Baru
         </button>
       </div>
 
@@ -543,15 +603,24 @@ export default function Users() {
           <strong>{users.length.toString().padStart(2, '0')}</strong>
           <small>Terdaftar pada sistem</small>
         </div>
+        <button
+          type="button"
+          className="users-stat"
+          style={{ textAlign: 'left', cursor: 'pointer', font: 'inherit' }}
+          aria-pressed={filterRole === 'pimpinan'}
+          onClick={() => setFilterRole((role) => (role === 'pimpinan' ? 'all' : 'pimpinan'))}
+        >
+          <span>Akun Pimpinan (R &amp; WR 1-4)</span>
+          <strong>{pimpinanActiveCount.toString().padStart(2, '0')}</strong>
+          <small>
+            Hanya Lihat Eksekutif ·{' '}
+            {filterRole === 'pimpinan' ? 'klik untuk semua akun' : 'klik untuk saring pimpinan'}
+          </small>
+        </button>
         <div className="users-stat">
-          <span>Akun Unit PIC KPI</span>
-          <strong>{kpiActiveCount.toString().padStart(2, '0')}</strong>
-          <small>Terkunci per kode PIC indikator</small>
-        </div>
-        <div className="users-stat">
-          <span>Akun Unit SPI</span>
-          <strong>{spiCount.toString().padStart(2, '0')}</strong>
-          <small>Rekap tervalidasi &amp; input mandiri SPI</small>
+          <span>Akun Unit PIC &amp; SPI</span>
+          <strong>{(kpiActiveCount + spiCount).toString().padStart(2, '0')}</strong>
+          <small>{kpiActiveCount} Unit PIC · {spiCount} Unit SPI aktif</small>
         </div>
         <button
           type="button"
@@ -560,14 +629,93 @@ export default function Users() {
           aria-pressed={filterRole === 'superadmin_prp'}
           onClick={() => setFilterRole((role) => (role === 'superadmin_prp' ? 'all' : 'superadmin_prp'))}
         >
-          <span>Akun Administrator</span>
+          <span>Superadmin Tunggal</span>
           <strong>{users.filter((item) => item.role === 'superadmin_prp').length.toString().padStart(2, '0')}</strong>
           <small>
-            {users.filter((item) => item.role === 'superadmin_prp' && item.status === 'Aktif').length} aktif ·{' '}
-            {filterRole === 'superadmin_prp' ? 'klik untuk semua akun' : 'klik untuk saring admin'}
+            Maks. 1 akun aktif ·{' '}
+            {filterRole === 'superadmin_prp' ? 'klik untuk semua akun' : 'tidak boleh ganda'}
           </small>
         </button>
       </div>
+
+      {/* Pengaturan Role & Aturan Penambahan Akun */}
+      <section
+        aria-label="Pengaturan Role dan Aturan Penambahan Akun"
+        style={{
+          marginBottom: '1.25rem',
+          border: '1px solid #CBD5E1',
+          borderRadius: '8px',
+          background: '#FFFFFF',
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            padding: '0.85rem 1.15rem',
+            background: '#F7FAFB',
+            borderBottom: '1px solid #D8E4EA',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '0.5rem',
+          }}
+        >
+          <div>
+            <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.64rem', fontWeight: 800, color: '#0E7480', letterSpacing: '0.07em', textTransform: 'uppercase' }}>
+              PENGATURAN ROLE &amp; ATURAN PENAMBAHAN AKUN
+            </div>
+            <h2 style={{ margin: '0.15rem 0 0', fontFamily: 'Outfit, sans-serif', fontSize: '1rem', fontWeight: 800, color: '#072534' }}>
+              Matriks Hak Akses &amp; Kebijakan Superadmin Tunggal
+            </h2>
+          </div>
+          <span
+            style={{
+              fontFamily: 'var(--ent-mono)',
+              fontSize: '0.67rem',
+              fontWeight: 800,
+              color: '#094E68',
+              background: '#EDF3F6',
+              border: '1px solid #B8CAD4',
+              borderRadius: '6px',
+              padding: '0.3rem 0.65rem',
+            }}
+          >
+            SUPERADMIN AKTIF: {users.filter((item) => item.role === 'superadmin_prp' && item.status === 'Aktif').length}/1 (TUNGGAL)
+          </span>
+        </div>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))',
+            gap: '0.75rem',
+            padding: '0.95rem 1.15rem',
+          }}
+        >
+          {ROLE_GOVERNANCE_RULES.map((item) => (
+            <div
+              key={item.role}
+              style={{
+                padding: '0.8rem 0.9rem',
+                borderRadius: '6px',
+                border: item.role === 'superadmin_prp' ? '1.5px solid #094E68' : '1px solid #D8E4EA',
+                background: item.role === 'superadmin_prp' ? '#F7FAFB' : '#FFFFFF',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.3rem',
+              }}
+            >
+              <strong style={{ fontSize: '0.82rem', color: '#072534' }}>{item.title}</strong>
+              <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.65rem', fontWeight: 700, color: '#0E7480' }}>
+                {item.scope}
+              </span>
+              <p style={{ margin: '0.15rem 0 0', fontSize: '0.74rem', color: '#334155', lineHeight: 1.48 }}>
+                {item.rule}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
 
       <div className="users-table-card">
         <div className="users-toolbar">
@@ -915,12 +1063,34 @@ export default function Users() {
                     aria-label="Peran"
                     disabled={editing.email === currentUser?.email}
                     value={editing.role}
-                    onChange={(e) => setEditing({ ...editing, role: e.target.value })}
+                    onChange={(e) => {
+                      const nextRole = e.target.value;
+                      setEditing((prev) => {
+                        if (!prev) return prev;
+                        if (nextRole === 'pimpinan') {
+                          return { ...prev, role: 'pimpinan', picCodes: [], badge: prev.badge || 'PIMPINAN' };
+                        }
+                        if (nextRole === 'spi') {
+                          return { ...prev, role: 'spi', picCodes: ['SPI'] };
+                        }
+                        return { ...prev, role: nextRole };
+                      });
+                    }}
                   >
                       <option value="kpi_only">Unit Kerja KPI (PIC Utama)</option>
+                      <option value="pimpinan">Pimpinan / Rektorat (Hanya Lihat)</option>
                       <option value="spi">Satuan Pengawasan Internal (SPI)</option>
-                      <option value="superadmin_prp">Admin</option>
+                      <option value="superadmin_prp" disabled={hasOtherSuperadminForModal}>
+                        {hasOtherSuperadminForModal
+                          ? 'Admin / Superadmin (Terkunci: Hanya 1 Akun)'
+                          : 'Admin (Superadmin Tunggal)'}
+                      </option>
                   </select>
+                  {hasOtherSuperadminForModal && (
+                    <span style={{ fontSize: '0.68rem', color: '#475569', fontWeight: 500, lineHeight: 1.4 }}>
+                      Peran Superadmin dikunci pada satu akun aktif agar tidak terjadi bentrok data.
+                    </span>
+                  )}
                 </label>
 
                 <label htmlFor="user-modal-status" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>
@@ -940,6 +1110,83 @@ export default function Users() {
                   </select>
                 </label>
               </div>
+
+              {editing.role === 'pimpinan' && (
+                <div
+                  style={{
+                    border: '1px solid #D8E4EA',
+                    borderRadius: '8px',
+                    padding: '0.85rem',
+                    background: '#F7FAFB',
+                    display: 'grid',
+                    gap: '0.6rem',
+                  }}
+                >
+                  <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#072534' }}>
+                    Konfigurasi Jabatan &amp; Label Pimpinan (Rektor / WR 1 - WR 4)
+                  </div>
+                  <p style={{ margin: 0, fontSize: '0.73rem', color: '#475569', lineHeight: 1.45 }}>
+                    Akun Pimpinan memiliki hak akses <strong>Hanya Lihat (View-Only)</strong> khusus Dashboard Eksekutif serta Capaian &amp; Skor Institusi tanpa menu inputan, tanpa berkas eviden, dan tanpa buku panduan.
+                  </p>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                    {PIMPINAN_PRESETS.map((preset) => (
+                      <button
+                        key={preset.shortName}
+                        type="button"
+                        onClick={() => setEditing((prev) => (prev ? {
+                          ...prev,
+                          name: preset.label,
+                          shortName: preset.shortName,
+                          unit: preset.unit,
+                          avatar: preset.avatar,
+                          badge: preset.badge,
+                        } : prev))}
+                        style={{
+                          minHeight: '38px',
+                          padding: '0.3rem 0.65rem',
+                          borderRadius: '6px',
+                          border: editing.shortName === preset.shortName ? '1.5px solid #094E68' : '1px solid #94A3B8',
+                          background: editing.shortName === preset.shortName ? '#094E68' : '#FFFFFF',
+                          color: editing.shortName === preset.shortName ? '#FFFFFF' : '#072534',
+                          fontFamily: 'var(--ent-mono)',
+                          fontSize: '0.7rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {preset.shortName}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: '0.65rem' }}>
+                    <label htmlFor="user-modal-shortname" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>
+                      Label Singkat (mis. Rektor, WR 1)
+                      <input
+                        id="user-modal-shortname"
+                        name="user_shortname"
+                        className="ent-input"
+                        style={{ minHeight: '42px' }}
+                        placeholder="Contoh: WR 1"
+                        value={editing.shortName || ''}
+                        onChange={(e) => setEditing({ ...editing, shortName: e.target.value })}
+                      />
+                    </label>
+                    <label htmlFor="user-modal-avatar" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>
+                      Kode Inisial (maks. 4 huruf)
+                      <input
+                        id="user-modal-avatar"
+                        name="user_avatar"
+                        className="ent-input"
+                        style={{ minHeight: '42px' }}
+                        maxLength={4}
+                        placeholder="Contoh: WR1"
+                        value={editing.avatar || ''}
+                        onChange={(e) => setEditing({ ...editing, avatar: e.target.value.toUpperCase() })}
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
 
               {(editing.role === 'kpi_only' || editing.role === 'dual') && (
                 <div

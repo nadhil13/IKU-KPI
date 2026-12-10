@@ -347,7 +347,7 @@ function subscriptionMatchesTarget(sub, filter = {}) {
     if (tType === 'ROLE') {
       const lowerVal = tVal.toLowerCase();
       const lowerRole = subRole.toLowerCase();
-      if (tVal.toUpperCase() === 'ALL_UNITS') return lowerRole !== 'superadmin_prp' && lowerRole !== 'spi';
+      if (tVal.toUpperCase() === 'ALL_UNITS') return lowerRole !== 'superadmin_prp' && lowerRole !== 'spi' && lowerRole !== 'pimpinan';
       return (
         lowerRole === lowerVal
         || (lowerVal === 'kpi_only' && lowerRole === 'dual')

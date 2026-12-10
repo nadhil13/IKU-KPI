@@ -107,6 +107,9 @@ const QUICK_TEMPLATES = [
 
 function resolveBroadcastActionUrl(rawUrl, user) {
   const url = rawUrl || '/internal';
+  if (user?.role === 'pimpinan') {
+    return '/internal/executive';
+  }
   if (user?.role === 'superadmin_prp' && (url === '/internal' || url === '/internal/kpi' || url === '/internal/dashboard')) {
     return '/internal/admin/governance?tab=submissions';
   }
@@ -129,6 +132,7 @@ function formatBroadcastTargetLabel(b, kpiCount = getActiveKpiUnitAccountCount()
   if (!b) return 'Semua Akun';
   if (b.targetType === 'ALL') return 'Seluruh Akun Portal KPI';
   if (b.targetType === 'ROLE') {
+    if (b.targetValue === 'pimpinan') return 'Jajaran Pimpinan / Rektorat (R, WR 1-4)';
     return b.targetValue === 'spi'
       ? 'Satuan Pengawasan Internal (SPI)'
       : `Seluruh Unit PIC KPI (${kpiCount} Akun/Unit)`;

@@ -223,7 +223,61 @@
 .kpi-designer-page .sheet thead tr.letters th.corner-cell {
   background: #E2EDF2;
 }
-.kpi-designer-page .sheet thead tr.titles th { top: 24px; padding: .48rem .4rem; font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid var(--line-strong); }
+.kpi-designer-page .sheet thead tr.titles th { top: 24px; padding: .22rem .25rem; font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid var(--line-strong); }
+.kpi-designer-page .col-header-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #072534;
+  font: 700 .68rem/1.25 'Inter', sans-serif;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  text-align: center;
+  padding: .3rem .25rem;
+}
+.kpi-designer-page .col-header-input:hover {
+  border-color: var(--line-strong);
+  background: #FFFFFF;
+}
+.kpi-designer-page .col-header-input:focus,
+.kpi-designer-page .col-header-input:focus-visible {
+  border-color: var(--accent);
+  background: #FFFFFF;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.kpi-designer-page .cell-in-range {
+  background: #E0F2FE !important;
+  box-shadow: inset 0 0 0 2px #094E68 !important;
+}
+.kpi-designer-page .cell-active-focus {
+  box-shadow: inset 0 0 0 2px #0E7480;
+}
+.kpi-designer-page .cell-merged-span {
+  background: #F4F9FB !important;
+}
+.kpi-designer-page .merge-toolbar-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+  padding: .45rem .85rem;
+  border-bottom: 1px solid var(--line);
+  background: #FFFFFF;
+  font-size: .72rem;
+}
+.kpi-designer-page .merge-toolbar-bar button {
+  min-height: 32px;
+  padding: .28rem .6rem;
+  font-size: .71rem;
+}
+.kpi-designer-page .merge-toolbar-bar button.active-toggle {
+  background: #094E68;
+  border-color: #094E68;
+  color: #FFFFFF;
+}
 .kpi-designer-page .sheet .gutter {
   position: sticky; left: 0; z-index: 3; background: #EDF3F6; color: #072534; text-align: center;
   font: 700 .7rem/1 'JetBrains Mono', ui-monospace, Consolas, monospace; padding-top: .55rem;

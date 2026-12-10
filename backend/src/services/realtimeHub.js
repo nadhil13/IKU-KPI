@@ -301,7 +301,20 @@ export function publishRealtimeEvent(eventName, payload, filterFn = null) {
               return actor === clientEmail || toList.includes(clientEmail);
             });
           }
-          if (client.user?.role !== 'spi') {
+          if (client.user?.role === 'pimpinan') {
+            delete nextStores.prp_users;
+            delete nextStores.prp_notifications_v1;
+            delete nextStores.prp_email_outbox_v1;
+            delete nextStores.prp_kpi_config;
+            delete nextStores.prp_spi_audit_v1;
+            delete nextPayload.users;
+            nextPayload.audit = [];
+            if (Array.isArray(nextPayload.updatedKeys)) {
+              nextPayload.updatedKeys = nextPayload.updatedKeys.filter(
+                (k) => !['prp_users', 'prp_notifications_v1', 'prp_email_outbox_v1', 'prp_kpi_config', 'prp_spi_audit_v1'].includes(k),
+              );
+            }
+          } else if (client.user?.role !== 'spi') {
             delete nextStores.prp_spi_audit_v1;
             if (Array.isArray(nextPayload.updatedKeys)) {
               nextPayload.updatedKeys = nextPayload.updatedKeys.filter((k) => k !== 'prp_spi_audit_v1');
