@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   Users,
   UserCircle,
   LogOut,
+  Loader2,
   Menu,
   X,
   ShieldCheck,
@@ -1424,11 +1426,14 @@ export default function InternalLayout() {
             type="button"
             onClick={handleLogout}
             disabled={loggingOut}
+            aria-busy={loggingOut}
             title="Keluar Sesi"
             className="corp-logout-btn"
-            style={{ opacity: loggingOut ? 0.65 : 1, cursor: loggingOut ? 'wait' : 'pointer' }}
+            style={{ opacity: loggingOut ? 0.78 : 1, cursor: loggingOut ? 'wait' : 'pointer' }}
           >
-            <LogOut size={14} />
+            {loggingOut
+              ? <Loader2 size={14} className="corp-spin-icon" aria-hidden="true" />
+              : <LogOut size={14} aria-hidden="true" />}
             <span>{loggingOut ? 'Keluar...' : 'Keluar'}</span>
           </button>
         </div>
@@ -2827,7 +2832,131 @@ export default function InternalLayout() {
         </div>
       )}
 
+      {loggingOut && typeof document !== 'undefined' && createPortal(
+        <div
+          role="status"
+          aria-live="assertive"
+          aria-busy="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 10050,
+            background: 'rgba(7, 37, 52, 0.45)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1.25rem',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '390px',
+              background: '#FFFFFF',
+              border: '1px solid #CBD5E1',
+              borderRadius: '12px',
+              padding: '1.5rem 1.45rem',
+              boxShadow: '0 22px 48px rgba(7, 37, 52, 0.28)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              textAlign: 'center',
+              gap: '0.85rem',
+            }}
+          >
+            <div
+              style={{
+                width: '54px',
+                height: '54px',
+                borderRadius: '999px',
+                background: '#EDF3F6',
+                border: '1px solid #B8D4E0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#094E68',
+              }}
+            >
+              <Loader2 size={26} className="corp-spin-icon" aria-hidden="true" />
+            </div>
+            <div style={{ display: 'grid', gap: '0.28rem' }}>
+              <strong
+                style={{
+                  fontFamily: "'Outfit', sans-serif",
+                  fontSize: '1.02rem',
+                  fontWeight: 800,
+                  color: '#072534',
+                }}
+              >
+                Mengakhiri Sesi Aman
+              </strong>
+              <span style={{ fontSize: '0.82rem', color: '#334155', lineHeight: 1.45, fontWeight: 600 }}>
+                Menyimpan perubahan terakhir dan memutus sesi aktif pada server pusat...
+              </span>
+              {currentUser?.email && (
+                <span
+                  style={{
+                    marginTop: '0.15rem',
+                    fontFamily: 'var(--ent-mono)',
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    color: '#094E68',
+                  }}
+                >
+                  {currentUser.name || currentUser.shortName} ({currentUser.email})
+                </span>
+              )}
+            </div>
+            <div className="corp-logout-progress-track" aria-hidden="true">
+              <div className="corp-logout-progress-bar" />
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
       <style>{`
+        @keyframes corpSpin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
+        @keyframes corpProgressSlide {
+          0% { transform: translateX(-100%); }
+          100% { transform: translateX(260%); }
+        }
+        .corp-spin-icon {
+          animation: corpSpin 0.85s linear infinite;
+          flex-shrink: 0;
+        }
+        .corp-logout-progress-track {
+          position: relative;
+          width: 100%;
+          height: 4px;
+          border-radius: 999px;
+          background: #D8E4EA;
+          overflow: hidden;
+        }
+        .corp-logout-progress-bar {
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 42%;
+          height: 100%;
+          border-radius: 999px;
+          background: linear-gradient(90deg, #094E68 0%, #0E7480 65%, #38BDF8 100%);
+          animation: corpProgressSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .corp-spin-icon,
+          .corp-logout-progress-bar {
+            animation: none !important;
+          }
+          .corp-logout-progress-bar {
+            width: 100% !important;
+            transform: none !important;
+          }
+        }
         .cmd-palette-field::placeholder {
           color: #475569;
         }

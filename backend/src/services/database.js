@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword, computeSha256, isExplicitAppSecretConfigured } from '../config/security.js';
-import { getRemotePersistenceStatus, isRemotePersistenceEnabled } from './remotePersistence.js';
+import { getRemotePersistenceStatus, isRemotePersistenceEnabled, registerPostImportMigrationHook } from './remotePersistence.js';
 import { KPI_SECTIONS_CONFIG } from '../../../src/features/kpi/kpiTemplateConfig.js';
 import { normalizeKpiSections } from '../../../src/features/kpi/kpiSchema.js';
 
@@ -557,6 +557,9 @@ export function getDatabase(customPath = null) {
     if (resolvedPath !== ':memory:') {
       fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
       if (
+        !customPath &&
+        !process.env.PERFORMA_DB_PATH &&
+        Boolean(process.env.VERCEL) &&
         resolvedPath !== BUNDLED_DB_PATH &&
         !fs.existsSync(resolvedPath) &&
         fs.existsSync(BUNDLED_DB_PATH)
@@ -969,6 +972,8 @@ function applyKpiRoleSeparationMigrations(db) {
     // Abaikan apabila tabel audit_logs belum terisi
   }
 }
+
+registerPostImportMigrationHook(applyKpiRoleSeparationMigrations);
 
 function buildCanonicalKpiWorkflowSeed(db) {
   const now = new Date().toISOString();

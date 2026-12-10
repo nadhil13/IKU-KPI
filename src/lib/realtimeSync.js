@@ -956,49 +956,62 @@ export async function triggerDatabaseCheckpoint() {
   }
 }
 
-export async function loginViaBackend(email, password) {
+export async function loginViaBackend(email, password, { onStatus } = {}) {
+  const maxAttempts = 3;
+  const retryDelaysMs = [700, 1400];
   try {
     const priorAccessToken = readTabAccessToken();
-    const res = await fetch(apiUrl('/api/v1/auth/login'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Tab-Isolated': '1',
-        ...(priorAccessToken ? { 'X-Prior-Session-Token': priorAccessToken } : {}),
-      },
-      body: JSON.stringify({
-        email,
-        password,
-        ...(priorAccessToken ? { priorAccessToken } : {}),
-      }),
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-      return { handledByBackend: false };
-    }
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const res = await fetch(apiUrl('/api/v1/auth/login'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Tab-Isolated': '1',
+          ...(priorAccessToken ? { 'X-Prior-Session-Token': priorAccessToken } : {}),
+        },
+        body: JSON.stringify({
+          email,
+          password,
+          ...(priorAccessToken ? { priorAccessToken } : {}),
+        }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        return { handledByBackend: false };
+      }
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        const isExplicitMaintenance = Boolean(data.maintenanceMode || data.code === 'MAINTENANCE_MODE');
+        const isTransientBusy = res.status === 503 && !isExplicitMaintenance;
+        if (isTransientBusy && attempt < maxAttempts - 1) {
+          onStatus?.(`Menunggu sinkronisasi server pusat (percobaan ${attempt + 2}/${maxAttempts})...`);
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt] || 1200));
+          continue;
+        }
+        return {
+          handledByBackend: true,
+          success: false,
+          status: res.status,
+          code: String(data.code || ''),
+          message: data.error || 'Autentikasi gagal.',
+          maintenanceMode: isExplicitMaintenance,
+          maintenanceMessage: typeof data.maintenanceMessage === 'string' ? data.maintenanceMessage : '',
+          remainingAttempts: typeof data.remainingAttempts === 'number' ? data.remainingAttempts : null,
+          retryAfterSec: Number(data.retryAfterSec) || 0,
+        };
+      }
+      if (data.accessToken) {
+        setAccessToken(data.accessToken);
+      }
       return {
         handledByBackend: true,
-        success: false,
-        status: res.status,
-        message: data.error || 'Autentikasi gagal.',
-        maintenanceMode: Boolean(data.maintenanceMode),
-        maintenanceMessage: typeof data.maintenanceMessage === 'string' ? data.maintenanceMessage : '',
-        remainingAttempts: typeof data.remainingAttempts === 'number' ? data.remainingAttempts : null,
-        retryAfterSec: Number(data.retryAfterSec) || 0,
+        success: true,
+        user: data.user,
+        accessToken: data.accessToken,
+        concurrentSessions: data.concurrentSessions || null,
       };
     }
-    if (data.accessToken) {
-      setAccessToken(data.accessToken);
-    }
-    return {
-      handledByBackend: true,
-      success: true,
-      user: data.user,
-      accessToken: data.accessToken,
-      concurrentSessions: data.concurrentSessions || null,
-    };
+    return { handledByBackend: false };
   } catch {
     return { handledByBackend: false };
   }

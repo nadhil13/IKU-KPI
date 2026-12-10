@@ -1172,10 +1172,13 @@ export async function handleApiRequest(req, res) {
   const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || 'GET');
   const NON_SNAPSHOT_MUTATION_PATHS = new Set([
     '/api/v1/evidence/verify-link',
+    '/api/v1/auth/login',
     '/api/v1/auth/logout',
     '/api/v1/auth/sessions/heartbeat',
     '/api/v1/auth/sessions/sleep',
     '/api/v1/notifications/email',
+    '/api/v1/reports/kpi/pdf',
+    '/api/v1/reports/kpi/excel',
   ]);
   const requiresRemoteWriteTx = isMutation && !NON_SNAPSHOT_MUTATION_PATHS.has(pathname) && isRemotePersistenceEnabled();
   const postCommitCallbacks = [];
@@ -1231,8 +1234,12 @@ export async function handleApiRequest(req, res) {
     remoteWriteLock = await acquireRemoteWriteLock();
     if (!remoteWriteLock.acquired) {
       slot.release?.();
+      res.setHeader('Retry-After', '2');
       sendJson(res, 503, {
         ok: false,
+        code: 'STORAGE_LOCK_BUSY',
+        maintenanceMode: false,
+        retryAfterSec: 2,
         error: 'Penyimpanan pusat sedang sibuk menyinkronkan transaksi lain. Silakan coba kembali beberapa detik lagi.',
       });
       return true;
@@ -1241,8 +1248,12 @@ export async function handleApiRequest(req, res) {
     if (!preSync.synced) {
       await remoteWriteLock.release();
       slot.release?.();
+      res.setHeader('Retry-After', '2');
       sendJson(res, 503, {
         ok: false,
+        code: 'REMOTE_SYNC_UNAVAILABLE',
+        maintenanceMode: false,
+        retryAfterSec: 2,
         error: 'Gagal memuat state terbaru dari penyimpanan pusat. Perubahan belum disimpan agar integritas data terjaga.',
       });
       return true;
@@ -1277,6 +1288,9 @@ export async function handleApiRequest(req, res) {
         invalidateRemoteSyncCache();
         const errBody = JSON.stringify({
           ok: false,
+          code: 'REMOTE_SYNC_UNAVAILABLE',
+          maintenanceMode: false,
+          retryAfterSec: 2,
           error: 'Gagal menyimpan perubahan secara persisten ke penyimpanan pusat. Status belum berubah; silakan coba ulang.',
           persistenceError: flushRes.error || 'Remote persistence flush failed',
         });
@@ -1449,10 +1463,39 @@ export async function handleApiRequest(req, res) {
         return true;
       }
 
+      // Tarik state terbaru dari penyimpanan cloud TANPA mengunci transaksi global terlebih dahulu
+      // agar proses login (termasuk Admin) tidak pernah macet oleh transaksi latar belakang.
+      if (isRemotePersistenceEnabled()) {
+        let freshRead = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+        if (!freshRead?.synced) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          freshRead = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+        }
+        req._remotePreSynced = true;
+      }
+
+      const bestEffortPersistSecurityAudit = async (action, detail, actorEmail) => {
+        appendAuditLog(action, detail, actorEmail, ip);
+        if (!isRemotePersistenceEnabled()) return;
+        const lock = await acquireRemoteWriteLock({ ttlMs: 6000, waitTimeoutMs: 1200 });
+        if (!lock.acquired) return;
+        try {
+          const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
+          if (preSync?.synced) {
+            appendAuditLog(action, detail, actorEmail, ip);
+            await flushDatabaseToRemote(getDatabase());
+          }
+        } catch {
+          // Abaikan kegagalan audit non-kritis agar respon penolakan autentikasi tetap cepat & tepat
+        } finally {
+          await lock.release();
+        }
+      };
+
       const lockStatus = await checkLoginLockout(ip, email);
       if (lockStatus.locked) {
         res.setHeader('Retry-After', String(lockStatus.retryAfterSec));
-        appendAuditLog('LOGIN_TERKUNCI', `Brute-force shield menahan login ${email}`, email, ip);
+        await bestEffortPersistSecurityAudit('LOGIN_TERKUNCI', `Brute-force shield menahan login ${email}`, email);
         sendJson(res, 429, {
           ok: false,
           error: lockStatus.message,
@@ -1466,9 +1509,10 @@ export async function handleApiRequest(req, res) {
       const sysCfgOnLogin = readKvStore('prp_system_config', {}).value || {};
       const preCheckUser = findUserByEmail(email);
       if (sysCfgOnLogin.maintenanceMode && preCheckUser && preCheckUser.role !== 'superadmin_prp') {
-        appendAuditLog('LOGIN_GAGAL', `Login ditolak karena Mode Pemeliharaan aktif (${email})`, email, ip);
+        await bestEffortPersistSecurityAudit('LOGIN_GAGAL', `Login ditolak karena Mode Pemeliharaan aktif (${email})`, email);
         sendJson(res, 503, {
           ok: false,
+          code: 'MAINTENANCE_MODE',
           maintenanceMode: true,
           maintenanceMessage: String(sysCfgOnLogin.maintenanceMessage || ''),
           error: 'Sistem sedang dalam Mode Pemeliharaan. Akses masuk sementara dibatasi hanya untuk Administrator Sistem.',
@@ -1479,7 +1523,7 @@ export async function handleApiRequest(req, res) {
       const authResult = verifyUserCredentials(email, password);
       if (!authResult.ok) {
         if (authResult.reason === 'USER_INACTIVE') {
-          appendAuditLog('LOGIN_GAGAL', `Login ditolak (akun nonaktif): ${email}`, email, ip);
+          await bestEffortPersistSecurityAudit('LOGIN_GAGAL', `Login ditolak (akun nonaktif): ${email}`, email);
           sendJson(res, 403, {
             ok: false,
             error: 'Akun ini sedang dinonaktifkan oleh Administrator Sistem. Hubungi Administrator untuk pengaktifan kembali.',
@@ -1490,7 +1534,7 @@ export async function handleApiRequest(req, res) {
         if (failInfo.locked) {
           const retrySec = Math.max(1, Number(failInfo.retryAfterSec) || Math.ceil(RATE_LIMIT_CONFIG.loginLockoutMs / 1000));
           res.setHeader('Retry-After', String(retrySec));
-          appendAuditLog('LOGIN_TERKUNCI', `Brute-force shield mengunci akun ${email} setelah ${failInfo.failures} percobaan gagal`, email, ip);
+          await bestEffortPersistSecurityAudit('LOGIN_TERKUNCI', `Brute-force shield mengunci akun ${email} setelah ${failInfo.failures} percobaan gagal`, email);
           sendJson(res, 429, {
             ok: false,
             error: `Terlalu banyak percobaan login gagal (${failInfo.failures}x). Akun dikunci sementara selama ${retrySec} detik demi keamanan.`,
@@ -1500,7 +1544,7 @@ export async function handleApiRequest(req, res) {
           });
           return true;
         }
-        appendAuditLog('LOGIN_GAGAL', `Login gagal (${authResult.reason}) percobaan ke-${failInfo.failures}`, email, ip);
+        await bestEffortPersistSecurityAudit('LOGIN_GAGAL', `Login gagal (${authResult.reason}) percobaan ke-${failInfo.failures}`, email);
         sendJson(res, 401, {
           ok: false,
           error: 'Kredensial tidak valid. Periksa kembali email kerja dan kata sandi Anda.',
@@ -1511,46 +1555,82 @@ export async function handleApiRequest(req, res) {
 
       await clearLoginFailures(ip, email);
       if (sysCfgOnLogin.maintenanceMode && authResult.user.role !== 'superadmin_prp') {
-        appendAuditLog('LOGIN_GAGAL', `Login ditolak karena Mode Pemeliharaan aktif (${email})`, email, ip);
+        await bestEffortPersistSecurityAudit('LOGIN_GAGAL', `Login ditolak karena Mode Pemeliharaan aktif (${email})`, email);
         sendJson(res, 503, {
           ok: false,
+          code: 'MAINTENANCE_MODE',
           maintenanceMode: true,
           maintenanceMessage: String(sysCfgOnLogin.maintenanceMessage || ''),
           error: 'Sistem sedang dalam Mode Pemeliharaan. Akses masuk sementara dibatasi hanya untuk Administrator Sistem.',
         });
         return true;
       }
+
       // Jika tab yang sama melakukan login ulang tanpa klik Keluar, tutup sesi lama tab tersebut agar tidak memicu positif palsu sesi ganda
       const priorToken = String(body.priorAccessToken || req.headers?.['x-prior-session-token'] || '').trim();
-      if (priorToken) {
-        const priorClaims = verifyAccessToken(priorToken);
-        if (priorClaims?.jti) {
-          revokeSessionRecord(priorClaims.jti);
-          disconnectSseClientByJti(priorClaims.email || priorClaims.sub || email, priorClaims.jti);
-          await deleteRemoteSessionHeartbeat(priorClaims.jti).catch(() => undefined);
-        }
+      const priorClaims = priorToken ? verifyAccessToken(priorToken) : null;
+      if (priorClaims?.jti) {
+        revokeSessionRecord(priorClaims.jti);
+        disconnectSseClientByJti(priorClaims.email || priorClaims.sub || email, priorClaims.jti);
+        await deleteRemoteSessionHeartbeat(priorClaims.jti).catch(() => undefined);
       }
+
       const loginIso = new Date().toISOString();
-      const refreshedUser = recordUserLoginTimestamp(authResult.user.email, loginIso) || {
+      const userAgentStr = req.headers?.['user-agent'] || '';
+      const roleAuditLabel = authResult.user.role === 'superadmin_prp'
+        ? 'Admin'
+        : `${authResult.user.role} (${authResult.user.unit || authResult.user.name})`;
+
+      let refreshedUser = {
         ...authResult.user,
         lastLoginAt: loginIso,
       };
-      const priorActiveSessions = await listLiveConcurrentSessionsForEmail(refreshedUser.email);
+      let priorActiveSessions = await listLiveConcurrentSessionsForEmail(refreshedUser.email);
       const { token, payload } = signAccessToken(refreshedUser);
-      createSessionRecord({
-        jti: payload.jti,
-        email: refreshedUser.email,
-        role: refreshedUser.role,
-        ip,
-        userAgent: req.headers?.['user-agent'] || '',
-        expiresAt: payload.exp,
-      });
       await touchRemoteSessionHeartbeat(payload.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
 
-      const roleAuditLabel = refreshedUser.role === 'superadmin_prp'
-        ? 'Admin'
-        : `${refreshedUser.role} (${refreshedUser.unit || refreshedUser.name})`;
-      appendAuditLog('LOGIN_BERHASIL', `${roleAuditLabel} berhasil masuk pada ${loginIso}`, refreshedUser.email, ip);
+      const applyLocalLoginState = () => {
+        if (priorClaims?.jti) {
+          revokeSessionRecord(priorClaims.jti);
+        }
+        refreshedUser = recordUserLoginTimestamp(authResult.user.email, loginIso) || refreshedUser;
+        createSessionRecord({
+          jti: payload.jti,
+          email: refreshedUser.email,
+          role: refreshedUser.role,
+          ip,
+          userAgent: userAgentStr,
+          expiresAt: payload.exp,
+        });
+        appendAuditLog('LOGIN_BERHASIL', `${roleAuditLabel} berhasil masuk pada ${loginIso}`, refreshedUser.email, ip);
+      };
+
+      // Persistensi sesi & audit login ke cloud dengan kunci berbatas waktu:
+      // bila penyimpanan sedang padat sesaat, login tetap lolos secara aman karena kredensial, status akun,
+      // JWT HMAC-SHA256, dan heartbeat sesi Redis sudah terverifikasi dan aktif.
+      let persistedLoginInLock = false;
+      if (isRemotePersistenceEnabled()) {
+        const lock = await acquireRemoteWriteLock({ ttlMs: 8000, waitTimeoutMs: 4500 });
+        if (lock.acquired) {
+          try {
+            const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
+            if (preSync?.synced) {
+              priorActiveSessions = await listLiveConcurrentSessionsForEmail(refreshedUser.email, payload.jti);
+              applyLocalLoginState();
+              persistedLoginInLock = true;
+              await flushDatabaseToRemote(getDatabase());
+            }
+          } catch {
+            // Heartbeat sesi Redis tetap aktif; jangan gagalkan login yang sudah sah
+          } finally {
+            await lock.release();
+          }
+        }
+      }
+      if (!persistedLoginInLock) {
+        applyLocalLoginState();
+      }
+
       publishAuditLogEvent(listAuditLogs(25));
 
       const allLiveJtis = [payload.jti, ...priorActiveSessions.map((s) => s.jti)];
@@ -1559,7 +1639,7 @@ export async function handleApiRequest(req, res) {
           activeCount: priorActiveSessions.length + 1,
           sessionJtis: allLiveJtis,
           ip,
-          userAgent: req.headers?.['user-agent'] || '',
+          userAgent: userAgentStr,
           jti: payload.jti,
           at: loginIso,
         });

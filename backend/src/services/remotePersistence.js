@@ -33,6 +33,11 @@ let tursoSchemaReady = false;
 let hydrateInFlight = null;
 let localMutationTail = Promise.resolve();
 let localWriteEpoch = 0;
+let postImportMigrationHook = null;
+
+export function registerPostImportMigrationHook(fn) {
+  postImportMigrationHook = typeof fn === 'function' ? fn : null;
+}
 
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,7 +128,7 @@ export function invalidateRemoteSyncCache() {
   lastSyncedRev = '';
 }
 
-async function kvCommand(cfg, args) {
+async function kvCommand(cfg, args, timeoutMs = 8000) {
   const res = await fetch(cfg.url, {
     method: 'POST',
     headers: {
@@ -131,7 +136,7 @@ async function kvCommand(cfg, args) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(args),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || 8000)),
   });
   if (!res.ok) {
     throw new Error(`Remote KV HTTP ${res.status}`);
@@ -141,6 +146,29 @@ async function kvCommand(cfg, args) {
     throw new Error(String(data.error));
   }
   return data?.result ?? null;
+}
+
+async function kvPipeline(cfg, commands, timeoutMs = 10000) {
+  const res = await fetch(`${cfg.url}/pipeline`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(commands),
+    signal: AbortSignal.timeout(Math.max(1500, Number(timeoutMs) || 10000)),
+  });
+  if (!res.ok) {
+    throw new Error(`Remote KV pipeline HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  if (!Array.isArray(data) || data.length !== commands.length) {
+    throw new Error('Remote KV pipeline response mismatch');
+  }
+  for (const item of data) {
+    if (item?.error) throw new Error(String(item.error));
+  }
+  return data.map((item) => item?.result ?? null);
 }
 
 async function tursoPipeline(cfg, statements) {
@@ -244,9 +272,18 @@ async function writeRemoteRevAndSnapshot(cfg, rev, snapshot) {
   const serialized = JSON.stringify(snapshot);
   const nowIso = new Date().toISOString();
   if (cfg.provider === 'remote-kv-synced') {
-    await kvCommand(cfg, ['SET', REMOTE_STATE_KEY, serialized]);
-    await kvCommand(cfg, ['SET', REMOTE_REV_KEY, rev]);
-    return;
+    try {
+      await kvPipeline(cfg, [
+        ['SET', REMOTE_STATE_KEY, serialized],
+        ['SET', REMOTE_REV_KEY, rev],
+      ], 10000);
+      return;
+    } catch {
+      // Fallback ke dua perintah berurutan bila endpoint KV kustom/uji hanya melayani root POST
+      await kvCommand(cfg, ['SET', REMOTE_STATE_KEY, serialized], 10000);
+      await kvCommand(cfg, ['SET', REMOTE_REV_KEY, rev], 4000);
+      return;
+    }
   }
   await ensureTursoTables(cfg);
   await tursoPipeline(cfg, [
@@ -263,7 +300,7 @@ async function writeRemoteRevAndSnapshot(cfg, rev, snapshot) {
   ]);
 }
 
-export async function acquireRemoteWriteLock({ ttlMs = 15000, waitTimeoutMs = 9000 } = {}) {
+export async function acquireRemoteWriteLock({ ttlMs = 8000, waitTimeoutMs = 9500 } = {}) {
   const releaseLocal = await acquireLocalMutationSlot();
   const cfg = getRemotePersistenceConfig();
   if (!cfg) {
@@ -271,14 +308,14 @@ export async function acquireRemoteWriteLock({ ttlMs = 15000, waitTimeoutMs = 90
   }
 
   const lockToken = `lock_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
-  const deadline = Date.now() + Math.max(1000, Number(waitTimeoutMs) || 9000);
-  const safeTtlMs = Math.max(3000, Number(ttlMs) || 15000);
+  const safeTtlMs = Math.max(3000, Number(ttlMs) || 8000);
+  const deadline = Date.now() + Math.max(1000, Number(waitTimeoutMs) || 9500);
 
   if (cfg.provider === 'remote-kv-synced') {
     let lastErr = '';
     while (Date.now() <= deadline) {
       try {
-        const res = await kvCommand(cfg, ['SET', REMOTE_WRITE_LOCK_KEY, lockToken, 'NX', 'PX', String(safeTtlMs)]);
+        const res = await kvCommand(cfg, ['SET', REMOTE_WRITE_LOCK_KEY, lockToken, 'NX', 'PX', String(safeTtlMs)], 3000);
         if (res === 'OK' || res === true) {
           let released = false;
           const release = async () => {
@@ -286,12 +323,12 @@ export async function acquireRemoteWriteLock({ ttlMs = 15000, waitTimeoutMs = 90
             released = true;
             try {
               const luaRelease = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
-              await kvCommand(cfg, ['EVAL', luaRelease, '1', REMOTE_WRITE_LOCK_KEY, lockToken]);
+              await kvCommand(cfg, ['EVAL', luaRelease, '1', REMOTE_WRITE_LOCK_KEY, lockToken], 3000);
             } catch {
               try {
-                const holder = await kvCommand(cfg, ['GET', REMOTE_WRITE_LOCK_KEY]);
+                const holder = await kvCommand(cfg, ['GET', REMOTE_WRITE_LOCK_KEY], 2500);
                 if (holder === lockToken) {
-                  await kvCommand(cfg, ['DEL', REMOTE_WRITE_LOCK_KEY]);
+                  await kvCommand(cfg, ['DEL', REMOTE_WRITE_LOCK_KEY], 2500);
                 }
               } catch {
                 // Abaikan kegagalan pelepasan lock (TTL akan kadaluarsa otomatis)
@@ -305,7 +342,7 @@ export async function acquireRemoteWriteLock({ ttlMs = 15000, waitTimeoutMs = 90
       } catch (err) {
         lastErr = err?.message || 'Gagal menghubungi Remote KV untuk kunci transaksi.';
       }
-      await sleepMs(40 + Math.floor(Math.random() * 55));
+      await sleepMs(45 + Math.floor(Math.random() * 65));
     }
     releaseLocal();
     lastSyncError = lastErr || 'Waktu tunggu kunci tulis penyimpanan pusat habis.';
@@ -675,6 +712,13 @@ export async function syncFromRemoteIfNeeded(db, { force = false, insideWriteLoc
       }
       if (snapshot && Array.isArray(snapshot.users) && snapshot.users.length > 0) {
         importOperationalSnapshot(db, snapshot);
+        if (typeof postImportMigrationHook === 'function') {
+          try {
+            postImportMigrationHook(db);
+          } catch {
+            // Abaikan bila migrasi pasca-impor tidak diperlukan pada DB uji khusus
+          }
+        }
         lastSyncedRev = rev;
         lastSyncedAt = new Date().toISOString();
         lastSyncError = '';

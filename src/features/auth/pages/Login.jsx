@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Building2,
   LogIn,
+  Loader2,
   ShieldCheck,
   Check,
   AlertCircle,
@@ -118,6 +119,7 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingStage, setLoadingStage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [errorSeq, setErrorSeq] = useState(0);
   const [loginToast, setLoginToast] = useState(null);
@@ -273,17 +275,22 @@ export default function Login() {
     return undefined;
   }, [selectedUnitKey]);
 
-  const surfaceLoginError = (msg, { isMaintenance = false, detail = '' } = {}) => {
+  const surfaceLoginError = (msg, { isMaintenance = false, isServerBusy = false, detail = '' } = {}) => {
     const cleanMsg = String(msg || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.');
     const nextSeq = Date.now();
     setErrorMessage(cleanMsg);
     setErrorSeq(nextSeq);
     setLoginToast({
       id: nextSeq,
-      title: isMaintenance ? 'Akses Masuk Ditolak (Mode Pemeliharaan)' : 'Gagal Masuk Portal KPI',
+      title: isMaintenance
+        ? 'Akses Masuk Ditolak (Mode Pemeliharaan)'
+        : isServerBusy
+          ? 'Sinkronisasi Server Sedang Sibuk'
+          : 'Gagal Masuk Portal KPI',
       message: cleanMsg,
       detail,
       isMaintenance,
+      isServerBusy,
     });
   };
 
@@ -309,16 +316,28 @@ export default function Login() {
     }
 
     setLoading(true);
+    setLoadingStage('Memverifikasi kredensial akun...');
+    setLoginToast(null);
 
     try {
       const result =
         typeof authenticate === 'function'
-          ? await authenticate(resolvedEmail, resolvedPassword)
+          ? await authenticate(resolvedEmail, resolvedPassword, {
+              onProgress: (stageText) => {
+                if (stageText) setLoadingStage(stageText);
+              },
+            })
           : login(resolvedEmail, resolvedPassword);
 
       if (!result?.success) {
         setLoading(false);
-        const isMaint = Boolean(result?.status === 503 || result?.maintenanceMode);
+        setLoadingStage('');
+        const isMaint = Boolean(result?.maintenanceMode || result?.code === 'MAINTENANCE_MODE');
+        const isServerBusy = !isMaint && (
+          result?.code === 'STORAGE_LOCK_BUSY'
+          || result?.code === 'REMOTE_SYNC_UNAVAILABLE'
+          || result?.status === 503
+        );
         if (isMaint) {
           setServerMeta((prev) => ({
             ...prev,
@@ -328,10 +347,17 @@ export default function Login() {
         }
         const msg = isMaint
           ? (result?.message || 'Akses masuk ditolak: Sistem sedang dalam Mode Pemeliharaan dan sementara hanya dapat diakses Administrator Sistem.')
-          : (result?.message || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.');
+          : isServerBusy
+            ? (result?.message || 'Server pusat sedang sibuk menyinkronkan data. Silakan klik tombol Masuk sekali lagi dalam beberapa detik.')
+            : (result?.message || 'Gagal melakukan autentikasi. Periksa kembali kredensial akun KPI Anda.');
         surfaceLoginError(msg, {
           isMaintenance: isMaint,
-          detail: isMaint ? (result?.maintenanceMessage || serverMeta.maintenanceMessage || '') : '',
+          isServerBusy,
+          detail: isMaint
+            ? (result?.maintenanceMessage || serverMeta.maintenanceMessage || '')
+            : isServerBusy
+              ? 'Sistem telah mencoba ulang secara otomatis. Klik tombol Masuk kembali dalam 2-3 detik.'
+              : '',
         });
         setLockoutMeta({
           remainingAttempts: typeof result?.remainingAttempts === 'number' ? result.remainingAttempts : null,
@@ -340,6 +366,7 @@ export default function Login() {
         return;
       }
 
+      setLoadingStage('Autentikasi berhasil, membuka portal...');
       setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
       setLoginToast(null);
       const targetRoute = result.user?.role === 'superadmin_prp'
@@ -352,12 +379,13 @@ export default function Login() {
       navigate(targetRoute);
     } catch (err) {
       setLoading(false);
+      setLoadingStage('');
       surfaceLoginError(err?.message || 'Terjadi gangguan jaringan saat menghubungi server autentikasi.');
     }
   };
 
   const submitLabel = loading
-    ? 'Memverifikasi Kredensial...'
+    ? (loadingStage || 'Memverifikasi Kredensial...')
     : !matchedByEmail
       ? 'Masuk ke Portal KPI'
       : activeAccount.role === 'superadmin_prp'
@@ -521,6 +549,36 @@ export default function Login() {
           background: #EDF3F6 !important;
           color: #094E68 !important;
         }
+        @keyframes loginSpin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
+        @keyframes loginProgressSlide {
+          0% { transform: translateX(-100%); }
+          100% { transform: translateX(260%); }
+        }
+        .login-spin-icon {
+          animation: loginSpin 0.85s linear infinite;
+          flex-shrink: 0;
+        }
+        .login-progress-track {
+          position: relative;
+          width: 100%;
+          height: 4px;
+          border-radius: 999px;
+          background: #D8E4EA;
+          overflow: hidden;
+        }
+        .login-progress-bar {
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 42%;
+          height: 100%;
+          border-radius: 999px;
+          background: linear-gradient(90deg, #094E68 0%, #0E7480 65%, #38BDF8 100%);
+          animation: loginProgressSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        }
         @media (prefers-reduced-motion: reduce) {
           .corp-field-wrap,
           .corp-field-line,
@@ -528,6 +586,14 @@ export default function Login() {
           .submit-corp-btn,
           a.login-back-pill {
             transition: none !important;
+          }
+          .login-spin-icon,
+          .login-progress-bar {
+            animation: none !important;
+          }
+          .login-progress-bar {
+            width: 100% !important;
+            transform: none !important;
           }
         }
         @media (max-width: 1024px) {
@@ -786,8 +852,16 @@ export default function Login() {
               width: 'calc(100vw - 2rem)',
               padding: '0.9rem 1rem',
               borderRadius: '8px',
-              background: loginToast.isMaintenance ? '#78350F' : '#991B1B',
-              border: loginToast.isMaintenance ? '1px solid #F59E0B' : '1px solid #F87171',
+              background: loginToast.isMaintenance
+                ? '#78350F'
+                : loginToast.isServerBusy
+                  ? '#094E68'
+                  : '#991B1B',
+              border: loginToast.isMaintenance
+                ? '1px solid #F59E0B'
+                : loginToast.isServerBusy
+                  ? '1px solid #38BDF8'
+                  : '1px solid #F87171',
               color: '#FFFFFF',
               boxShadow: '0 12px 32px rgba(7, 37, 52, 0.28)',
               display: 'flex',
@@ -820,6 +894,86 @@ export default function Login() {
             >
               ×
             </button>
+          </div>
+        )}
+        {loading && (
+          <div
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 10040,
+              background: 'rgba(7, 37, 52, 0.42)',
+              backdropFilter: 'blur(4px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '1.25rem',
+            }}
+          >
+            <div
+              style={{
+                width: '100%',
+                maxWidth: '390px',
+                background: '#FFFFFF',
+                border: '1px solid #CBD5E1',
+                borderRadius: '12px',
+                padding: '1.5rem 1.45rem',
+                boxShadow: '0 22px 48px rgba(7, 37, 52, 0.28)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                textAlign: 'center',
+                gap: '0.85rem',
+              }}
+            >
+              <div
+                style={{
+                  width: '54px',
+                  height: '54px',
+                  borderRadius: '999px',
+                  background: '#EDF3F6',
+                  border: '1px solid #B8D4E0',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#094E68',
+                }}
+              >
+                <Loader2 size={26} className="login-spin-icon" aria-hidden="true" />
+              </div>
+              <div style={{ display: 'grid', gap: '0.28rem' }}>
+                <strong
+                  style={{
+                    fontFamily: "'Outfit', sans-serif",
+                    fontSize: '1.02rem',
+                    fontWeight: 800,
+                    color: '#072534',
+                  }}
+                >
+                  Memproses Masuk Portal KPI
+                </strong>
+                <span style={{ fontSize: '0.82rem', color: '#334155', lineHeight: 1.45, fontWeight: 600 }}>
+                  {loadingStage || 'Memverifikasi kredensial akun...'}
+                </span>
+                <span
+                  style={{
+                    marginTop: '0.15rem',
+                    fontFamily: 'var(--ent-mono)',
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    color: '#094E68',
+                  }}
+                >
+                  {email || activeAccount?.email || 'Portal Internal ITPLN'}
+                </span>
+              </div>
+              <div className="login-progress-track" aria-hidden="true">
+                <div className="login-progress-bar" />
+              </div>
+            </div>
           </div>
         )}
         <Link
@@ -998,6 +1152,7 @@ export default function Login() {
                 name="unitKerja"
                 autoComplete="off"
                 className="ent-select"
+                disabled={loading}
                 value={matchedByEmail ? matchedByEmail.email : '__custom__'}
                 onChange={(e) => handleSelectUnitWorkAccount(e.target.value)}
                 style={{ minHeight: '44px', background: '#FFFFFF', fontSize: '0.83rem', fontWeight: 700 }}
@@ -1038,6 +1193,7 @@ export default function Login() {
               method="post"
               autoComplete="on"
               noValidate
+              aria-busy={loading}
               onSubmit={handleLoginSubmit}
               style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}
             >
@@ -1068,6 +1224,7 @@ export default function Login() {
                     spellCheck={false}
                     autoComplete="username"
                     required
+                    disabled={loading}
                     className="corp-input"
                     value={email}
                     onFocus={() => setFocusedField('email')}
@@ -1109,6 +1266,7 @@ export default function Login() {
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
                     required
+                    disabled={loading}
                     maxLength={256}
                     className="corp-input"
                     value={password}
@@ -1202,11 +1360,14 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading}
+                aria-busy={loading}
                 title="Masuk ke Portal KPI"
                 className="stagger-right login-stagger submit-corp-btn"
-                style={{ cursor: loading ? 'wait' : 'pointer' }}
+                style={{ cursor: loading ? 'wait' : 'pointer', opacity: loading ? 0.88 : 1 }}
               >
-                <LogIn size={17} aria-hidden="true" />
+                {loading
+                  ? <Loader2 size={17} className="login-spin-icon" aria-hidden="true" />
+                  : <LogIn size={17} aria-hidden="true" />}
                 <span className="morph-text-item">{submitLabel}</span>
               </button>
 

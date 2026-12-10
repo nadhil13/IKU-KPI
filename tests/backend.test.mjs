@@ -5122,3 +5122,147 @@ test('Persyaratan #1-#6 End-to-End: Akun Pimpinan (Rektor & WR1-4), Aturan 1 Sup
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
+
+test('Regresi Lock Cloud Sibuk & 503: Login tetap lolos saat write_lock padat, ekspor PDF/Excel bebas lock, kode 503 terpisah dari Maintenance, dan migrasi Pimpinan otomatis pasca-impor snapshot lama', async () => {
+  const { default: http } = await import('node:http');
+  const { resetRemoteSyncCache, flushDatabaseToRemote } = await import('../backend/src/services/remotePersistence.js');
+  const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-lockfix-a-'));
+  const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-lockfix-b-'));
+  const kvStore = new Map();
+  let holdLockForever = false;
+  let lockAttempts = 0;
+
+  const kvServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      const runCmd = (cmd) => {
+        const op = String(cmd[0] || '').toUpperCase();
+        const key = String(cmd[1] || '');
+        if (op === 'GET') {
+          return kvStore.has(key) ? kvStore.get(key) : null;
+        }
+        if (op === 'SET') {
+          const hasNx = cmd.slice(3).some((x) => String(x).toUpperCase() === 'NX');
+          if (hasNx && key.includes('write_lock')) {
+            lockAttempts += 1;
+            if (holdLockForever || kvStore.has(key)) return null;
+          }
+          kvStore.set(key, String(cmd[2] ?? ''));
+          return 'OK';
+        }
+        if (op === 'DEL') {
+          const existed = kvStore.delete(key) ? 1 : 0;
+          return existed;
+        }
+        if (op === 'EVAL') {
+          const targetKey = String(cmd[3] || '');
+          const expected = String(cmd[4] || '');
+          if (kvStore.get(targetKey) === expected) {
+            kvStore.delete(targetKey);
+            return 1;
+          }
+          return 0;
+        }
+        return 'OK';
+      };
+      try {
+        const parsed = JSON.parse(bodyStr);
+        if (req.url === '/pipeline' && Array.isArray(parsed)) {
+          const results = parsed.map((c) => ({ result: runCmd(c) }));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(results));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ result: runCmd(parsed) }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+    });
+  });
+
+  await new Promise((resolve) => kvServer.listen(0, '127.0.0.1', resolve));
+  const kvPort = kvServer.address().port;
+  const prevUrl = process.env.KV_REST_API_URL;
+  const prevTok = process.env.KV_REST_API_TOKEN;
+
+  try {
+    process.env.KV_REST_API_URL = `http://127.0.0.1:${kvPort}`;
+    process.env.KV_REST_API_TOKEN = 'lockfix-secret';
+    resetRemoteSyncCache();
+    closeDatabase();
+
+    // 1. Seed snapshot lama (tanpa 5 akun Pimpinan dan tanpa marker prp_pimpinan_migration_v1) di KV
+    const dbA = getDatabase(path.join(tmpDirA, 'a.sqlite'));
+    dbA.prepare("DELETE FROM users WHERE role = 'pimpinan'").run();
+    dbA.prepare("DELETE FROM kv_store WHERE store_key = 'prp_pimpinan_migration_v1'").run();
+    const seeded = await flushDatabaseToRemote(dbA);
+    assert.equal(seeded.flushed, true, 'Pipeline flush awal ke remote KV wajib berhasil');
+
+    // 2. Kontainer B dingin menarik snapshot lama -> migrasi Pimpinan otomatis membuat rektor & wr1-wr4
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(path.join(tmpDirB, 'b.sqlite'));
+    const wr1Login = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'wr1@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(wr1Login.status, 200, 'Akun Pimpinan WR 1 wajib otomatis termigrasi saat menarik snapshot cloud lama');
+    assert.equal(wr1Login.json.user.role, 'pimpinan');
+
+    // 3. Simulasi write_lock sedang sibuk/dipegang kontainer lain: Admin login TETAP berhasil (200) & TIDAK ditolak 503
+    holdLockForever = true;
+    const adminLoginUnderLock = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'admin@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(adminLoginUnderLock.status, 200, 'Login Admin tidak boleh gagal 503 saat write_lock cloud sibuk');
+    assert.ok(adminLoginUnderLock.json.accessToken);
+    const adminToken = adminLoginUnderLock.json.accessToken;
+
+    // 4. Ekspor POST PDF & Excel tidak boleh mengambil write_lock dan wajib tetap sukses (200) saat lock sibuk
+    const attemptsBeforeExport = lockAttempts;
+    const pdfWhileLocked = await invokeApi('POST', '/api/v1/reports/kpi/pdf', {
+      token: adminToken,
+      body: { period: '2026' },
+    });
+    const xlsxWhileLocked = await invokeApi('POST', '/api/v1/reports/kpi/excel', {
+      token: adminToken,
+      body: { period: '2026' },
+    });
+    assert.equal(pdfWhileLocked.status, 200, 'Ekspor POST PDF tidak boleh tertahan write_lock');
+    assert.equal(xlsxWhileLocked.status, 200, 'Ekspor POST Excel tidak boleh tertahan write_lock');
+    assert.equal(lockAttempts, attemptsBeforeExport, 'Ekspor PDF/Excel bersifat read-only dan tidak boleh meminta write_lock');
+
+    // 5. Lepas lock -> aktifkan Mode Pemeliharaan -> login non-Admin ditolak 503 dengan code MAINTENANCE_MODE & maintenanceMode=true
+    holdLockForever = false;
+    const enableMaint = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        clientId: 'maint-check',
+        stores: {
+          prp_system_config: { maintenanceMode: true, maintenanceMessage: 'Pembaruan terjadwal.' },
+        },
+      },
+    });
+    assert.equal(enableMaint.status, 200);
+    const baktBlocked = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(baktBlocked.status, 503);
+    assert.equal(baktBlocked.json.maintenanceMode, true);
+    assert.equal(baktBlocked.json.code, 'MAINTENANCE_MODE');
+  } finally {
+    if (prevUrl === undefined) delete process.env.KV_REST_API_URL;
+    else process.env.KV_REST_API_URL = prevUrl;
+    if (prevTok === undefined) delete process.env.KV_REST_API_TOKEN;
+    else process.env.KV_REST_API_TOKEN = prevTok;
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(':memory:');
+    await new Promise((resolve) => kvServer.close(resolve));
+    try { fs.rmSync(tmpDirA, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(tmpDirB, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

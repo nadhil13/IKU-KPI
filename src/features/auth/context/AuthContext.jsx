@@ -212,12 +212,13 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     if (logoutInFlightRef.current) return;
     logoutInFlightRef.current = true;
+    const startedAt = Date.now();
     const priorToken = getAccessToken();
     try {
       // Batasi tunggu flush antrean agar klik pertama "Keluar" tidak tertahan berlama-lama di jaringan/lock server
       await Promise.race([
         flushPendingStorePushNow({ keepalive: true }).catch(() => undefined),
-        new Promise((resolve) => setTimeout(resolve, 1200)),
+        new Promise((resolve) => setTimeout(resolve, 900)),
       ]);
       // Jika pengguna sudah terlanjur login ulang dengan token baru saat flush berjalan, jangan hapus sesi baru
       if (priorToken && getAccessToken() && getAccessToken() !== priorToken) {
@@ -230,14 +231,25 @@ export function AuthProvider({ children }) {
         unsubscribeWebPushOnLogout(priorToken).catch(() => undefined);
         clearSensitiveLocalCachesWhenIdle(Boolean(priorToken));
       }
-      // Hapus sesi lokal secara optimistik terlebih dahulu agar halaman langsung berpindah ke /login pada klik pertama
+      // Tunggu pemutusan sesi server (maks. 650ms) + pastikan animasi proses keluar tampil halus dan terbaca
+      const backendLogoutPromise = logoutViaBackend(priorToken).catch(() => undefined);
+      const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      const minVisualMs = reducedMotion ? 0 : 380;
+      await Promise.race([
+        backendLogoutPromise,
+        new Promise((resolve) => setTimeout(resolve, 650)),
+      ]);
+      const elapsed = Date.now() - startedAt;
+      if (minVisualMs > elapsed) {
+        await new Promise((resolve) => setTimeout(resolve, minVisualMs - elapsed));
+      }
+      // Hapus sesi lokal setelah server revocation selesai / melampaui batas aman agar transisi ke /login bersih
       writeTabSessionUser(null);
       writeTabWorkspace('kpi');
       writeTabContext('kpi');
       setCurrentUser(null);
       setActiveWorkspace('kpi');
       setActiveContext('kpi');
-      logoutViaBackend(priorToken).catch(() => undefined);
     } finally {
       logoutInFlightRef.current = false;
     }
@@ -393,7 +405,7 @@ export function AuthProvider({ children }) {
 
   const login = (email, password) => performLocalLogin(email, password, { syncBackendOnce: true });
 
-  const authenticate = async (email, password) => {
+  const authenticate = async (email, password, { onProgress } = {}) => {
     const cleanEmail = (email || '').trim().toLowerCase();
     const cleanPass = password || '';
     if (!cleanEmail || !cleanPass) {
@@ -407,12 +419,16 @@ export function AuthProvider({ children }) {
       (acc) => acc.email.toLowerCase() === cleanEmail,
     );
 
-    const backendRes = await loginViaBackend(cleanEmail, cleanPass);
+    onProgress?.('Memverifikasi kredensial akun...');
+    const backendRes = await loginViaBackend(cleanEmail, cleanPass, {
+      onStatus: (stageText) => onProgress?.(stageText),
+    });
     if (backendRes?.handledByBackend) {
       if (!backendRes.success) {
         return {
           success: false,
           status: backendRes.status,
+          code: backendRes.code || '',
           maintenanceMode: Boolean(backendRes.maintenanceMode),
           maintenanceMessage: backendRes.maintenanceMessage || '',
           remainingAttempts: backendRes.remainingAttempts ?? null,
@@ -420,6 +436,7 @@ export function AuthProvider({ children }) {
           message: backendRes.message || 'Email atau kata sandi tidak sesuai atau akun sedang nonaktif.',
         };
       }
+      onProgress?.('Menyinkronkan data & menyiapkan ruang kerja...');
       const mergedUser = { ...(matchedUser || {}), ...(backendRes.user || {}), hasServerPassword: true };
       delete mergedUser.password;
       // Bersihkan sisa cache sesi/antrean/formulir tab sebelumnya sebelum bootstrap agar akun baru
@@ -437,6 +454,7 @@ export function AuthProvider({ children }) {
       if (!hydrated) {
         await bootstrapFromBackend({ force: true }).catch(() => false);
       }
+      onProgress?.('Autentikasi berhasil, membuka portal...');
       const result = finalizeSessionForUser(mergedUser, backendRes.accessToken, backendRes.concurrentSessions);
       return result;
     }

@@ -263,7 +263,12 @@ export async function uploadEvidenceFileToServer(fileOrPayload, context = {}) {
     throw new Error(json?.error || 'Unggahan berkas bukti ditolak oleh validasi keamanan server.');
   }
   if (res.status === 503) {
-    throw new Error(json?.error || 'Sistem sedang dalam pemeliharaan.');
+    throw new Error(
+      json?.error
+      || (json?.maintenanceMode
+        ? 'Sistem sedang dalam Mode Pemeliharaan.'
+        : 'Penyimpanan server sedang sibuk menyinkronkan data. Silakan coba kembali beberapa detik lagi.'),
+    );
   }
 
   throw new Error(json?.error || 'Gagal menyimpan berkas bukti ke server.');
