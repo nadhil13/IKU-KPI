@@ -1449,13 +1449,16 @@ export function listActiveSessionsForEmail(email, excludeJti = null, { liveOnly 
   });
 }
 
-export function listAllActiveSessions({ liveTtlSec = LIVE_SESSION_TTL_SECONDS } = {}) {
+export function listAllActiveSessions({ liveTtlSec = LIVE_SESSION_TTL_SECONDS, includeAllUnexpired = false } = {}) {
   const nowSec = Math.floor(Date.now() / 1000);
   const cutoffSec = nowSec - Math.max(15, Number(liveTtlSec) || LIVE_SESSION_TTL_SECONDS);
   const db = getDatabase();
   const rows = db
     .prepare('SELECT jti, email, role, ip, user_agent AS userAgent, created_at AS createdAt, expires_at AS expiresAt, last_seen_at AS lastSeenAt FROM sessions WHERE revoked_at IS NULL AND expires_at >= ? ORDER BY created_at DESC LIMIT 200')
     .all(nowSec);
+  if (includeAllUnexpired) {
+    return rows.filter((row) => Number(row.lastSeenAt) !== -1);
+  }
   return rows.filter((row) => {
     if (Number(row.lastSeenAt) === -1) return false;
     const lastSeen = Number(row.lastSeenAt) > 0
@@ -1751,6 +1754,12 @@ export function listDistinctAuditActions() {
   return rows.map((r) => String(r.action || '')).filter(Boolean);
 }
 
+export function listDistinctAuditActors() {
+  const db = getDatabase();
+  const rows = db.prepare("SELECT DISTINCT actor FROM audit_logs WHERE actor IS NOT NULL AND TRIM(actor) != '' ORDER BY LOWER(actor) ASC").all();
+  return rows.map((r) => String(r.actor || '').trim()).filter(Boolean);
+}
+
 function resolveAuditDateBoundIso(rawDate, boundary = 'start', tzOffsetMin = 0) {
   const text = String(rawDate || '').trim();
   if (!text) return '';
@@ -1817,12 +1826,25 @@ export function listUserLoginSummaries() {
   const loginRows = db
     .prepare("SELECT LOWER(actor) AS email, MAX(at) AS last_at, COUNT(*) AS login_count FROM audit_logs WHERE action = 'LOGIN_BERHASIL' GROUP BY LOWER(actor)")
     .all();
+  const sessionRows = db
+    .prepare('SELECT LOWER(email) AS email, MAX(created_at) AS last_at, COUNT(*) AS sess_count FROM sessions GROUP BY LOWER(email)')
+    .all();
   const loginMap = new Map(loginRows.map((r) => [String(r.email || '').toLowerCase(), { lastAt: r.last_at, count: Number(r.login_count || 0) }]));
+  const sessionMap = new Map(sessionRows.map((r) => [String(r.email || '').toLowerCase(), { lastAt: r.last_at, count: Number(r.sess_count || 0) }]));
   return users
     .map((u) => {
       const key = String(u.email || '').toLowerCase();
       const fromAudit = loginMap.get(key);
-      const bestAt = [u.lastLoginAt, fromAudit?.lastAt].filter(Boolean).sort().pop() || null;
+      const fromSessions = sessionMap.get(key);
+      const bestAt = [u.lastLoginAt, fromAudit?.lastAt, fromSessions?.lastAt]
+        .filter((ts) => ts && Number.isFinite(Date.parse(String(ts))))
+        .sort()
+        .pop() || null;
+      const bestCount = Math.max(
+        Number(fromAudit?.count || 0),
+        Number(fromSessions?.count || 0),
+        bestAt ? 1 : 0,
+      );
       return {
         email: u.email,
         name: u.name,
@@ -1831,7 +1853,7 @@ export function listUserLoginSummaries() {
         picCodes: u.picCodes || [],
         status: u.status,
         lastLoginAt: bestAt,
-        loginCount: fromAudit?.count || (bestAt ? 1 : 0),
+        loginCount: bestCount,
       };
     })
     .sort((a, b) => String(b.lastLoginAt || '').localeCompare(String(a.lastLoginAt || '')) || String(a.unit || '').localeCompare(String(b.unit || '')));

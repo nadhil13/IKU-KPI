@@ -455,6 +455,7 @@ export default function PRPGovernance() {
   const [showAllLoginSummary, setShowAllLoginSummary] = useState(true);
   const [usersTick, setUsersTick] = useState(0);
   const [serverAuditActions, setServerAuditActions] = useState([]);
+  const [serverAuditActors, setServerAuditActors] = useState([]);
   const [serverLoginSummary, setServerLoginSummary] = useState([]);
   const [pendingDeletePeriod, setPendingDeletePeriod] = useState(null);
   const [pendingResetPeriod, setPendingResetPeriod] = useState(null);
@@ -533,6 +534,9 @@ export default function PRPGovernance() {
       }
       if (Array.isArray(res.availableActions)) {
         setServerAuditActions(res.availableActions);
+      }
+      if (Array.isArray(res.availableActors)) {
+        setServerAuditActors(res.availableActors);
       }
       if (Array.isArray(res.loginSummary)) {
         setServerLoginSummary(res.loginSummary);
@@ -632,7 +636,14 @@ export default function PRPGovernance() {
     ].filter(Boolean))].sort(),
     [audit, serverAuditActions],
   );
-  const auditActors = useMemo(() => [...new Set(audit.map((item) => item.actor).filter(Boolean))].sort(), [audit]);
+  const auditActors = useMemo(
+    () => [...new Set([
+      ...serverAuditActors,
+      ...audit.map((item) => item.actor),
+      ...(Array.isArray(serverLoginSummary) ? serverLoginSummary.filter((row) => row?.lastLoginAt).map((row) => row.email) : []),
+    ].map((actor) => String(actor || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    [audit, serverAuditActors, serverLoginSummary],
+  );
   const hasAuditFilter = Boolean(
     auditFilter.action || auditFilter.actor || search.trim() || auditFilter.from || auditFilter.to,
   );

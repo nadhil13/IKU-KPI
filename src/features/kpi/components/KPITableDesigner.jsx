@@ -19,6 +19,7 @@ import KPIDataEntrySheet from './KPIDataEntrySheet';
 import {
   CALC_TYPES, KPI_DRAFT_KEY, KPI_LIVE_SYNC_KEY, DEFAULT_KPI_VALIDATION_RULES,
   DEFAULT_KPI_COLUMN_HEADERS, KPI_COLUMN_LETTERS, MERGEABLE_VERTICAL_COLS,
+  getHorizontalMergeBlockForCols, normalizeItemHorizontalMerges,
   createId, normalizeKpiSections, normalizeKpiTableConfig, buildBlankKpiTableStructure, publishKpiSections, readKpiHistory, readPublishedKpiConfig,
   validateKpiSections, computeKpiItem, formatIndonesianNumber, buildKpiCellDirectory, itemRefPrefix,
   readMasterPicCatalog, normalizePicCode, normalizePicCodes, readKpiValidationRules, saveKpiValidationRules,
@@ -153,7 +154,7 @@ function readPeriodDraftPayload(periodKey = '2026') {
   }
 }
 
-function writePeriodDraftPayload(periodKey, sections, tableConfig) {
+function writePeriodDraftPayload(periodKey, sections, tableConfig, simValues = null) {
   const cleanKey = String(periodKey || '2026').trim() || '2026';
   let prev = {};
   try {
@@ -162,11 +163,16 @@ function writePeriodDraftPayload(periodKey, sections, tableConfig) {
     prev = {};
   }
   const byPeriod = prev.byPeriod && typeof prev.byPeriod === 'object' ? { ...prev.byPeriod } : {};
+  const existingPeriodDraft = byPeriod[cleanKey] && typeof byPeriod[cleanKey] === 'object' ? byPeriod[cleanKey] : {};
+  const resolvedSimValues = simValues && typeof simValues === 'object'
+    ? simValues
+    : (existingPeriodDraft.simValues && typeof existingPeriodDraft.simValues === 'object' ? existingPeriodDraft.simValues : {});
   byPeriod[cleanKey] = {
     period: cleanKey,
     savedAt: new Date().toISOString(),
     sections,
     tableConfig: normalizeKpiTableConfig(tableConfig),
+    simValues: resolvedSimValues,
   };
   localStorage.setItem(KPI_DRAFT_KEY, JSON.stringify({
     activePeriod: cleanKey,
@@ -174,8 +180,40 @@ function writePeriodDraftPayload(periodKey, sections, tableConfig) {
     savedAt: new Date().toISOString(),
     sections,
     tableConfig: normalizeKpiTableConfig(tableConfig),
+    simValues: resolvedSimValues,
     byPeriod,
   }));
+}
+
+function removePeriodDraftPayload(periodKey) {
+  const cleanKey = String(periodKey || '').trim();
+  if (!cleanKey) return;
+  try {
+    const prev = JSON.parse(localStorage.getItem(KPI_DRAFT_KEY) || '{}') || {};
+    const byPeriod = prev.byPeriod && typeof prev.byPeriod === 'object' ? { ...prev.byPeriod } : {};
+    delete byPeriod[cleanKey];
+    const nextPayload = { ...prev, byPeriod };
+    if (String(prev.period || '').trim() === cleanKey) {
+      delete nextPayload.sections;
+      delete nextPayload.tableConfig;
+      delete nextPayload.simValues;
+    }
+    localStorage.setItem(KPI_DRAFT_KEY, JSON.stringify(nextPayload));
+  } catch {
+    // Abaikan kuota penyimpanan
+  }
+}
+
+function initialSimValuesFor(periodKey) {
+  try {
+    const draft = readPeriodDraftPayload(periodKey);
+    if (draft?.simValues && typeof draft.simValues === 'object') {
+      return { ...draft.simValues };
+    }
+  } catch {
+    // Abaikan
+  }
+  return {};
 }
 
 function initialPeriodKey() {
@@ -265,6 +303,10 @@ export default function KPITableDesigner() {
   const [selectedCell, setSelectedCell] = useState(null);
   const [rangeEndCell, setRangeEndCell] = useState(null);
   const [rangeSelectMode, setRangeSelectMode] = useState(false);
+  const [isDraggingGrid, setIsDraggingGrid] = useState(false);
+  const dragAnchorRef = useRef(null);
+  const isDraggingRangeRef = useRef(false);
+  const suppressNextClickRef = useRef(false);
   const [stickyPickMode, setStickyPickMode] = useState(false);
   const [lastPickedExcelRef, setLastPickedExcelRef] = useState('');
   const [newPeriodModal, setNewPeriodModal] = useState(null);
@@ -310,7 +352,7 @@ export default function KPITableDesigner() {
   const [showPreview, setShowPreview] = useState(false);
   const [showPanel, setShowPanel] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
-  const [simValues, setSimValues] = useState({});
+  const [simValues, setSimValues] = useState(() => initialSimValuesFor(initialPeriodKey()));
   const [periodsList, setPeriodsList] = useState(() => listKpiPeriodsWithStatus());
   const [syncOpenPeriod, setSyncOpenPeriod] = useState(true);
   const [syncLockPrevious, setSyncLockPrevious] = useState(true);
@@ -450,13 +492,34 @@ export default function KPITableDesigner() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try {
-        writePeriodDraftPayload(periodString, normalized, tableConfig);
+        writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
       } catch {
         notify('Draft tidak dapat disimpan. Periksa penyimpanan browser.');
       }
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [normalized, tableConfig, periodString, notify]);
+  }, [normalized, tableConfig, simValues, periodString, notify]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handleGlobalMouseUp = () => {
+      if (isDraggingRangeRef.current) {
+        isDraggingRangeRef.current = false;
+        setIsDraggingGrid(false);
+        suppressNextClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 60);
+      }
+      dragAnchorRef.current = null;
+    };
+    window.addEventListener('mouseup', handleGlobalMouseUp);
+    window.addEventListener('blur', handleGlobalMouseUp);
+    return () => {
+      window.removeEventListener('mouseup', handleGlobalMouseUp);
+      window.removeEventListener('blur', handleGlobalMouseUp);
+    };
+  }, []);
 
   // Sinkronisasi struktur & baris realtime ke form seluruh unit kerja (KHUSUS periode yang sudah aktif & punya form)
   useEffect(() => {
@@ -701,6 +764,7 @@ export default function KPITableDesigner() {
 
   const selectGridCell = (si, ii, col, itemId, excelRowNum, event = null) => {
     if (effectivePickMode) return;
+    if (suppressNextClickRef.current) return;
     setSelectedId(itemId);
     setActiveCellCoord(`${col}${excelRowNum}`);
     const cellPoint = { si, ii, col, itemId, excelRowNum };
@@ -713,6 +777,40 @@ export default function KPITableDesigner() {
     }
   };
 
+  const handleCellMouseDown = (si, ii, col, itemId, excelRowNum, event) => {
+    if (effectivePickMode || event.button !== 0) return;
+    if (event.target?.closest?.('button, select, [role="dialog"], [role="menu"]')) return;
+    if (event.shiftKey || rangeSelectMode) return;
+    dragAnchorRef.current = { si, ii, col, itemId, excelRowNum };
+    isDraggingRangeRef.current = false;
+  };
+
+  const handleCellMouseEnter = (si, ii, col, itemId, excelRowNum) => {
+    if (effectivePickMode) return;
+    const anchor = dragAnchorRef.current;
+    if (!anchor || anchor.si !== si) return;
+    if (anchor.ii === ii && anchor.col === col) return;
+    if (!isDraggingRangeRef.current) {
+      isDraggingRangeRef.current = true;
+      setIsDraggingGrid(true);
+      setSelectedId(anchor.itemId);
+      setSelectedCell(anchor);
+      try {
+        window.getSelection?.()?.removeAllRanges?.();
+      } catch {
+        // Abaikan
+      }
+    }
+    setActiveCellCoord(`${col}${excelRowNum}`);
+    setRangeEndCell({ si, ii, col, itemId, excelRowNum });
+  };
+
+  const gridCellHandlers = (si, ii, col, itemId, excelRowNum) => (effectivePickMode ? {} : {
+    onMouseDown: (ev) => handleCellMouseDown(si, ii, col, itemId, excelRowNum, ev),
+    onMouseEnter: () => handleCellMouseEnter(si, ii, col, itemId, excelRowNum),
+    onClick: (ev) => selectGridCell(si, ii, col, itemId, excelRowNum, ev),
+  });
+
   const isCellInSelectionRange = (si, ii, col) => {
     if (!activeSelectionBox || activeSelectionBox.si !== si) return false;
     const colIdx = KPI_COLUMN_LETTERS.indexOf(col);
@@ -722,41 +820,102 @@ export default function KPITableDesigner() {
       && colIdx <= activeSelectionBox.maxColIdx;
   };
 
+  const horizontalRangeOverlapsCols = (hm, colSet) => {
+    const c1 = KPI_COLUMN_LETTERS.indexOf(String(hm?.startCol || '').toUpperCase());
+    const c2 = KPI_COLUMN_LETTERS.indexOf(String(hm?.endCol || '').toUpperCase());
+    if (c1 < 0 || c2 < 0) return false;
+    for (let idx = Math.min(c1, c2); idx <= Math.max(c1, c2); idx += 1) {
+      if (colSet.has(KPI_COLUMN_LETTERS[idx])) return true;
+    }
+    return false;
+  };
+
   const mergeSelectedRange = () => {
     if (!activeSelectionBox) {
-      notify('Klik salah satu sel di tabel terlebih dahulu (gunakan Shift+Klik atau tombol Pilih Rentang untuk memilih beberapa baris).');
+      notify('Pilih minimal 2 sel bersebelahan terlebih dahulu (klik & seret / drag mouse, tahan Shift+Klik, atau klik tombol Pilih Rentang) untuk Merge Vertikal maupun Merge Horizontal.');
       return;
     }
-    const { si, minItemIdx, maxItemIdx, mergeableCols } = activeSelectionBox;
+    const { si, minItemIdx, maxItemIdx, minColIdx, maxColIdx, cols, mergeableCols } = activeSelectionBox;
+    const hasHorizontalSpan = maxColIdx > minColIdx;
+    const hasVerticalSpan = maxItemIdx > minItemIdx;
+
+    if (!hasHorizontalSpan && !hasVerticalSpan) {
+      notify('Pilih minimal 2 sel bersebelahan terlebih dahulu (seret / drag mouse antar sel, tahan Shift+Klik, atau aktifkan Pilih Rentang) untuk Merge Vertikal antar baris maupun Merge Horizontal antar kolom (blok A-C atau F-K).');
+      return;
+    }
+
+    if (hasHorizontalSpan) {
+      const hBlock = getHorizontalMergeBlockForCols(cols);
+      if (!hBlock) {
+        notify('Kolom D (Rumusan Isian) dan E (Isian Simulasi) tidak dapat digabung secara horizontal agar sel input rumus tetap 100% akurat. Pilih rentang pada blok kiri (A-C) atau blok kanan (F-K) untuk Merge Horizontal.');
+        return;
+      }
+      const targetColSet = new Set(hBlock.cols);
+      editItems(
+        si,
+        (items) => items.map((entry, idx) => {
+          if (idx < minItemIdx || idx > maxItemIdx) return entry;
+          const keptHorizontal = (Array.isArray(entry.horizontalMerges) ? entry.horizontalMerges : [])
+            .filter((hm) => !horizontalRangeOverlapsCols(hm, targetColSet));
+          if (idx === minItemIdx) {
+            const nextUpSet = new Set(Array.isArray(entry.mergedUpCols) ? entry.mergedUpCols : []);
+            if (entry.hideExcelNo) nextUpSet.add('A');
+            if (entry.hideIndikatorCell) nextUpSet.add('B');
+            hBlock.cols.forEach((c) => nextUpSet.delete(c));
+            return {
+              ...entry,
+              mergedUpCols: [...nextUpSet],
+              hideExcelNo: nextUpSet.has('A'),
+              hideIndikatorCell: nextUpSet.has('B'),
+              horizontalMerges: normalizeItemHorizontalMerges([
+                ...keptHorizontal,
+                { startCol: hBlock.startCol, endCol: hBlock.endCol },
+              ]),
+            };
+          }
+          const nextUpSet = new Set(Array.isArray(entry.mergedUpCols) ? entry.mergedUpCols : []);
+          if (entry.hideExcelNo) nextUpSet.add('A');
+          if (entry.hideIndikatorCell) nextUpSet.add('B');
+          hBlock.cols.forEach((c) => nextUpSet.add(c));
+          return {
+            ...entry,
+            mergedUpCols: [...nextUpSet],
+            hideExcelNo: nextUpSet.has('A'),
+            hideIndikatorCell: nextUpSet.has('B'),
+            horizontalMerges: keptHorizontal,
+          };
+        }),
+        hasVerticalSpan
+          ? `Merge Cell (Vertikal & Horizontal) diterapkan pada kolom ${hBlock.startCol}:${hBlock.endCol} baris indikator ${minItemIdx + 1} s.d. ${maxItemIdx + 1} di Perspektif ${normalized[si]?.code}.`
+          : `Merge Horizontal diterapkan pada kolom ${hBlock.startCol}:${hBlock.endCol} baris ${normalized[si]?.code}.${normalized[si]?.items?.[minItemIdx]?.no || minItemIdx + 1}. Rumus dan perhitungan skor tetap akurat.`,
+      );
+      return;
+    }
+
     if (mergeableCols.length === 0) {
       notify('Kolom D (Rumusan Isian) dan E (Isian Angka) tetap terpisah per baris agar perhitungan rumus 100% akurat. Pilih kolom A, B, C, F, G, H, I, J, atau K untuk Merge Cell.');
       return;
     }
-    let startIdx = minItemIdx;
-    let endIdx = maxItemIdx;
-    if (startIdx === endIdx) {
-      if (startIdx <= 0) {
-        notify('Untuk Merge Cell pada baris pertama, tahan Shift lalu klik baris di bawahnya (atau aktifkan tombol Pilih Rentang).');
-        return;
-      }
-      startIdx -= 1;
-    }
+    const colSet = new Set(mergeableCols);
     editItems(
       si,
       (items) => items.map((entry, idx) => {
-        if (idx <= startIdx || idx > endIdx) return entry;
+        if (idx <= minItemIdx || idx > maxItemIdx) return entry;
         const nextSet = new Set(Array.isArray(entry.mergedUpCols) ? entry.mergedUpCols : []);
         if (entry.hideExcelNo) nextSet.add('A');
         if (entry.hideIndikatorCell) nextSet.add('B');
         mergeableCols.forEach((c) => nextSet.add(c));
+        const keptHorizontal = (Array.isArray(entry.horizontalMerges) ? entry.horizontalMerges : [])
+          .filter((hm) => !horizontalRangeOverlapsCols(hm, colSet));
         return {
           ...entry,
           mergedUpCols: [...nextSet],
           hideExcelNo: nextSet.has('A'),
           hideIndikatorCell: nextSet.has('B'),
+          horizontalMerges: keptHorizontal,
         };
       }),
-      `Merge Cell diterapkan pada kolom ${mergeableCols.join(', ')} (baris indikator ${startIdx + 1} s.d. ${endIdx + 1} di Perspektif ${normalized[si]?.code}).`,
+      `Merge Vertikal diterapkan pada kolom ${mergeableCols.join(', ')} (baris indikator ${minItemIdx + 1} s.d. ${maxItemIdx + 1} di Perspektif ${normalized[si]?.code}).`,
     );
   };
 
@@ -766,25 +925,45 @@ export default function KPITableDesigner() {
       si,
       (items) => {
         const next = [...items];
-        const removeCol = (entry) => {
+        const anchorEntry = next[anchorIdx];
+        const matchedH = (Array.isArray(anchorEntry?.horizontalMerges) ? anchorEntry.horizontalMerges : [])
+          .find((hm) => {
+            const c1 = KPI_COLUMN_LETTERS.indexOf(hm.startCol);
+            const c2 = KPI_COLUMN_LETTERS.indexOf(hm.endCol);
+            const cTarget = KPI_COLUMN_LETTERS.indexOf(cleanCol);
+            return c1 >= 0 && c2 >= c1 && cTarget >= c1 && cTarget <= c2;
+          });
+        const colsToClear = matchedH
+          ? KPI_COLUMN_LETTERS.slice(
+              KPI_COLUMN_LETTERS.indexOf(matchedH.startCol),
+              KPI_COLUMN_LETTERS.indexOf(matchedH.endCol) + 1,
+            )
+          : [cleanCol];
+        const colSet = new Set(colsToClear);
+        const removeCols = (entry) => {
           const nextSet = new Set(Array.isArray(entry.mergedUpCols) ? entry.mergedUpCols : []);
           if (entry.hideExcelNo) nextSet.add('A');
           if (entry.hideIndikatorCell) nextSet.add('B');
-          nextSet.delete(cleanCol);
+          colsToClear.forEach((c) => nextSet.delete(c));
+          const keptH = (Array.isArray(entry.horizontalMerges) ? entry.horizontalMerges : [])
+            .filter((hm) => !horizontalRangeOverlapsCols(hm, colSet));
           return {
             ...entry,
             mergedUpCols: [...nextSet],
             hideExcelNo: nextSet.has('A'),
             hideIndikatorCell: nextSet.has('B'),
+            horizontalMerges: keptH,
           };
         };
-        next[anchorIdx] = removeCol(next[anchorIdx]);
+        next[anchorIdx] = removeCols(next[anchorIdx]);
         for (let j = anchorIdx + 1; j < next.length; j += 1) {
-          const hasMerge = (Array.isArray(next[j].mergedUpCols) && next[j].mergedUpCols.includes(cleanCol))
-            || (cleanCol === 'A' && next[j].hideExcelNo)
-            || (cleanCol === 'B' && next[j].hideIndikatorCell);
+          const hasMerge = colsToClear.some((c) => (
+            (Array.isArray(next[j].mergedUpCols) && next[j].mergedUpCols.includes(c))
+            || (c === 'A' && next[j].hideExcelNo)
+            || (c === 'B' && next[j].hideIndikatorCell)
+          ));
           if (!hasMerge) break;
-          next[j] = removeCol(next[j]);
+          next[j] = removeCols(next[j]);
         }
         return next;
       },
@@ -803,6 +982,7 @@ export default function KPITableDesigner() {
     }
     const { si, minItemIdx, maxItemIdx, mergeableCols } = activeSelectionBox;
     const colsToClear = mergeableCols.length > 0 ? mergeableCols : [...MERGEABLE_VERTICAL_COLS];
+    const colSet = new Set(colsToClear);
     editItems(
       si,
       (items) => {
@@ -812,17 +992,19 @@ export default function KPITableDesigner() {
           if (entry.hideExcelNo) nextSet.add('A');
           if (entry.hideIndikatorCell) nextSet.add('B');
           colsToClear.forEach((c) => nextSet.delete(c));
+          const keptH = (Array.isArray(entry.horizontalMerges) ? entry.horizontalMerges : [])
+            .filter((hm) => !horizontalRangeOverlapsCols(hm, colSet));
           return {
             ...entry,
             mergedUpCols: [...nextSet],
             hideExcelNo: nextSet.has('A'),
             hideIndikatorCell: nextSet.has('B'),
+            horizontalMerges: keptH,
           };
         };
         for (let i = minItemIdx; i <= maxItemIdx; i += 1) {
           if (next[i]) next[i] = clearCols(next[i]);
         }
-        // Lepaskan juga baris langsung di bawah rentang yang tergabung ke anchor rentang ini
         for (let j = maxItemIdx + 1; j < next.length; j += 1) {
           const entry = next[j];
           const hasAny = colsToClear.some((c) => (Array.isArray(entry.mergedUpCols) && entry.mergedUpCols.includes(c))
@@ -948,7 +1130,7 @@ export default function KPITableDesigner() {
 
     // Simpan draft periode lama sebelum pindah ke periode baru agar edit belum tersimpan tidak hilang
     try {
-      writePeriodDraftPayload(periodString, normalized, tableConfig);
+      writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
     } catch {
       // Abaikan kuota
     }
@@ -985,7 +1167,7 @@ export default function KPITableDesigner() {
       setPeriodString(cleanPeriod);
       setSections(starterSections);
       setTableConfig(starterTableConfig);
-      writePeriodDraftPayload(cleanPeriod, starterSections, starterTableConfig);
+      writePeriodDraftPayload(cleanPeriod, starterSections, starterTableConfig, {});
       setSimValues({});
       setSelectedId(null);
       setSelectedCell(null);
@@ -1183,7 +1365,9 @@ export default function KPITableDesigner() {
   const unmergeRowCells = (si, ii, item) => {
     editItems(
       si,
-      (items) => items.map((entry, idx) => (idx === ii ? { ...entry, hideExcelNo: false, hideIndikatorCell: false, mergedUpCols: [] } : entry)),
+      (items) => items.map((entry, idx) => (idx === ii
+        ? { ...entry, hideExcelNo: false, hideIndikatorCell: false, mergedUpCols: [], horizontalMerges: [] }
+        : entry)),
       `Sel pada baris ${normalized[si]?.code}.${item.no} dipisahkan kembali (Unmerge Cell).`,
     );
   };
@@ -1218,14 +1402,16 @@ export default function KPITableDesigner() {
     );
   };
 
-  const performLoadPeriodStructure = (clean) => {
-    // Simpan draft periode sebelumnya secara langsung sebelum pindah agar perubahan lokal tidak pernah hilang
-    try {
-      if (periodString && String(periodString).trim()) {
-        writePeriodDraftPayload(periodString, normalized, tableConfig);
+  const performLoadPeriodStructure = (clean, { skipSaveCurrentDraft = false } = {}) => {
+    // Simpan draft periode sebelumnya secara langsung sebelum pindah kecuali pengguna memilih Buang Perubahan
+    if (!skipSaveCurrentDraft) {
+      try {
+        if (periodString && String(periodString).trim()) {
+          writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
+        }
+      } catch {
+        // Abaikan kuota penyimpanan
       }
-    } catch {
-      // Abaikan kuota penyimpanan
     }
     hasUserEditedRef.current = false;
     setPeriodString(clean);
@@ -1239,6 +1425,10 @@ export default function KPITableDesigner() {
     const displayLabel = matchedPeriodMeta ? formatPeriodDisplayName(matchedPeriodMeta) : clean;
     const periodForm = getFormForPeriod(clean, undefined, { fallbackToLatest: false });
     const periodDraft = readPeriodDraftPayload(clean);
+    const restoredSimValues = periodDraft?.simValues && typeof periodDraft.simValues === 'object'
+      ? { ...periodDraft.simValues }
+      : {};
+    setSimValues(restoredSimValues);
     const draftMs = Date.parse(periodDraft?.savedAt || '') || 0;
     const formMs = Date.parse(periodForm?.syncedAt || periodForm?.updatedAt || periodForm?.sentAt || '') || 0;
     const migratedFormSections = periodForm?.sections?.length ? migrate(clone(periodForm.sections)) : null;
@@ -1296,10 +1486,17 @@ export default function KPITableDesigner() {
         message: [
           `Anda memiliki perubahan struktur tabel pada periode ${selectedPeriodDisplayName} yang belum disinkronkan ke server pusat.`,
           '',
-          `Jika Anda berpindah ke periode ${targetDisplay}, perubahan Anda tetap disimpan otomatis sebagai draft lokal untuk periode ${selectedPeriodDisplayName} dan dapat dilanjutkan kembali nanti, tetapi belum tampil ke unit kerja sebelum disinkronkan.`,
+          `Pilih "Simpan Draft Lokal & Pindah" untuk menyimpan sementara rancangan periode ${selectedPeriodDisplayName} agar bisa dilanjutkan lagi nanti, atau "Buang Perubahan & Pindah" untuk menghapus draft lokal yang belum tersinkron.`,
         ].join('\n'),
         confirmLabel: `Simpan Draft Lokal & Pindah ke ${targetDisplay}`,
+        secondaryLabel: 'Buang Perubahan & Pindah',
+        secondaryDanger: true,
         danger: false,
+        onSecondary: () => {
+          removePeriodDraftPayload(periodString);
+          setHasUnsavedChanges(false);
+          performLoadPeriodStructure(clean, { skipSaveCurrentDraft: true });
+        },
         onConfirm: () => performLoadPeriodStructure(clean),
       });
       return;
@@ -1310,7 +1507,7 @@ export default function KPITableDesigner() {
   const handlePeriodInputChange = (rawPeriodValue) => {
     try {
       if (periodString && String(periodString).trim()) {
-        writePeriodDraftPayload(periodString, normalized, tableConfig);
+        writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
       }
     } catch {
       // Abaikan kuota
@@ -1364,7 +1561,7 @@ export default function KPITableDesigner() {
       }
       hasUserEditedRef.current = false;
       setHasUnsavedChanges(false);
-      writePeriodDraftPayload(clean, normalized, tableConfig);
+      writePeriodDraftPayload(clean, normalized, tableConfig, simValues);
       const latestConfig = readPublishedKpiConfig();
       setHistory(readKpiHistory());
       setPeriodsList(listKpiPeriodsWithStatus());
@@ -1637,7 +1834,7 @@ export default function KPITableDesigner() {
       }
       hasUserEditedRef.current = false;
       setHasUnsavedChanges(false);
-      writePeriodDraftPayload(targetPeriod || periodString, normalized, tableConfig);
+      writePeriodDraftPayload(targetPeriod || periodString, normalized, tableConfig, simValues);
       setHistory(readKpiHistory());
       notify(
         `Struktur tabel KPI (${totalRows} baris indikator, v${pub.version}) berhasil disinkronkan secara persisten ke ${synced?.units?.length || activeUnitCount} akun unit kerja tanpa menghapus isian unit.`,
@@ -1687,7 +1884,7 @@ export default function KPITableDesigner() {
       }
       hasUserEditedRef.current = false;
       setHasUnsavedChanges(false);
-      writePeriodDraftPayload(periodString, normalized, tableConfig);
+      writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
       setHistory(readKpiHistory());
       setPeriodsList(listKpiPeriodsWithStatus());
       notify(`Formulir KPI v${result.version} terdistribusi secara persisten ke seluruh akun Unit/PIC untuk periode ${selectedPeriodDisplayName}. ID: ${result.id}`);
@@ -1994,24 +2191,24 @@ export default function KPITableDesigner() {
                 onClick={() => {
                   setRangeSelectMode((v) => !v);
                   if (!rangeSelectMode) {
-                    notify('Mode Pilih Rentang aktif: klik sel awal lalu klik sel akhir pada perspektif yang sama, kemudian tekan Merge Cell.');
+                    notify('Mode Pilih Rentang aktif: klik sel awal lalu klik sel akhir (antar baris atau antar kolom pada blok A-C / F-K), kemudian tekan Merge Cell.');
                   }
                 }}
-                title="Aktifkan untuk memilih rentang beberapa baris sel tanpa menahan Shift"
+                title="Aktifkan untuk memilih rentang beberapa baris atau kolom sel tanpa menahan Shift (atau langsung klik & seret mouse di tabel)"
               >
                 <MousePointerClick size={13} /> {rangeSelectMode ? 'Memilih Rentang...' : 'Pilih Rentang'}
               </button>
               <button
                 type="button"
                 onClick={mergeSelectedRange}
-                title="Gabungkan sel terpilih (Merge Cell) pada kolom A, B, C, F, G, H, I, J, atau K"
+                title="Gabungkan sel terpilih secara vertikal (antar baris) atau horizontal (antar kolom pada blok A-C atau F-K)"
               >
                 <GitMerge size={13} /> Merge Cell
               </button>
               <button
                 type="button"
                 onClick={unmergeSelectedRange}
-                title="Batalkan penggabungan sel (Batal Merge / Unmerge Cell) pada sel atau rentang terpilih"
+                title="Batalkan penggabungan sel vertikal maupun horizontal (Unmerge Cell) pada sel atau rentang terpilih"
               >
                 <Split size={13} /> Batal Merge Cell
               </button>
@@ -2036,11 +2233,11 @@ export default function KPITableDesigner() {
                 </button>
               )}
               <span style={{ marginLeft: 'auto', fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 700, color: '#094E68' }}>
-                {activeSelectionBox && activeSelectionBox.rowSpanItems > 1
-                  ? `Rentang: ${KPI_COLUMN_LETTERS[activeSelectionBox.minColIdx]}..${KPI_COLUMN_LETTERS[activeSelectionBox.maxColIdx]} (${activeSelectionBox.rowSpanItems} baris)`
+                {activeSelectionBox && (activeSelectionBox.rowSpanItems > 1 || activeSelectionBox.cols.length > 1)
+                  ? `Rentang: ${KPI_COLUMN_LETTERS[activeSelectionBox.minColIdx]}..${KPI_COLUMN_LETTERS[activeSelectionBox.maxColIdx]} (${activeSelectionBox.rowSpanItems} baris x ${activeSelectionBox.cols.length} kolom)`
                   : activeCellCoord
                     ? `Sel Aktif: ${activeCellCoord}`
-                    : 'Klik sel untuk memilih · Shift+Klik untuk rentang'}
+                    : 'Klik & seret (drag), Shift+Klik, atau Pilih Rentang (baris/kolom)'}
               </span>
             </div>
             <div className={`formula-bar ${effectivePickMode ? 'picking' : ''}`}>
@@ -2344,12 +2541,12 @@ export default function KPITableDesigner() {
                     >
                       <GitMerge size={13} /> Merge No &amp; Indikator ↑
                     </button>
-                    {(selected.hideExcelNo || selected.hideIndikatorCell || (selected.mergedUpCols?.length > 0)) && (
+                    {(selected.hideExcelNo || selected.hideIndikatorCell || (selected.mergedUpCols?.length > 0) || (selected.horizontalMerges?.length > 0)) && (
                       <button
                         type="button"
                         className="ghost"
                         onClick={() => unmergeRowCells(selectedSectionIndex, selectedItemIndex, selected)}
-                        title="Batalkan seluruh penggabungan sel (Unmerge Cell) pada baris ini"
+                        title="Batalkan seluruh penggabungan sel vertikal maupun horizontal (Unmerge Cell) pada baris ini"
                         style={{ background: '#FFFBEB', borderColor: '#FCD34D', color: '#78350F', fontWeight: 700 }}
                       >
                         <Split size={13} /> Batalkan Merge Sel (Unmerge)
@@ -2370,10 +2567,10 @@ export default function KPITableDesigner() {
 
             <HorizontalTableViewport
               scrollRef={sheetScrollRef}
-              dragDisabled={Boolean(effectivePickMode)}
+              dragDisabled
               dataLenisPrevent
               panLabel="Geser kolom desainer KPI"
-              className={`sheet-scroll ${effectivePickMode ? 'picking' : ''}`}
+              className={`sheet-scroll ${effectivePickMode ? 'picking' : ''} ${isDraggingGrid ? 'sheet-dragging' : ''}`}
               role="region"
               aria-label="Lembar Desainer KPI"
               tabIndex={0}
@@ -2557,22 +2754,29 @@ export default function KPITableDesigner() {
                           const effRumusSpan = item.colRowSpans?.I ?? span;
                           const effCapSpan = item.colRowSpans?.J ?? span;
                           const effSkorSpan = item.colRowSpans?.K ?? span;
+                          const effColSpan = (colLetter) => item.colSpans?.[colLetter] ?? 1;
+                          const hMergeInfo = (colLetter) => (Array.isArray(item.horizontalMerges)
+                            ? item.horizontalMerges.find((hm) => hm.startCol === colLetter)
+                            : null);
                           const isColMergedUp = (colLetter) => Array.isArray(item.mergedUpCols) && item.mergedUpCols.includes(colLetter);
+                          const isColHidden = (colLetter) => isColMergedUp(colLetter) || effColSpan(colLetter) === 0;
                           const cellSelectClass = (colLetter, spanVal) => [
                             isCellInSelectionRange(si, ii, colLetter) ? 'cell-in-range' : '',
                             selectedCell?.si === si && selectedCell?.ii === ii && selectedCell?.col === colLetter ? 'cell-active-focus' : '',
-                            spanVal > span ? 'cell-merged-span' : '',
+                            spanVal > span || effColSpan(colLetter) > 1 ? 'cell-merged-span' : '',
+                            effColSpan(colLetter) > 1 ? 'cell-horizontal-merged' : '',
                           ].filter(Boolean).join(' ');
                           return (
                             <tr key={sub.key} className={`${rowClass} ${subi === 0 ? 'item-start' : ''}`} onFocusCapture={select} onClick={select}>
                               <td className="gutter" title={hasError ? rowIssues.map((issue) => issue.message).join('\n') : `Baris Excel ${subExcelRow}`}>{subExcelRow}</td>
                               {subi === 0 && (
                                 <>
-                                  {!item.hideExcelNo && !isColMergedUp('A') && (
+                                  {!item.hideExcelNo && !isColHidden('A') && (
                                     <td
                                       rowSpan={effNoSpan}
+                                      colSpan={effColSpan('A') > 1 ? effColSpan('A') : undefined}
                                       className={cellSelectClass('A', effNoSpan)}
-                                      onClick={(ev) => selectGridCell(si, ii, 'A', item.id, itemStartRow, ev)}
+                                      {...gridCellHandlers(si, ii, 'A', item.id, itemStartRow)}
                                     >
                                       <Cell
                                         aria-label={`Nomor ${section.code}.${item.no}`}
@@ -2581,26 +2785,33 @@ export default function KPITableDesigner() {
                                         onFocus={() => setActiveCellCoord(`A${itemStartRow}`)}
                                         onChange={(value) => updateItem(si, ii, { no: value, excelNo: value, hideExcelNo: false })}
                                       />
-                                      {effNoSpan > span && (
+                                      {(effNoSpan > span || effColSpan('A') > 1) && (
                                         <button
                                           type="button"
                                           className="ghost merge-unmerge-btn"
                                           onClick={(ev) => {
                                             ev.stopPropagation();
-                                            unmergeNoGroupFromAnchor(si, ii);
+                                            if (effColSpan('A') > 1) {
+                                              unmergeColGroupFromAnchor(si, ii, 'A');
+                                            } else {
+                                              unmergeNoGroupFromAnchor(si, ii);
+                                            }
                                           }}
-                                          title="Sel Nomor ini digabung (Merge) dengan baris di bawahnya. Klik untuk membatalkan merge (Unmerge)."
+                                          title={hMergeInfo('A')
+                                            ? `Sel digabung horizontal (${hMergeInfo('A').startCol}:${hMergeInfo('A').endCol}). Klik untuk Unmerge.`
+                                            : 'Sel Nomor ini digabung (Merge) dengan baris di bawahnya. Klik untuk membatalkan merge (Unmerge).'}
                                         >
-                                          <Split size={11} /> Merged (Unmerge)
+                                          <Split size={11} /> {hMergeInfo('A') ? `Merged ${hMergeInfo('A').startCol}:${hMergeInfo('A').endCol} (Unmerge)` : 'Merged (Unmerge)'}
                                         </button>
                                       )}
                                     </td>
                                   )}
-                                  {!item.hideIndikatorCell && !isColMergedUp('B') && (
+                                  {!item.hideIndikatorCell && !isColHidden('B') && (
                                     <td
                                       rowSpan={effIndSpan}
+                                      colSpan={effColSpan('B') > 1 ? effColSpan('B') : undefined}
                                       className={cellSelectClass('B', effIndSpan)}
-                                      onClick={(ev) => selectGridCell(si, ii, 'B', item.id, itemStartRow, ev)}
+                                      {...gridCellHandlers(si, ii, 'B', item.id, itemStartRow)}
                                     >
                                       {item.groupBannerTitle && (
                                         <div
@@ -2623,26 +2834,33 @@ export default function KPITableDesigner() {
                                         onFocus={() => setActiveCellCoord(`B${itemStartRow}`)}
                                         onChange={(value) => updateItem(si, ii, { indikator: value })}
                                       />
-                                      {effIndSpan > span && (
+                                      {(effIndSpan > span || effColSpan('B') > 1) && (
                                         <button
                                           type="button"
                                           className="ghost merge-unmerge-btn"
                                           onClick={(ev) => {
                                             ev.stopPropagation();
-                                            unmergeIndikatorGroupFromAnchor(si, ii);
+                                            if (effColSpan('B') > 1) {
+                                              unmergeColGroupFromAnchor(si, ii, 'B');
+                                            } else {
+                                              unmergeIndikatorGroupFromAnchor(si, ii);
+                                            }
                                           }}
-                                          title="Sel Indikator ini digabung (Merge) dengan baris di bawahnya. Klik untuk membatalkan merge (Unmerge)."
+                                          title={hMergeInfo('B')
+                                            ? `Sel digabung horizontal (${hMergeInfo('B').startCol}:${hMergeInfo('B').endCol}). Klik untuk Unmerge.`
+                                            : 'Sel Indikator ini digabung (Merge) dengan baris di bawahnya. Klik untuk membatalkan merge (Unmerge).'}
                                         >
-                                          <Split size={11} /> Merged (Unmerge)
+                                          <Split size={11} /> {hMergeInfo('B') ? `Merged ${hMergeInfo('B').startCol}:${hMergeInfo('B').endCol} (Unmerge)` : 'Merged (Unmerge)'}
                                         </button>
                                       )}
                                     </td>
                                   )}
-                                  {!isColMergedUp('C') && (
+                                  {!isColHidden('C') && (
                                   <td
                                     rowSpan={effPicSpan}
+                                    colSpan={effColSpan('C') > 1 ? effColSpan('C') : undefined}
                                     className={`pic-cell ${cellSelectClass('C', effPicSpan)}`}
-                                    onClick={(ev) => selectGridCell(si, ii, 'C', item.id, itemStartRow, ev)}
+                                    {...gridCellHandlers(si, ii, 'C', item.id, itemStartRow)}
                                   >
                                     <button
                                       type="button"
@@ -2760,7 +2978,7 @@ export default function KPITableDesigner() {
                                       </div>,
                                       document.body,
                                     )}
-                                    {effPicSpan > span && (
+                                    {(effPicSpan > span || effColSpan('C') > 1) && (
                                       <button
                                         type="button"
                                         className="ghost merge-unmerge-btn"
@@ -2768,16 +2986,21 @@ export default function KPITableDesigner() {
                                           ev.stopPropagation();
                                           unmergeColGroupFromAnchor(si, ii, 'C');
                                         }}
-                                        title="Sel PIC ini digabung (Merge) dengan baris di bawahnya. Klik untuk membatalkan merge."
+                                        title={hMergeInfo('C')
+                                          ? `Sel digabung horizontal (${hMergeInfo('C').startCol}:${hMergeInfo('C').endCol}). Klik untuk Unmerge.`
+                                          : 'Sel PIC ini digabung (Merge) dengan baris di bawahnya. Klik untuk membatalkan merge.'}
                                       >
-                                        <Split size={11} /> Merged (Unmerge)
+                                        <Split size={11} /> {hMergeInfo('C') ? `Merged ${hMergeInfo('C').startCol}:${hMergeInfo('C').endCol} (Unmerge)` : 'Merged (Unmerge)'}
                                       </button>
                                     )}
                                   </td>
                                   )}
                                 </>
                               )}
-                              <td className="sub-cell">
+                              <td
+                                className={`sub-cell ${cellSelectClass('D', span)}`}
+                                {...gridCellHandlers(si, ii, 'D', item.id, subExcelRow)}
+                              >
                                 <div className="sub-wrap">
                                   <Cell multiline aria-label={`Rumusan isian ${subi + 1} ${section.code}.${item.no}`} value={sub.label} onChange={(value) => patchSub({ label: value })} />
                                   <div className="sub-actions">
@@ -2818,9 +3041,9 @@ export default function KPITableDesigner() {
                                 </div>
                               </td>
                               <td
-                                className={`ref-cell sim ${refClass(excelERef, iRef)} ${result?.parsedSubs?.[subi]?.isInvalid ? 'sim-invalid' : ''}`}
+                                className={`ref-cell sim ${refClass(excelERef, iRef)} ${result?.parsedSubs?.[subi]?.isInvalid ? 'sim-invalid' : ''} ${cellSelectClass('E', span)}`}
                                 title={result?.parsedSubs?.[subi]?.validationError || `Sel ${excelERef}`}
-                                {...pickHandlers(excelERef)}
+                                {...(effectivePickMode ? pickHandlers(excelERef) : gridCellHandlers(si, ii, 'E', item.id, subExcelRow))}
                               >
                                 <Cell
                                   aria-label={`Simulasi ${excelERef}`}
@@ -2839,13 +3062,13 @@ export default function KPITableDesigner() {
                               </td>
                               {subi === 0 && (
                                 <>
-                                  {!isColMergedUp('F') && (
+                                  {!isColHidden('F') && (
                                   <td
                                     rowSpan={effBobotSpan}
+                                    colSpan={effColSpan('F') > 1 ? effColSpan('F') : undefined}
                                     className={`ref-cell ${refClass(excelFRef, `${prefix}_B`)} ${cellSelectClass('F', effBobotSpan)}`}
                                     title={`Sel ${excelFRef}`}
-                                    onClick={(ev) => selectGridCell(si, ii, 'F', item.id, itemStartRow, ev)}
-                                    {...pickHandlers(excelFRef)}
+                                    {...(effectivePickMode ? pickHandlers(excelFRef) : gridCellHandlers(si, ii, 'F', item.id, itemStartRow))}
                                   >
                                     <Cell
                                       type="number"
@@ -2857,24 +3080,24 @@ export default function KPITableDesigner() {
                                       onFocus={() => setActiveCellCoord(excelFRef)}
                                       onChange={(value) => updateItem(si, ii, { bobot: value })}
                                     />
-                                    {effBobotSpan > span && (
+                                    {(effBobotSpan > span || effColSpan('F') > 1) && (
                                       <button
                                         type="button"
                                         className="ghost merge-unmerge-btn"
                                         onClick={(ev) => { ev.stopPropagation(); unmergeColGroupFromAnchor(si, ii, 'F'); }}
                                       >
-                                        <Split size={11} /> Unmerge
+                                        <Split size={11} /> {hMergeInfo('F') ? `Unmerge ${hMergeInfo('F').startCol}:${hMergeInfo('F').endCol}` : 'Unmerge'}
                                       </button>
                                     )}
                                   </td>
                                   )}
-                                  {!isColMergedUp('G') && (
+                                  {!isColHidden('G') && (
                                   <td
                                     rowSpan={effTargetSpan}
+                                    colSpan={effColSpan('G') > 1 ? effColSpan('G') : undefined}
                                     className={`ref-cell ${refClass(excelGRef, `${prefix}_T`)} ${cellSelectClass('G', effTargetSpan)}`}
                                     title={`Sel ${excelGRef}`}
-                                    onClick={(ev) => selectGridCell(si, ii, 'G', item.id, itemStartRow, ev)}
-                                    {...pickHandlers(excelGRef)}
+                                    {...(effectivePickMode ? pickHandlers(excelGRef) : gridCellHandlers(si, ii, 'G', item.id, itemStartRow))}
                                   >
                                     <Cell
                                       type="number"
@@ -2886,22 +3109,23 @@ export default function KPITableDesigner() {
                                       onFocus={() => setActiveCellCoord(excelGRef)}
                                       onChange={(value) => updateItem(si, ii, { targetNum: value, targetDisplay: value === '' ? '' : formatIndonesianNumber(Number(value)) })}
                                     />
-                                    {effTargetSpan > span && (
+                                    {(effTargetSpan > span || effColSpan('G') > 1) && (
                                       <button
                                         type="button"
                                         className="ghost merge-unmerge-btn"
                                         onClick={(ev) => { ev.stopPropagation(); unmergeColGroupFromAnchor(si, ii, 'G'); }}
                                       >
-                                        <Split size={11} /> Unmerge
+                                        <Split size={11} /> {hMergeInfo('G') ? `Unmerge ${hMergeInfo('G').startCol}:${hMergeInfo('G').endCol}` : 'Unmerge'}
                                       </button>
                                     )}
                                   </td>
                                   )}
-                                  {!isColMergedUp('H') && (
+                                  {!isColHidden('H') && (
                                   <td
                                     rowSpan={effSatuanSpan}
+                                    colSpan={effColSpan('H') > 1 ? effColSpan('H') : undefined}
                                     className={cellSelectClass('H', effSatuanSpan)}
-                                    onClick={(ev) => selectGridCell(si, ii, 'H', item.id, itemStartRow, ev)}
+                                    {...gridCellHandlers(si, ii, 'H', item.id, itemStartRow)}
                                   >
                                     <Cell
                                       aria-label={`Satuan ${section.code}.${item.no}`}
@@ -2910,23 +3134,24 @@ export default function KPITableDesigner() {
                                       onFocus={() => setActiveCellCoord(`H${itemStartRow}`)}
                                       onChange={(value) => updateItem(si, ii, { satuan: value })}
                                     />
-                                    {effSatuanSpan > span && (
+                                    {(effSatuanSpan > span || effColSpan('H') > 1) && (
                                       <button
                                         type="button"
                                         className="ghost merge-unmerge-btn"
                                         onClick={(ev) => { ev.stopPropagation(); unmergeColGroupFromAnchor(si, ii, 'H'); }}
                                       >
-                                        <Split size={11} /> Unmerge
+                                        <Split size={11} /> {hMergeInfo('H') ? `Unmerge ${hMergeInfo('H').startCol}:${hMergeInfo('H').endCol}` : 'Unmerge'}
                                       </button>
                                     )}
                                   </td>
                                   )}
-                                  {!isColMergedUp('I') && (
+                                  {!isColHidden('I') && (
                                   <td
                                     rowSpan={effRumusSpan}
+                                    colSpan={effColSpan('I') > 1 ? effColSpan('I') : undefined}
                                     className={`formula-cell ${cellSelectClass('I', effRumusSpan)}`}
                                     title={`Sel I${itemStartRow} · Klik untuk edit rumus di fx`}
-                                    onClick={(ev) => selectGridCell(si, ii, 'I', item.id, itemStartRow, ev)}
+                                    {...gridCellHandlers(si, ii, 'I', item.id, itemStartRow)}
                                   >
                                     <button
                                       type="button"
@@ -2947,58 +3172,58 @@ export default function KPITableDesigner() {
                                           : `=${stripEq(visibleExpr(item, itemExcelMeta, directory.legacyToExcel)) || '...'}`}
                                       </span>
                                     </button>
-                                    {effRumusSpan > span && (
+                                    {(effRumusSpan > span || effColSpan('I') > 1) && (
                                       <button
                                         type="button"
                                         className="ghost merge-unmerge-btn"
                                         onClick={(ev) => { ev.stopPropagation(); unmergeColGroupFromAnchor(si, ii, 'I'); }}
                                       >
-                                        <Split size={11} /> Unmerge
+                                        <Split size={11} /> {hMergeInfo('I') ? `Unmerge ${hMergeInfo('I').startCol}:${hMergeInfo('I').endCol}` : 'Unmerge'}
                                       </button>
                                     )}
                                   </td>
                                   )}
-                                  {!isColMergedUp('J') && (
+                                  {!isColHidden('J') && (
                                   <td
                                     rowSpan={effCapSpan}
+                                    colSpan={effColSpan('J') > 1 ? effColSpan('J') : undefined}
                                     className={`result ref-cell ${effectivePickMode && !isSelected ? 'pickable' : ''} ${referencedCells.has(excelJRef) ? 'is-ref' : ''} ${cellSelectClass('J', effCapSpan)}`}
                                     style={{ color: capMeta.color }}
                                     title={`Sel ${excelJRef} (Capaian %)`}
-                                    onClick={(ev) => selectGridCell(si, ii, 'J', item.id, itemStartRow, ev)}
-                                    {...(!isSelected ? pickHandlers(excelJRef) : {})}
+                                    {...(effectivePickMode && !isSelected ? pickHandlers(excelJRef) : gridCellHandlers(si, ii, 'J', item.id, itemStartRow))}
                                   >
                                     {result?.ratioPercent == null ? '-' : `${formatIndonesianNumber(result.ratioPercent)}%`}
                                     {result?.ratioPercent != null && (
                                       <small style={{ color: capMeta.color, fontWeight: 700, textAlign: 'right' }}>{capMeta.label}</small>
                                     )}
-                                    {effCapSpan > span && (
+                                    {(effCapSpan > span || effColSpan('J') > 1) && (
                                       <button
                                         type="button"
                                         className="ghost merge-unmerge-btn"
                                         onClick={(ev) => { ev.stopPropagation(); unmergeColGroupFromAnchor(si, ii, 'J'); }}
                                       >
-                                        <Split size={11} /> Unmerge
+                                        <Split size={11} /> {hMergeInfo('J') ? `Unmerge ${hMergeInfo('J').startCol}:${hMergeInfo('J').endCol}` : 'Unmerge'}
                                       </button>
                                     )}
                                   </td>
                                   )}
-                                  {!isColMergedUp('K') && (
+                                  {!isColHidden('K') && (
                                   <td
                                     rowSpan={effSkorSpan}
+                                    colSpan={effColSpan('K') > 1 ? effColSpan('K') : undefined}
                                     className={`result ref-cell ${effectivePickMode && !isSelected ? 'pickable' : ''} ${referencedCells.has(excelKRef) ? 'is-ref' : ''} ${cellSelectClass('K', effSkorSpan)}`}
                                     title={`Sel ${excelKRef} (Skor Terbobot)`}
-                                    onClick={(ev) => selectGridCell(si, ii, 'K', item.id, itemStartRow, ev)}
-                                    {...(!isSelected ? pickHandlers(excelKRef) : {})}
+                                    {...(effectivePickMode && !isSelected ? pickHandlers(excelKRef) : gridCellHandlers(si, ii, 'K', item.id, itemStartRow))}
                                   >
                                     {formatIndonesianNumber(result?.weightedScore)}
                                     {result?.extraNote && <small title={result.extraNote}>{result.extraNote}</small>}
-                                    {effSkorSpan > span && (
+                                    {(effSkorSpan > span || effColSpan('K') > 1) && (
                                       <button
                                         type="button"
                                         className="ghost merge-unmerge-btn"
                                         onClick={(ev) => { ev.stopPropagation(); unmergeColGroupFromAnchor(si, ii, 'K'); }}
                                       >
-                                        <Split size={11} /> Unmerge
+                                        <Split size={11} /> {hMergeInfo('K') ? `Unmerge ${hMergeInfo('K').startCol}:${hMergeInfo('K').endCol}` : 'Unmerge'}
                                       </button>
                                     )}
                                   </td>
@@ -3057,7 +3282,7 @@ export default function KPITableDesigner() {
                                               icon: Split,
                                               label: 'Batalkan Semua Merge Sel (Unmerge)',
                                               run: () => unmergeRowCells(si, ii, item),
-                                              disabled: !item.hideExcelNo && !item.hideIndikatorCell,
+                                              disabled: !item.hideExcelNo && !item.hideIndikatorCell && !(item.mergedUpCols?.length > 0) && !(item.horizontalMerges?.length > 0),
                                             },
                                             { icon: Copy, label: 'Duplikat baris', run: () => insertRow(si, ii, true) },
                                             { icon: ArrowUp, label: 'Pindah ke atas', run: () => editItems(si, (items) => renumberSectionItems(move(items, ii, -1))), disabled: ii === 0 },
@@ -3480,6 +3705,29 @@ export default function KPITableDesigner() {
                 >
                   <X size={14} /> Batal
                 </button>
+                {confirmState.secondaryLabel && (
+                  <button
+                    type="button"
+                    className={confirmState.secondaryDanger ? 'danger-outline' : 'ghost'}
+                    style={{
+                      minHeight: '44px',
+                      padding: '0.45rem 0.9rem',
+                      borderRadius: '6px',
+                      border: confirmState.secondaryDanger ? '1px solid #FCA5A5' : '1px solid #B8CAD4',
+                      background: confirmState.secondaryDanger ? '#FEF2F2' : '#FFFFFF',
+                      color: confirmState.secondaryDanger ? '#991B1B' : '#072534',
+                      fontWeight: 700,
+                    }}
+                    onClick={() => {
+                      const fn = confirmState.onSecondary;
+                      setConfirmState(null);
+                      fn?.();
+                    }}
+                  >
+                    {confirmState.secondaryDanger ? <Trash2 size={14} /> : <RotateCcw size={14} />}
+                    {confirmState.secondaryLabel}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="primary"

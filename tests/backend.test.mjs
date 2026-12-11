@@ -5768,3 +5768,318 @@ test('Regresi Batch 12 (K1 pelepasan lock atomik & split audit, K2 idempotensi l
     try { fs.rmSync(tmpDirB, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
+
+test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-container concurrent sessions, 5x brute-force lockout, & evidence blobs via real SQLite Hrana /v2/pipeline', async () => {
+  const { default: http } = await import('node:http');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { resetRemoteSyncCache } = await import('../backend/src/services/remotePersistence.js');
+
+  const tursoDb = new DatabaseSync(':memory:');
+  const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-turso-a-'));
+  const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-turso-b-'));
+
+  const decodeArg = (arg) => {
+    if (!arg || arg.type === 'null') return null;
+    if (arg.type === 'integer') return Number(arg.value);
+    if (arg.type === 'float') return Number(arg.value);
+    return String(arg.value ?? '');
+  };
+  const encodeCell = (val) => {
+    if (val === null || val === undefined) return { type: 'null' };
+    if (typeof val === 'number' && Number.isInteger(val)) return { type: 'integer', value: String(val) };
+    if (typeof val === 'number') return { type: 'float', value: val };
+    return { type: 'text', value: String(val) };
+  };
+
+  const tursoServer = http.createServer((req, res) => {
+    let bodyStr = '';
+    req.on('data', (chunk) => { bodyStr += chunk; });
+    req.on('end', () => {
+      if (req.headers.authorization !== 'Bearer turso-test-token') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Unauthorized Turso token' }));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(bodyStr || '{}');
+        const reqs = Array.isArray(parsed.requests) ? parsed.requests : [];
+        const results = [];
+        for (const r of reqs) {
+          if (r.type === 'close') {
+            results.push({ type: 'ok', response: { type: 'close' } });
+            continue;
+          }
+          if (r.type === 'execute') {
+            const sql = String(r.stmt?.sql || '').trim();
+            const args = Array.isArray(r.stmt?.args) ? r.stmt.args.map(decodeArg) : [];
+            if (/^(BEGIN|COMMIT|ROLLBACK)\b/i.test(sql)) {
+              tursoDb.exec(sql);
+              results.push({ type: 'ok', response: { type: 'execute', result: { cols: [], rows: [] } } });
+            } else if (/^SELECT\b/i.test(sql)) {
+              const stmt = tursoDb.prepare(sql);
+              const rawRows = stmt.all(...args);
+              const cols = rawRows.length > 0 ? Object.keys(rawRows[0]).map((name) => ({ name })) : [];
+              const rows = rawRows.map((row) => Object.values(row).map(encodeCell));
+              results.push({ type: 'ok', response: { type: 'execute', result: { cols, rows } } });
+            } else {
+              tursoDb.prepare(sql).run(...args);
+              results.push({ type: 'ok', response: { type: 'execute', result: { cols: [], rows: [] } } });
+            }
+          }
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ results }));
+      } catch (err) {
+        try { tursoDb.exec('ROLLBACK'); } catch { /* ignore */ }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ results: [{ type: 'error', error: { message: err.message } }] }));
+      }
+    });
+  });
+
+  await new Promise((resolve) => tursoServer.listen(0, '127.0.0.1', resolve));
+  const tursoPort = tursoServer.address().port;
+
+  const prevKvUrl = process.env.KV_REST_API_URL;
+  const prevKvTok = process.env.KV_REST_API_TOKEN;
+  const prevUpUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const prevUpTok = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const prevTursoUrl = process.env.TURSO_DATABASE_URL;
+  const prevTursoTok = process.env.TURSO_AUTH_TOKEN;
+
+  try {
+    delete process.env.KV_REST_API_URL;
+    delete process.env.KV_REST_API_TOKEN;
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    process.env.TURSO_DATABASE_URL = `http://127.0.0.1:${tursoPort}`;
+    process.env.TURSO_AUTH_TOKEN = 'turso-test-token';
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(path.join(tmpDirA, 'a.sqlite'));
+
+    // 1. Login Admin di Kontainer A -> membuat 4 tabel Turso termasuk _performa_remote_ephemeral + atomic unlock
+    const adminLoginA = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'admin@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(adminLoginA.status, 200);
+    const adminTokenA = adminLoginA.json.accessToken;
+
+    const lockLeftAfterLogin = tursoDb.prepare("SELECT v FROM _performa_remote_meta WHERE k = 'write_lock'").get();
+    assert.equal(lockLeftAfterLogin, undefined, 'write_lock Turso wajib dilepas secara atomik di dalam COMMIT');
+
+    // 2. Simpan periode baru & cek split snapshot ('primary' & 'audit_logs') terkompresi gzip
+    const bootA = await invokeApi('GET', '/api/v1/bootstrap', { token: adminTokenA });
+    assert.equal(bootA.status, 200);
+    const savePer = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminTokenA,
+      body: {
+        clientId: 'turso-admin-a',
+        expectedVersions: { prp_periods: Number(bootA.json.meta?.prp_periods?.version || 1) },
+        stores: {
+          prp_periods: [
+            { id: 'PER-TURSO', label: 'Periode Turso 2027', start: '2026-01-01', end: '2027-12-31', status: 'Active', inputOpen: true, tableTemplate: 'blank' },
+            { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Archived', inputOpen: false },
+          ],
+        },
+      },
+    });
+    assert.equal(savePer.status, 200);
+    const primarySnap = tursoDb.prepare("SELECT payload_json FROM _performa_remote_snapshots WHERE id = 'primary'").get();
+    const auditSnap = tursoDb.prepare("SELECT payload_json FROM _performa_remote_snapshots WHERE id = 'audit_logs'").get();
+    assert.ok(String(primarySnap?.payload_json || '').startsWith('gz:'), 'Snapshot utama Turso wajib terkompresi gzip');
+    assert.ok(String(auditSnap?.payload_json || '').length > 0, 'Audit log Turso wajib tersimpan terpisah pada row audit_logs');
+
+    // 3. Unggah berkas bukti PDF kecil di Kontainer A -> pastikan tersimpan di _performa_remote_blobs & dapat diunduh dari Kontainer B
+    const miniPdfB64 = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF').toString('base64');
+    const uploadRes = await invokeApi('POST', '/api/v1/evidence/upload', {
+      token: adminTokenA,
+      body: {
+        fileName: 'uji-turso.pdf',
+        dataUrl: `data:application/pdf;base64,${miniPdfB64}`,
+        period: 'PER-TURSO',
+        indicatorId: 'A_1',
+        ownerEmail: 'admin@itpln.ac.id',
+      },
+    });
+    assert.equal(uploadRes.status, 201);
+    const uploadedFileId = uploadRes.json.file.fileId;
+    const blobRow = tursoDb.prepare('SELECT file_id FROM _performa_remote_blobs WHERE file_id = ?').get(uploadedFileId);
+    assert.ok(blobRow, 'Berkas eviden wajib tersimpan di tabel _performa_remote_blobs Turso');
+
+    // 4. Pindah ke Kontainer B dingin -> verifikasi heartbeat sesi ganda lintas kontainer + lockout 5x brute-force!
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(path.join(tmpDirB, 'b.sqlite'));
+
+    // Login Admin kedua di Kontainer B (tanpa logout Kontainer A) -> HARUS mendeteksi sesi ganda dari _performa_remote_ephemeral!
+    const adminLoginB = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'admin@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(adminLoginB.status, 200);
+    assert.equal(adminLoginB.json.concurrentSessions?.detected, true, 'Turso wajib mendeteksi sesi ganda aktif lintas kontainer lewat _performa_remote_ephemeral');
+    assert.equal(adminLoginB.json.concurrentSessions?.count, 2);
+
+    // Status sistem di Kontainer B wajib menampilkan >= 2 klien aktif & mode remote-turso-synced
+    const sysStatB = await invokeApi('GET', '/api/v1/system/status', { token: adminLoginB.json.accessToken });
+    assert.equal(sysStatB.status, 200);
+    assert.equal(sysStatB.json.database.mode, 'remote-turso-synced');
+    assert.ok(sysStatB.json.realtime.authenticatedClients >= 2, 'Status sistem Turso wajib menghitung sesi aktif lintas kontainer');
+
+    // Brute-force lockout 5x lintas kontainer di Turso: 4x salah (401, sisa 4..1), ke-5 terkunci (429), sandi benar pun ditolak (429)!
+    const targetEmail = 'bakt.unit@itpln.ac.id';
+    for (let i = 1; i <= 4; i += 1) {
+      const bad = await invokeApi('POST', '/api/v1/auth/login', {
+        body: { email: targetEmail, password: `salah-${i}` },
+      });
+      assert.equal(bad.status, 401);
+      assert.equal(bad.json.remainingAttempts, 5 - i, `Percobaan gagal ke-${i} di Turso wajib menampilkan sisa ${5 - i}`);
+    }
+    const fifthFail = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: targetEmail, password: 'salah-5' },
+    });
+    assert.equal(fifthFail.status, 429, 'Percobaan gagal ke-5 di Turso wajib mengunci akun (429)');
+    assert.equal(fifthFail.json.locked, true);
+
+    // Sandi benar selama masa kunci di Kontainer B tetap ditolak 429 karena tersimpan di Turso!
+    const blockedValid = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: targetEmail, password: 'password' },
+    });
+    assert.equal(blockedValid.status, 429, 'Sandi benar selama lockout Turso wajib tetap ditolak 429 lintas kontainer');
+
+    // Unduh berkas bukti dari Kontainer B dingin -> wajib pulih dari _performa_remote_blobs Turso
+    const dlB = await invokeApi('GET', `/api/v1/evidence/file/${encodeURIComponent(uploadedFileId)}`, {
+      token: adminLoginB.json.accessToken,
+    });
+    assert.equal(dlB.status, 200, 'Berkas bukti wajib terunduh utuh dari _performa_remote_blobs di kontainer dingin');
+    assert.ok(dlB.buffer.toString('latin1').startsWith('%PDF-1.4'));
+
+    // Regresi Batch 13:
+    // (1) Login SPI & Admin wajib tercatat di loginSummary & availableActors (tidak lagi "Belum tercatat login")
+    const spiLoginB = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'spi@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(spiLoginB.status, 200);
+    const picLoginB = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(picLoginB.status, 200);
+
+    const auditResB = await invokeApi('GET', '/api/v1/audit?limit=100', {
+      token: adminLoginB.json.accessToken,
+    });
+    assert.equal(auditResB.status, 200);
+    const adminSummary = (auditResB.json.loginSummary || []).find((r) => r.email === 'admin@itpln.ac.id');
+    const spiSummary = (auditResB.json.loginSummary || []).find((r) => r.email === 'spi@itpln.ac.id');
+    assert.ok(adminSummary?.lastLoginAt, 'Kartu riwayat login Admin wajib memiliki timestamp login');
+    assert.ok(spiSummary?.lastLoginAt, 'Kartu riwayat login SPI wajib memiliki timestamp login');
+    assert.ok(
+      (auditResB.json.availableActors || []).some((a) => String(a).toLowerCase() === 'spi@itpln.ac.id'),
+      'Daftar pelaku filter Audit wajib menyertakan spi@itpln.ac.id',
+    );
+    assert.ok(
+      (auditResB.json.entries || []).some((e) => e.action === 'LOGIN_BERHASIL' && String(e.actor).toLowerCase() === 'spi@itpln.ac.id'),
+      'Audit trail wajib mencatat LOGIN_BERHASIL untuk SPI di Turso',
+    );
+
+    // (2) Penghitung sesi lintas kontainer wajib menghitung 3 tab aktif (Admin + SPI + PPA) secara konsisten
+    // bahkan bila SQLite lokal memiliki last_seen_at yang sudah tua sementara heartbeat Turso masih hidup
+    const dbNowB = getDatabase();
+    dbNowB.prepare('UPDATE sessions SET last_seen_at = 1 WHERE jti != ?').run(adminLoginB.json.accessToken ? '' : '');
+    const statusResB = await invokeApi('GET', '/api/v1/system/status', {
+      token: adminLoginB.json.accessToken,
+    });
+    assert.equal(statusResB.status, 200);
+    assert.ok(
+      statusResB.json.realtime.authenticatedClients >= 3,
+      `Penghitung klien realtime wajib >= 3 sesi aktif lintas kontainer, aktual=${statusResB.json.realtime.authenticatedClients}`,
+    );
+    assert.equal(
+      statusResB.json.database.tables.activeSessions,
+      statusResB.json.realtime.authenticatedClients,
+      'Penghitung activeSessions basis data wajib konsisten dengan realtime.authenticatedClients',
+    );
+
+    // (3) Akun uji baru yang dihapus wajib langsung hilang dari GET /api/v1/public/meta (tidak tersisa 29 unit)
+    const metaBefore = await invokeApi('GET', '/api/v1/public/meta');
+    const countBefore = (metaBefore.json.units || []).length;
+    const createQa13 = await invokeApi('POST', '/api/v1/users', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        email: 'qa13-temp@itpln.ac.id',
+        name: 'Pimpinan Uji QA13',
+        shortName: 'QA13',
+        role: 'pimpinan',
+        unit: 'Pimpinan Uji QA13',
+        status: 'Aktif',
+        password: 'PasswordQA13!9',
+      },
+    });
+    assert.equal(createQa13.status, 201);
+    const metaWithQa13 = await invokeApi('GET', '/api/v1/public/meta');
+    assert.equal((metaWithQa13.json.units || []).length, countBefore + 1);
+    const delQa13 = await invokeApi('DELETE', '/api/v1/users/qa13-temp%40itpln.ac.id', {
+      token: adminLoginB.json.accessToken,
+    });
+    assert.equal(delQa13.status, 200);
+    const metaAfterDel = await invokeApi('GET', '/api/v1/public/meta');
+    assert.equal((metaAfterDel.json.units || []).length, countBefore, 'Jumlah unit di /api/v1/public/meta wajib kembali seperti semula setelah hapus akun');
+    assert.equal(
+      (metaAfterDel.json.units || []).some((u) => u.email === 'qa13-temp@itpln.ac.id'),
+      false,
+      'Akun QA13 yang sudah dihapus tidak boleh muncul lagi di dropdown login (/api/v1/public/meta)',
+    );
+
+    // (4) PDF resmi untuk baris tervalidasi Admin tanpa vonis SPI wajib membedakan "Admin: Disahkan" dan "SPI: Belum Diperiksa"
+    const { generateKpiPdfBuffer } = await import('../backend/src/modules/reports/pdfReportGenerator.js');
+    const pdfBuf = generateKpiPdfBuffer({
+      title: 'Laporan Uji Batch 13',
+      period: 'QA13-A',
+      unitLabel: 'Rekapitulasi Terkonfirmasi',
+      approvalStatus: 'Hanya Data Unit Disahkan Admin',
+      printedBy: 'Admin (Admin)',
+      totalScore: 89,
+      maxScore: 100,
+      filledCount: 1,
+      totalCount: 1,
+      rows: [
+        {
+          sectionCode: 'A',
+          sectionTitle: 'Perspektif Uji',
+          code: 'A.1',
+          indikator: 'Indikator Tervalidasi',
+          picLabel: 'PPA',
+          realisasiSummary: '[E3] 90',
+          bobot: 100,
+          targetLabel: '100 %',
+          ratioPercent: 90,
+          weightedScore: 90,
+          adminValidated: true,
+          spiStatusCode: 'BELUM_DIPERIKSA',
+          spiStatusLabel: 'Belum Diperiksa',
+          evidences: [],
+        },
+      ],
+    });
+    const pdfText = pdfBuf.toString('latin1');
+    assert.ok(pdfText.includes('Admin: Disahkan'), 'PDF wajib menampilkan label Admin: Disahkan untuk baris tervalidasi');
+    assert.ok(
+      pdfText.includes('SPI: Belum') && pdfText.includes('Diperiksa'),
+      'PDF wajib menampilkan status SPI: Belum Diperiksa secara terpisah dari validasi Admin',
+    );
+  } finally {
+    if (prevKvUrl === undefined) delete process.env.KV_REST_API_URL; else process.env.KV_REST_API_URL = prevKvUrl;
+    if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = prevKvTok;
+    if (prevUpUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = prevUpUrl;
+    if (prevUpTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = prevUpTok;
+    if (prevTursoUrl === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = prevTursoUrl;
+    if (prevTursoTok === undefined) delete process.env.TURSO_AUTH_TOKEN; else process.env.TURSO_AUTH_TOKEN = prevTursoTok;
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(':memory:');
+    tursoDb.close();
+    await new Promise((resolve) => tursoServer.close(resolve));
+    try { fs.rmSync(tmpDirA, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(tmpDirB, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

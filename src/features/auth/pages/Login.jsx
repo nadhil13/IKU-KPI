@@ -33,6 +33,7 @@ export default function Login() {
       maintenanceMessage: String(localCfg?.maintenanceMessage || ''),
       activePeriodLabel: '',
       dbMode: '',
+      units: null,
     };
   });
 
@@ -52,6 +53,7 @@ export default function Login() {
             dbMode: meta.database?.persistent
               ? (String(meta.database?.mode || '').startsWith('remote-') ? 'SQLite + Cloud Sync Persisten' : 'SQLite WAL Persisten')
               : 'Mode Serverless Sementara',
+            units: Array.isArray(meta.units) ? meta.units : null,
           });
           setUsersRevision((n) => n + 1);
         } else {
@@ -104,8 +106,11 @@ export default function Login() {
 
   const unitAccounts = useMemo(() => {
     void usersRevision;
+    if (serverMeta.connected && Array.isArray(serverMeta.units) && serverMeta.units.length > 0) {
+      return serverMeta.units.filter((acc) => acc.status !== 'Nonaktif');
+    }
     return readMergedUsers().filter((acc) => acc.status !== 'Nonaktif');
-  }, [usersRevision]);
+  }, [usersRevision, serverMeta.connected, serverMeta.units]);
 
   const defaultAccount = useMemo(
     () =>
@@ -1191,7 +1196,7 @@ export default function Login() {
 
             <form
               method="post"
-              autoComplete="on"
+              autoComplete="off"
               noValidate
               aria-busy={loading}
               onSubmit={handleLoginSubmit}
@@ -1222,7 +1227,10 @@ export default function Login() {
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
-                    autoComplete="username"
+                    autoComplete="off"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
                     required
                     disabled={loading}
                     className="corp-input"
@@ -1230,7 +1238,18 @@ export default function Login() {
                     onFocus={() => setFocusedField('email')}
                     onBlur={() => setFocusedField(null)}
                     onChange={(e) => {
-                      setEmail(e.target.value);
+                      const nextVal = e.target.value;
+                      const isSilentAutofillNoise = typeof document !== 'undefined'
+                        && document.activeElement !== emailInputRef.current
+                        && /\s/.test(nextVal)
+                        && !nextVal.includes('@');
+                      if (isSilentAutofillNoise) {
+                        if (emailInputRef.current) {
+                          emailInputRef.current.value = email;
+                        }
+                        return;
+                      }
+                      setEmail(nextVal);
                       if (errorMessage) setErrorMessage('');
                       if (revokedNotice) clearRevokedNotice?.();
                     }}
@@ -1264,7 +1283,10 @@ export default function Login() {
                     id="pass-input"
                     name="password"
                     type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
                     required
                     disabled={loading}
                     maxLength={256}

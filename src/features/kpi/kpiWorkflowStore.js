@@ -3591,13 +3591,32 @@ export function reviewUnitKpi(formId, email, status, note = '', actor, { deferEm
   }
 
   const reviewedAt = new Date().toISOString();
+  const rawTrimmedNote = String(note || '').trim();
+  const lastRevisionHistoryNote = [...(Array.isArray(record.history) ? record.history : [])]
+    .reverse()
+    .find((h) => ['NEEDS_REVISION', 'REJECTED'].includes(h?.status) && String(h?.note || '').trim())
+    ?.note || '';
+  const staleRevisionNotes = new Set(
+    [record.revisionNote, lastRevisionHistoryNote]
+      .map((t) => String(t || '').trim())
+      .filter(Boolean),
+  );
+  const isApprovalOrLock = status === 'APPROVED' || status === 'LOCKED';
+  const effectiveActionNote = isApprovalOrLock
+    ? (
+        rawTrimmedNote && !staleRevisionNotes.has(rawTrimmedNote)
+          ? rawTrimmedNote
+          : (status === 'LOCKED' ? 'Disahkan dan dikunci final oleh Admin' : 'Disahkan dan terverifikasi oleh Admin')
+      )
+    : rawTrimmedNote;
   const next = {
     ...record,
     status,
-    revisionNote: note.trim(),
+    revisionNote: ['NEEDS_REVISION', 'REJECTED'].includes(status) ? effectiveActionNote : '',
+    approvalNote: isApprovalOrLock ? effectiveActionNote : (record.approvalNote || ''),
     reviewedAt,
     lockedAt: status === 'LOCKED' ? reviewedAt : (status === 'APPROVED' ? (record.lockedAt || null) : null),
-    history: history(record, status, note.trim(), actor, evidence),
+    history: history(record, status, effectiveActionNote, actor, evidence),
   };
   const nextDrafts = { ...(state.drafts || {}) };
   if (['NEEDS_REVISION', 'REJECTED'].includes(status)) {
@@ -3626,7 +3645,7 @@ export function reviewUnitKpi(formId, email, status, note = '', actor, { deferEm
     {
       auditEntry: {
         action: 'KPI_WORKFLOW',
-        detail: `${record.status} -> ${status}: ${note.trim() || `Status unit ${record.unit || email} diperbarui`}`,
+        detail: `${record.status} -> ${status}: ${effectiveActionNote || `Status unit ${record.unit || email} diperbarui`}`,
         actor: actor?.email || 'admin@itpln.ac.id',
       },
     },
@@ -3646,14 +3665,14 @@ export function reviewUnitKpi(formId, email, status, note = '', actor, { deferEm
       priority: isRev ? 'URGENT' : 'NORMAL',
       title: `Status Pengajuan KPI: ${statusLabel}`,
       message: isRev
-        ? `Admin meminta revisi pada pengajuan KPI unit ${record.unit || email}: "${note.trim()}"`
-        : `Pengajuan evaluasi KPI unit ${record.unit || email} telah diperbarui menjadi ${statusLabel}.${note.trim() ? ` Catatan: ${note.trim()}` : ''}`,
+        ? `Admin meminta revisi pada pengajuan KPI unit ${record.unit || email}: "${effectiveActionNote}"`
+        : `Pengajuan evaluasi KPI unit ${record.unit || email} telah diperbarui menjadi ${statusLabel}.${effectiveActionNote ? ` Catatan: ${effectiveActionNote}` : ''}`,
       targetType: 'USER',
       targetEmails: [email],
       includeSuperadmin: true,
       actionUrl: resolveUnitKpiEntryPath(email, form?.period || '2026'),
       actionLabel: isRev ? 'Buka & Perbaiki Isian KPI' : 'Lihat Hasil Evaluasi KPI',
-      meta: { formId, period: form?.period || '2026', email, unit: record.unit, status, note: note.trim() },
+      meta: { formId, period: form?.period || '2026', email, unit: record.unit, status, note: effectiveActionNote },
       actor,
       sendEmail: true,
       deferEmailDispatch,

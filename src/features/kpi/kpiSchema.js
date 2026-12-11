@@ -28,6 +28,62 @@ export const DEFAULT_KPI_COLUMN_HEADERS = Object.freeze({
   K: 'Skor',
 });
 export const MERGEABLE_VERTICAL_COLS = Object.freeze(['A', 'B', 'C', 'F', 'G', 'H', 'I', 'J', 'K']);
+export const MERGEABLE_HORIZONTAL_BLOCKS = Object.freeze([
+  Object.freeze(['A', 'B', 'C']),
+  Object.freeze(['F', 'G', 'H', 'I', 'J', 'K']),
+]);
+
+export function getHorizontalMergeBlockForCols(cols = []) {
+  const cleanCols = Array.isArray(cols)
+    ? [...new Set(cols.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean))]
+    : [];
+  if (cleanCols.length < 2) return null;
+  for (const block of MERGEABLE_HORIZONTAL_BLOCKS) {
+    if (cleanCols.every((c) => block.includes(c))) {
+      const idxs = cleanCols.map((c) => block.indexOf(c)).sort((a, b) => a - b);
+      const contiguous = block.slice(idxs[0], idxs[idxs.length - 1] + 1);
+      return {
+        block,
+        startCol: contiguous[0],
+        endCol: contiguous[contiguous.length - 1],
+        cols: contiguous,
+      };
+    }
+  }
+  return null;
+}
+
+export function normalizeItemHorizontalMerges(rawMerges = []) {
+  if (!Array.isArray(rawMerges) || rawMerges.length === 0) return [];
+  const candidates = [];
+  rawMerges.forEach((m) => {
+    if (!m || typeof m !== 'object') return;
+    const startCol = String(m.startCol || '').trim().toUpperCase();
+    const endCol = String(m.endCol || '').trim().toUpperCase();
+    if (!startCol || !endCol || startCol === endCol) return;
+    const resolved = getHorizontalMergeBlockForCols([startCol, endCol]);
+    if (!resolved || resolved.cols.length < 2) return;
+    candidates.push({
+      startCol: resolved.startCol,
+      endCol: resolved.endCol,
+      startIdx: KPI_COLUMN_LETTERS.indexOf(resolved.startCol),
+      endIdx: KPI_COLUMN_LETTERS.indexOf(resolved.endCol),
+    });
+  });
+  candidates.sort((a, b) => a.startIdx - b.startIdx || b.endIdx - a.endIdx);
+  const occupied = new Set();
+  const result = [];
+  candidates.forEach((c) => {
+    for (let idx = c.startIdx; idx <= c.endIdx; idx += 1) {
+      if (occupied.has(idx)) return;
+    }
+    for (let idx = c.startIdx; idx <= c.endIdx; idx += 1) {
+      occupied.add(idx);
+    }
+    result.push({ startCol: c.startCol, endCol: c.endCol });
+  });
+  return result;
+}
 
 export function normalizeKpiTableConfig(rawConfig = null) {
   const srcHeaders = rawConfig?.columnHeaders && typeof rawConfig.columnHeaders === 'object'
@@ -1245,6 +1301,7 @@ export function normalizeKpiSections(sections) {
       if (item.hideExcelNo === false) mergedUpSet.delete('A');
       if (item.hideIndikatorCell === false) mergedUpSet.delete('B');
       const mergedUpCols = [...mergedUpSet];
+      const horizontalMerges = normalizeItemHorizontalMerges(item.horizontalMerges);
 
       return {
         ...item,
@@ -1266,6 +1323,7 @@ export function normalizeKpiSections(sections) {
         hideExcelNo: itemIndex > 0 && mergedUpSet.has('A'),
         hideIndikatorCell: itemIndex > 0 && mergedUpSet.has('B'),
         mergedUpCols,
+        horizontalMerges,
         subrows,
       };
     });
@@ -1285,6 +1343,28 @@ export function normalizeKpiSections(sections) {
           colRowSpans[colLetter] = 0;
         }
       });
+      const colSpans = {};
+      MERGEABLE_VERTICAL_COLS.forEach((colLetter) => {
+        colSpans[colLetter] = 1;
+      });
+      const safeHorizontalMerges = [];
+      (item.horizontalMerges || []).forEach((hm) => {
+        const c1 = KPI_COLUMN_LETTERS.indexOf(hm.startCol);
+        const c2 = KPI_COLUMN_LETTERS.indexOf(hm.endCol);
+        if (c1 < 0 || c2 <= c1) return;
+        const spanCols = KPI_COLUMN_LETTERS.slice(c1, c2 + 1);
+        const anchorRowSpan = colRowSpans[hm.startCol] || 0;
+        if (anchorRowSpan <= 0) return;
+        const verticalCompatible = spanCols.every((c) => colRowSpans[c] === anchorRowSpan);
+        if (!verticalCompatible) return;
+        safeHorizontalMerges.push({ startCol: hm.startCol, endCol: hm.endCol });
+        colSpans[hm.startCol] = spanCols.length;
+        spanCols.slice(1).forEach((absorbed) => {
+          colSpans[absorbed] = 0;
+        });
+      });
+      item.horizontalMerges = safeHorizontalMerges;
+      item.colSpans = colSpans;
       item.colRowSpans = colRowSpans;
       item.excelNoRowSpan = colRowSpans.A;
       item.indikatorRowSpan = colRowSpans.B;

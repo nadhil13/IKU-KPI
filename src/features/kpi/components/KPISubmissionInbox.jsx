@@ -714,9 +714,13 @@ export default function KPISubmissionInbox({
     setError('');
     const isConf = resolvedBoardMode === 'confirmed';
     const scopeLabel = isConf ? 'Rekapitulasi-Terkonfirmasi-Admin' : 'Rekapitulasi-Konsolidasi-Live';
+    const matchedPeriodForExcel = periodsWithStatus.find(
+      (p) => doesFormMatchPeriod(latestForm, p.id) || doesFormMatchPeriod(latestForm, p.year),
+    ) || latestForm;
+    const periodDisplayLabel = formatPeriodDisplayName(matchedPeriodForExcel);
     const fallbackExcel = () => {
       const rowsHtml = buildInboxExportRowsHtml(latestForm, activeBoard, true);
-      const safePeriodExcel = escapeHtml(latestForm.period || '2026');
+      const safePeriodExcel = escapeHtml(periodDisplayLabel || '2026');
       const maxBoardScore = activeBoard.maxPositiveScore ?? computeKpiMaxPositiveScore(latestForm.sections);
       const html = `<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body style="font-family:Calibri,Arial,sans-serif;font-size:10pt;color:#072534;">
         <h3>REKAPITULASI KPI ITPLN PERIODE ${safePeriodExcel} (${isConf ? 'FINAL TERKONFIRMASI' : 'KONSOLIDASI LIVE'})</h3>
@@ -753,7 +757,7 @@ export default function KPISubmissionInbox({
       scopeLabel,
       unitLabel: isConf ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live',
       confirmedOnly: isConf,
-      title: `Rekapitulasi KPI ITPLN Periode ${latestForm.period}`,
+      title: `Rekapitulasi KPI ITPLN Periode ${periodDisplayLabel}`,
       sections: latestForm.sections,
       values: activeBoard.values,
       notes: activeBoard.notes,
@@ -763,7 +767,7 @@ export default function KPISubmissionInbox({
       setError(res?.error || 'Gagal mengekspor berkas Excel.');
       return;
     }
-    setSavedNotice(`Rekapitulasi Excel periode ${latestForm.period} berhasil diunduh.`);
+    setSavedNotice(`Rekapitulasi Excel periode ${periodDisplayLabel} berhasil diunduh.`);
   };
 
   const handleExportInboxPdf = async () => {
@@ -771,6 +775,10 @@ export default function KPISubmissionInbox({
     setError('');
     const isConf = resolvedBoardMode === 'confirmed';
     const scopeLabel = isConf ? 'Rekapitulasi-Terkonfirmasi-Admin' : 'Rekapitulasi-Konsolidasi-Live';
+    const matchedPeriodForPdf = periodsWithStatus.find(
+      (p) => doesFormMatchPeriod(latestForm, p.id) || doesFormMatchPeriod(latestForm, p.year),
+    ) || latestForm;
+    const periodDisplayLabel = formatPeriodDisplayName(matchedPeriodForPdf);
     let popupBlocked = false;
     const fallbackPrint = () => {
       const printWin = window.open('', '_blank', 'width=1240,height=880');
@@ -780,7 +788,7 @@ export default function KPISubmissionInbox({
         return;
       }
       const rowsHtml = buildInboxExportRowsHtml(latestForm, activeBoard, false);
-      const safePeriodHtml = escapeHtml(latestForm.period || '2026', false);
+      const safePeriodHtml = escapeHtml(periodDisplayLabel || '2026', false);
       const maxBoardScorePdf = activeBoard.maxPositiveScore ?? computeKpiMaxPositiveScore(latestForm.sections);
       printWin.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title>Laporan KPI ITPLN Periode ${safePeriodHtml}</title>
         <style>@page{size:A4 landscape;margin:8mm;}body{font-family:Inter,Arial,sans-serif;font-size:8pt;color:#072534;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #CBD5E1;padding:4px 5px;}th{background:#EDF3F6;}</style>
@@ -797,7 +805,7 @@ export default function KPISubmissionInbox({
       scopeLabel,
       unitLabel: isConf ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live',
       confirmedOnly: isConf,
-      title: `Laporan Evaluasi KPI ITPLN Periode ${latestForm.period}`,
+      title: `Laporan Evaluasi KPI ITPLN Periode ${periodDisplayLabel}`,
       sections: latestForm.sections,
       values: activeBoard.values,
       notes: activeBoard.notes,
@@ -808,7 +816,7 @@ export default function KPISubmissionInbox({
       setError(res?.error || 'Gagal mengekspor laporan PDF.');
       return;
     }
-    setSavedNotice(res.mode === 'backend-pdf' ? `Laporan PDF periode ${latestForm.period} berhasil diunduh.` : `Jendela cetak laporan PDF periode ${latestForm.period} dibuka.`);
+    setSavedNotice(res.mode === 'backend-pdf' ? `Laporan PDF periode ${periodDisplayLabel} berhasil diunduh.` : `Jendela cetak laporan PDF periode ${periodDisplayLabel} dibuka.`);
   };
 
   return (
@@ -1840,6 +1848,10 @@ export default function KPISubmissionInbox({
               revisionNote: note.trim(),
             });
             setAdminUnitEdits(null);
+            if (nextTransition) {
+              setNote('');
+              setComplete(false);
+            }
             setSavedNotice(`Data KPI ${unitDisplayName} berhasil diperbarui${nextTransition ? ` (${labels[nextTransition] || nextTransition})` : ''}.`);
           });
         };
@@ -1881,15 +1893,30 @@ export default function KPISubmissionInbox({
                   deferEmailDispatch: true,
                 });
               }
+              const trimmedNote = note.trim();
+              const prevRevHistNote = [...(Array.isArray(record?.history) ? record.history : [])]
+                .reverse()
+                .find((h) => ['NEEDS_REVISION', 'REJECTED'].includes(h?.status) && String(h?.note || '').trim())
+                ?.note || '';
+              const staleRevSet = new Set(
+                [record?.revisionNote, prevRevHistNote].map((t) => String(t || '').trim()).filter(Boolean),
+              );
+              const transitionNote = status === 'APPROVED'
+                ? (trimmedNote && !staleRevSet.has(trimmedNote)
+                    ? trimmedNote
+                    : 'Disahkan dan terverifikasi oleh Admin')
+                : trimmedNote;
               reviewUnitKpi(
                 form.id,
                 targetEmail,
                 status,
-                note || 'Disahkan dan terverifikasi oleh Admin',
+                transitionNote,
                 currentUser,
                 { deferEmailDispatch: true },
               );
               setAdminUnitEdits(null);
+              setNote('');
+              setComplete(false);
             },
             `Status unit ${unitDisplayName} berhasil diperbarui dan tersimpan permanen sebagai ${labels[status] || status}.`,
             {
@@ -2957,6 +2984,8 @@ export default function KPISubmissionInbox({
                     );
                     if (ok) {
                       setPendingUnlock(null);
+                      setNote('');
+                      setComplete(false);
                     }
                   }}
                 >

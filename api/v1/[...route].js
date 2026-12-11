@@ -18,6 +18,7 @@ export default async function handler(req, res) {
   if (!isMutation && isRemotePersistenceEnabled()) {
     const reqPath = String(req.url || '').split('?')[0];
     const forceFreshRead = reqPath === '/api/v1/bootstrap'
+      || reqPath === '/api/v1/public/meta'
       || reqPath === '/api/v1/broadcasts'
       || reqPath === '/api/v1/realtime/digest'
       || reqPath === '/api/v1/audit'

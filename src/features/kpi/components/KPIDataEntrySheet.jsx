@@ -43,6 +43,7 @@ import {
   saveKpiRevisionComment,
   buildValidKpiPdfDataUrl,
   ensureValidPdfDataUrl,
+  formatPeriodDisplayName,
 } from '../kpiWorkflowStore';
 import { describeKpiFormula } from '../formulaEngine';
 
@@ -3477,8 +3478,12 @@ function KPIEntryContent({
     }
   };
 
-  readOnly = readOnly || (!isAdminUnitReview && ['LOCKED'].includes(workflow.status));
-  const isLocked = readOnly || (!isAdminUnitReview && (workflow.status === WORKFLOW_STATUS.SUBMITTED || workflow.status === WORKFLOW_STATUS.APPROVED));
+  const effectiveWorkflow = isUnitMode && submission
+    ? { ...submission, history: submission.history || [] }
+    : workflow;
+
+  readOnly = readOnly || (!isAdminUnitReview && ['LOCKED'].includes(effectiveWorkflow.status));
+  const isLocked = readOnly || (!isAdminUnitReview && (effectiveWorkflow.status === WORKFLOW_STATUS.SUBMITTED || effectiveWorkflow.status === WORKFLOW_STATUS.APPROVED));
   const isReadyToSubmit = isUnitMode
     ? (
       calculated.picTotalIndicators > 0
@@ -3489,7 +3494,7 @@ function KPIEntryContent({
     )
     : (calculated.totalFilledInputs === calculated.totalInputsCount && calculated.totalInvalidInputs === 0);
 
-  const workflowStatusLabel = ({ REJECTED: 'Ditolak Admin', LOCKED: 'Dikunci Final' })[workflow.status] || WORKFLOW_LABELS[workflow.status] || WORKFLOW_LABELS[WORKFLOW_STATUS.DRAFT];
+  const workflowStatusLabel = ({ REJECTED: 'Ditolak Admin', LOCKED: 'Dikunci Final' })[effectiveWorkflow.status] || WORKFLOW_LABELS[effectiveWorkflow.status] || WORKFLOW_LABELS[WORKFLOW_STATUS.DRAFT];
   const workflowStatusTone = {
     [WORKFLOW_STATUS.NOT_STARTED]: { color: '#475569', background: '#F7FAFB', border: '#D8E4EA', icon: Clock3 },
     [WORKFLOW_STATUS.DRAFT]: { color: '#094E68', background: '#F7FAFB', border: '#B8CAD4', icon: History },
@@ -3497,7 +3502,7 @@ function KPIEntryContent({
     [WORKFLOW_STATUS.NEEDS_REVISION]: { color: '#78350F', background: '#FFFBEB', border: '#FCD34D', icon: AlertTriangle },
     [WORKFLOW_STATUS.APPROVED]: { color: '#094E68', background: '#EDF3F6', border: '#94B8C7', icon: ShieldCheck },
     REJECTED: { color: '#991B1B', background: '#FEF2F2', border: '#FCA5A5', icon: XCircle },
-  }[workflow.status] || { color: '#094E68', background: '#F7FAFB', border: '#D8E4EA', icon: History };
+  }[effectiveWorkflow.status] || { color: '#094E68', background: '#F7FAFB', border: '#D8E4EA', icon: History };
   const WorkflowIcon = workflowStatusTone.icon;
 
   const getItemNotesAndEvidenceForExport = (item, isExcel = false) => {
@@ -4457,7 +4462,7 @@ function KPIEntryContent({
                   }}
                 >
                   {periodStatusMeta.isLocked ? <LockKeyhole size={12} aria-hidden="true" /> : <CheckCircle2 size={12} aria-hidden="true" />}
-                  <span>{`Periode ${periodStatusMeta.year}: ${periodStatusMeta.isLocked ? 'Tidak Aktif (Terkunci)' : 'Aktif (Terbuka)'}`}</span>
+                  <span>{`Periode ${formatPeriodDisplayName(periodStatusMeta)}: ${periodStatusMeta.isLocked ? 'Tidak Aktif (Terkunci)' : 'Aktif (Terbuka)'}`}</span>
                 </span>
               )}
               {isUnitMode && (
@@ -4486,12 +4491,12 @@ function KPIEntryContent({
                   : isAdminPrp && !isUnitMode
                     ? `Menampilkan seluruh ${calculated.totalIndicatorsCount} indikator dari semua unit kerja. Admin dapat mengedit langsung nilai/keterangan (Override Edit) dan memberi catatan revisi per baris atau bagian.`
                     : isLocked
-                      ? (workflow.status === WORKFLOW_STATUS.LOCKED && (workflow.lockedAt || workflow.reviewedAt || workflow.submittedAt)
-                        ? `Terintegrasi dan dikunci final ke sistem pusat pada ${new Date(workflow.lockedAt || workflow.reviewedAt || workflow.submittedAt).toLocaleString('id-ID')}.`
-                        : workflow.status === WORKFLOW_STATUS.APPROVED && (workflow.reviewedAt || workflow.submittedAt)
-                          ? `Disahkan dan terintegrasi ke sistem pusat pada ${new Date(workflow.reviewedAt || workflow.submittedAt).toLocaleString('id-ID')}.`
-                          : workflow.submittedAt
-                            ? `Terintegrasi ke sistem pusat pada ${new Date(workflow.submittedAt).toLocaleString('id-ID')}.`
+                      ? (effectiveWorkflow.status === WORKFLOW_STATUS.LOCKED && (effectiveWorkflow.lockedAt || effectiveWorkflow.reviewedAt || effectiveWorkflow.submittedAt)
+                        ? `Terintegrasi dan dikunci final ke sistem pusat pada ${new Date(effectiveWorkflow.lockedAt || effectiveWorkflow.reviewedAt || effectiveWorkflow.submittedAt).toLocaleString('id-ID')}.`
+                        : effectiveWorkflow.status === WORKFLOW_STATUS.APPROVED && (effectiveWorkflow.reviewedAt || effectiveWorkflow.submittedAt)
+                          ? `Disahkan dan terintegrasi ke sistem pusat pada ${new Date(effectiveWorkflow.reviewedAt || effectiveWorkflow.submittedAt).toLocaleString('id-ID')}.`
+                          : effectiveWorkflow.submittedAt
+                            ? `Terintegrasi ke sistem pusat pada ${new Date(effectiveWorkflow.submittedAt).toLocaleString('id-ID')}.`
                             : periodStatusMeta?.isLocked
                               ? `Periode evaluasi sedang dikunci (${periodStatusMeta.lockReason || 'Nonaktif'}).`
                               : 'Data pengajuan sedang ditinjau oleh Admin dan terkunci sementara dari pengeditan.')

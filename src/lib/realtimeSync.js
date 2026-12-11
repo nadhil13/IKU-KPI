@@ -815,25 +815,34 @@ export async function fetchPublicPortalMeta() {
     if (data.appVersion?.buildId) {
       handleRemoteBuildId(data.appVersion.buildId, data.appVersion.builtAt, 'public-meta');
     }
-    if (typeof localStorage !== 'undefined' && !getAccessToken()) {
+    if (typeof localStorage !== 'undefined') {
       try {
         if (Array.isArray(data.units) && data.units.length > 0) {
-          const merged = mergeRemoteUsersPreservingLocalSecrets(data.units);
-          localStorage.setItem('prp_users', JSON.stringify(merged));
+          // Gunakan daftar unit otoritatif dari server secara penuh agar akun yang sudah dihapus Admin
+          // langsung hilang dari dropdown halaman Login dan tidak muncul kembali dari cache lokal basi.
+          const authoritativePublicUnits = data.units.map((u) => {
+            const cleaned = { ...u, hasServerPassword: true };
+            delete cleaned.password;
+            delete cleaned.passwordUpdatedByAdmin;
+            return cleaned;
+          });
+          localStorage.setItem('prp_users', JSON.stringify(authoritativePublicUnits));
         }
-        const prevCfgRaw = localStorage.getItem('prp_system_config');
-        const prevCfg = prevCfgRaw ? JSON.parse(prevCfgRaw) : {};
-        localStorage.setItem(
-          'prp_system_config',
-          JSON.stringify({
-            ...(prevCfg && typeof prevCfg === 'object' ? prevCfg : {}),
-            institutionName: data.institutionName || prevCfg?.institutionName || 'Institut Teknologi PLN',
-            maintenanceMode: Boolean(data.maintenanceMode),
-            maintenanceMessage: data.maintenanceMessage || prevCfg?.maintenanceMessage || '',
-          }),
-        );
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('prp-admin-updated'));
+        if (!getAccessToken()) {
+          const prevCfgRaw = localStorage.getItem('prp_system_config');
+          const prevCfg = prevCfgRaw ? JSON.parse(prevCfgRaw) : {};
+          localStorage.setItem(
+            'prp_system_config',
+            JSON.stringify({
+              ...(prevCfg && typeof prevCfg === 'object' ? prevCfg : {}),
+              institutionName: data.institutionName || prevCfg?.institutionName || 'Institut Teknologi PLN',
+              maintenanceMode: Boolean(data.maintenanceMode),
+              maintenanceMessage: data.maintenanceMessage || prevCfg?.maintenanceMessage || '',
+            }),
+          );
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('prp-admin-updated'));
+          }
         }
       } catch {
         // Abaikan jika penyimpanan peramban terbatas
@@ -1210,6 +1219,21 @@ export async function deleteUserViaBackend(email) {
         continue;
       }
       if (res.ok && data?.ok) {
+        const deletedLower = String(email || '').trim().toLowerCase();
+        if (deletedLower && typeof localStorage !== 'undefined') {
+          try {
+            const rawLocalUsers = localStorage.getItem('prp_users');
+            if (rawLocalUsers) {
+              const parsed = JSON.parse(rawLocalUsers);
+              if (Array.isArray(parsed)) {
+                const pruned = parsed.filter((u) => String(u?.email || '').trim().toLowerCase() !== deletedLower);
+                localStorage.setItem('prp_users', JSON.stringify(pruned));
+              }
+            }
+          } catch {
+            // Abaikan kegagalan akses localStorage
+          }
+        }
         await bootstrapFromBackend({ force: true }).catch(() => undefined);
       }
       return { handled: true, ok: res.ok && data.ok, error: data.error };
@@ -2789,7 +2813,7 @@ export function connectRealtimeEngine() {
     handleResume({ type: 'visibilitychange' });
   };
 
-  window.addEventListener('visibilitychange', handleVisibilityChange);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('pagehide', handlePageHide);
   window.addEventListener('performa-before-auto-update', handlePageHide);
   window.addEventListener('focus', handleResume);
@@ -2839,7 +2863,7 @@ export function connectRealtimeEngine() {
     clearInterval(digestTimer);
     clearInterval(sessionHeartbeatTimer);
     if (reconnectTimer) clearTimeout(reconnectTimer);
-    window.removeEventListener('visibilitychange', handleVisibilityChange);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('performa-before-auto-update', handlePageHide);
     window.removeEventListener('focus', handleResume);

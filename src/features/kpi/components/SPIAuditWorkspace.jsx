@@ -541,12 +541,17 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       window.setTimeout(() => URL.revokeObjectURL(url), 2000);
     };
 
+    const matchedSpiPeriod = periods.find(
+      (p) => String(p.id || '') === String(localPeriod) || String(p.year || '') === String(localPeriod),
+    ) || periodForm || localPeriod;
+    const spiPeriodLabel = formatPeriodDisplayName(matchedSpiPeriod);
+
     const res = await downloadKpiExcelViaBackend({
       period: localPeriod,
       scopeLabel: 'Rekapitulasi-SPI-Tervalidasi',
       unitLabel: 'Rekapitulasi Seluruh Unit Tervalidasi Admin (SPI)',
       confirmedOnly: true,
-      title: `Rekapitulasi Hasil Capaian KPI Tervalidasi SPI Periode ${localPeriod}`,
+      title: `Rekapitulasi Hasil Capaian KPI Tervalidasi SPI Periode ${spiPeriodLabel}`,
       sections,
       values: integratedBoard.values,
       notes: integratedBoard.notes,
@@ -557,11 +562,15 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       setActionError(res?.error || 'Gagal mengekspor berkas Excel.');
       return;
     }
-    setActionNotice(`Rekapitulasi Excel SPI periode ${localPeriod} berhasil diunduh.`);
+    setActionNotice(`Rekapitulasi Excel SPI periode ${spiPeriodLabel} berhasil diunduh.`);
   };
 
   const handleExportPdf = async () => {
     setActionError('');
+    const matchedSpiPeriod = periods.find(
+      (p) => String(p.id || '') === String(localPeriod) || String(p.year || '') === String(localPeriod),
+    ) || periodForm || localPeriod;
+    const spiPeriodLabel = formatPeriodDisplayName(matchedSpiPeriod);
     let popupBlocked = false;
     const clientPrintFallback = () => {
       const printWin = window.open('', '_blank', 'width=1240,height=880');
@@ -575,7 +584,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Laporan Rekapitulasi SPI KPI ITPLN Periode ${escapeHtml(localPeriod)}</title>
+  <title>Laporan Rekapitulasi SPI KPI ITPLN Periode ${escapeHtml(spiPeriodLabel)}</title>
   <style>
     @page { size: A4 landscape; margin: 8mm; }
     body { font-family: Inter, Arial, sans-serif; font-size: 8pt; color: #072534; }
@@ -586,7 +595,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
 </head>
 <body>
   <h2 style="margin:0 0 4px;">LAPORAN REKAPITULASI CAPAIAN &amp; EVIDEN TERVALIDASI (SPI) - PORTAL KPI ITPLN</h2>
-  <p style="margin:0 0 10px;"><strong>Periode Evaluasi:</strong> ${escapeHtml(localPeriod)} | <strong>Skor Tervalidasi:</strong> ${escapeHtml(formatIndonesianNumber(kpiRows.institutionScore, 2))} / ${escapeHtml(formatIndonesianNumber(kpiRows.maxPositiveScore, 0))} Poin | <strong>Indikator Terisi:</strong> ${kpiRows.filledCount}/${kpiRows.rows.length} | <strong>Cakupan:</strong> Khusus Data Disahkan Admin</p>
+  <p style="margin:0 0 10px;"><strong>Periode Evaluasi:</strong> ${escapeHtml(spiPeriodLabel)} | <strong>Skor Tervalidasi:</strong> ${escapeHtml(formatIndonesianNumber(kpiRows.institutionScore, 2))} / ${escapeHtml(formatIndonesianNumber(kpiRows.maxPositiveScore, 0))} Poin | <strong>Indikator Terisi:</strong> ${kpiRows.filledCount}/${kpiRows.rows.length} | <strong>Cakupan:</strong> Khusus Data Disahkan Admin</p>
   <table>
     <thead>
       <tr>
@@ -619,7 +628,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       scopeLabel: 'Rekapitulasi-SPI-Tervalidasi',
       unitLabel: 'Rekapitulasi Seluruh Unit Tervalidasi Admin (SPI)',
       confirmedOnly: true,
-      title: `Laporan Rekapitulasi Capaian & Eviden KPI Tervalidasi (SPI) - Periode ${localPeriod}`,
+      title: `Laporan Rekapitulasi Capaian & Eviden KPI Tervalidasi (SPI) - Periode ${spiPeriodLabel}`,
       sections,
       values: integratedBoard.values,
       notes: integratedBoard.notes,
@@ -633,8 +642,8 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     }
     setActionNotice(
       res.mode === 'backend-pdf'
-        ? `Dokumen PDF Rekapitulasi SPI periode ${localPeriod} berhasil diunduh.`
-        : `Jendela cetak laporan PDF Rekapitulasi SPI periode ${localPeriod} dibuka.`,
+        ? `Dokumen PDF Rekapitulasi SPI periode ${spiPeriodLabel} berhasil diunduh.`
+        : `Jendela cetak laporan PDF Rekapitulasi SPI periode ${spiPeriodLabel} dibuka.`,
     );
   };
 
@@ -681,10 +690,14 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      const matchedSpiCsvPeriod = periods.find(
+        (p) => String(p.id || '') === String(localPeriod) || String(p.year || '') === String(localPeriod),
+      ) || periodForm || localPeriod;
+      const spiCsvPeriodLabel = formatPeriodDisplayName(matchedSpiCsvPeriod);
       setActionNotice(
         kpiEvLines.length > 0
           ? `Daftar manifest eviden tervalidasi (${kpiEvLines.length} entri) berhasil diunduh dalam format CSV.`
-          : `Manifest eviden CSV berhasil diunduh (0 entri eviden yang disahkan Admin pada periode ${localPeriod}).`,
+          : `Manifest eviden CSV berhasil diunduh (0 entri eviden yang disahkan Admin pada periode ${spiCsvPeriodLabel}).`,
       );
     } catch (err) {
       setActionError(err?.message || 'Gagal membuat berkas CSV manifest eviden SPI.');

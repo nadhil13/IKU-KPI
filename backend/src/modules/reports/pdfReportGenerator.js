@@ -389,6 +389,9 @@ export function generateKpiPdfBuffer(reportPayload = {}) {
           : 'Tercapai (>=100%)';
       const evalLines = wrapText(evalBaseText, cols[8].chars, 2);
       if (row.spiStatusLabel && row.spiStatusCode && row.spiStatusCode !== 'MENUNGGU_ADMIN') {
+        if (row.spiStatusCode === 'BELUM_DIPERIKSA' && row.adminValidated) {
+          evalLines.push(...wrapText('Admin: Disahkan', cols[8].chars, 1));
+        }
         evalLines.push(...wrapText(`SPI: ${row.spiStatusLabel}`, cols[8].chars, 2));
       }
 

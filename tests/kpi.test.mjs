@@ -2209,3 +2209,110 @@ test('Regresi Batch 12 (#2 bebas periodsList crash di SPIAuditWorkspace & #5 per
   const totalItems = (blankForm.sections || []).reduce((acc, s) => acc + (s.items || []).length, 0);
   assert.equal(totalItems, 1, 'Periode baru dengan tableTemplate=blank wajib mulai dengan 1 indikator kosong (bukan mewarisi 30 indikator)');
 });
+
+test('Regresi Batch 13 (#2 merge horizontal + validasi blok A-C/F-K, #5d catatan persetujuan tidak mendaur ulang teks revisi)', async () => {
+  const {
+    getHorizontalMergeBlockForCols,
+    normalizeItemHorizontalMerges,
+    normalizeKpiSections,
+    computeKpiItem,
+  } = await import(schemaUrl);
+
+  // 1. Validasi blok merge horizontal (A-C dan F-K valid; menyeberang D/E ditolak)
+  const blockAB = getHorizontalMergeBlockForCols(['A', 'B']);
+  assert.ok(blockAB);
+  assert.equal(blockAB.startCol, 'A');
+  assert.equal(blockAB.endCol, 'B');
+  const blockFGH = getHorizontalMergeBlockForCols(['F', 'H']);
+  assert.ok(blockFGH);
+  assert.deepEqual(blockFGH.cols, ['F', 'G', 'H']);
+  assert.equal(getHorizontalMergeBlockForCols(['C', 'D']), null, 'Merge horizontal menyentuh kolom D wajib ditolak');
+  assert.equal(getHorizontalMergeBlockForCols(['D', 'E']), null, 'Merge horizontal kolom D:E wajib ditolak');
+  assert.equal(getHorizontalMergeBlockForCols(['C', 'F']), null, 'Merge horizontal menyeberang D dan E wajib ditolak');
+
+  const normMerges = normalizeItemHorizontalMerges([
+    { startCol: 'A', endCol: 'B' },
+    { startCol: 'B', endCol: 'C' }, // tumpang tindih dengan A:B, wajib diabaikan
+    { startCol: 'G', endCol: 'H' },
+    { startCol: 'D', endCol: 'E' }, // tidak valid
+  ]);
+  assert.deepEqual(normMerges, [
+    { startCol: 'A', endCol: 'B' },
+    { startCol: 'G', endCol: 'H' },
+  ]);
+
+  const sections = normalizeKpiSections([
+    {
+      code: 'A',
+      title: 'Perspektif Merge Horizontal',
+      totalWeight: 100,
+      items: [
+        {
+          id: 'MH_1',
+          no: '1',
+          indikator: 'Indikator Satu',
+          primaryPic: 'PPA',
+          bobot: 60,
+          targetNum: 100,
+          satuan: '%',
+          calcType: 'single_target',
+          horizontalMerges: [{ startCol: 'A', endCol: 'B' }, { startCol: 'G', endCol: 'H' }],
+          subrows: [{ key: 'mh_in_1', label: 'Realisasi 1' }],
+        },
+        {
+          id: 'MH_2',
+          no: '2',
+          indikator: 'Indikator Dua',
+          primaryPic: 'PPA',
+          bobot: 40,
+          targetNum: 50,
+          satuan: '%',
+          calcType: 'single_target',
+          mergedUpCols: ['A', 'B'],
+          subrows: [{ key: 'mh_in_2', label: 'Realisasi 2' }],
+        },
+      ],
+    },
+  ]);
+
+  const item1 = sections[0].items[0];
+  const item2 = sections[0].items[1];
+  assert.equal(item1.colSpans.A, 2, 'Kolom A wajib memiliki colSpan=2 untuk merge A:B');
+  assert.equal(item1.colSpans.B, 0, 'Kolom B terserap ke A wajib memiliki colSpan=0');
+  assert.equal(item1.colRowSpans.A, 2, 'Merge 2D (A:B x 2 baris) wajib menjaga rowSpan=2 pada kolom A');
+  assert.equal(item1.colSpans.G, 2, 'Kolom G wajib memiliki colSpan=2 untuk merge G:H');
+  assert.equal(item1.colSpans.H, 0, 'Kolom H terserap ke G wajib memiliki colSpan=0');
+  assert.equal(item2.colRowSpans.A, 0);
+  assert.equal(item2.colRowSpans.B, 0);
+
+  // Perhitungan rumus tetap 100% akurat saat merge horizontal & 2D aktif
+  const res1 = computeKpiItem(item1, { mh_in_1: '80', mh_in_2: '50' }, false, sections);
+  const res2 = computeKpiItem(item2, { mh_in_1: '80', mh_in_2: '50' }, false, sections);
+  assert.equal(res1.ratioPercent, 80);
+  assert.equal(res1.weightedScore, 48);
+  assert.equal(res2.ratioPercent, 100);
+  assert.equal(res2.weightedScore, 40);
+
+  // 2. reviewUnitKpi saat APPROVED tidak mendaur ulang catatan revisi lama
+  memory.clear();
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin', role: 'superadmin_prp', status: 'Aktif' };
+  const ppaUser = { email: 'ppa@itpln.ac.id', name: 'PPA', unit: 'PPA', role: 'kpi_only', status: 'Aktif', picCodes: ['PPA'] };
+  localStorage.setItem('prp_users', JSON.stringify([adminUser, ppaUser]));
+  const form = store.distributeKpiForm(sections, { period: '2026', actor: adminUser });
+  const ev1 = store.addUnitEvidence(form.id, ppaUser, { indicatorId: 'MH_1', kind: 'link', label: 'Bukti 1', url: 'https://itpln.ac.id/1' });
+  const ev2 = store.addUnitEvidence(form.id, ppaUser, { indicatorId: 'MH_2', kind: 'link', label: 'Bukti 2', url: 'https://itpln.ac.id/2' });
+  store.submitUnitKpi(form.id, ppaUser, { mh_in_1: '80', mh_in_2: '50' });
+  store.reviewUnitKpi(form.id, ppaUser.email, 'NEEDS_REVISION', 'Tolong perbaiki nilai A.1 dari 80 ke 90', adminUser);
+  store.submitUnitKpi(form.id, ppaUser, { mh_in_1: '90', mh_in_2: '50' });
+  store.reviewUnitEvidence(form.id, ppaUser.email, ev1.id, 'VERIFIED', 'Valid', adminUser);
+  store.reviewUnitEvidence(form.id, ppaUser.email, ev2.id, 'VERIFIED', 'Valid', adminUser);
+
+  // Simulasikan catatan revisi lama terbawa tanpa sengaja ke parameter note saat menyetujui
+  store.reviewUnitKpi(form.id, ppaUser.email, 'APPROVED', 'Tolong perbaiki nilai A.1 dari 80 ke 90', adminUser);
+  const approvedSub = store.readUnitSubmission(form.id, ppaUser.email);
+  assert.equal(approvedSub.status, 'APPROVED');
+  assert.equal(approvedSub.revisionNote, '', 'revisionNote wajib kosong setelah APPROVED');
+  assert.equal(approvedSub.approvalNote, 'Disahkan dan terverifikasi oleh Admin', 'Catatan persetujuan tidak boleh mendaur ulang teks revisi lama');
+  const latestHist = approvedSub.history[approvedSub.history.length - 1];
+  assert.equal(latestHist.note, 'Disahkan dan terverifikasi oleh Admin');
+});

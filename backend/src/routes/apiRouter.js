@@ -49,6 +49,7 @@ import {
   listAuditLogs,
   queryAuditLogs,
   listDistinctAuditActions,
+  listDistinctAuditActors,
   listUserLoginSummaries,
   verifyAuditChain,
   createBroadcast,
@@ -873,6 +874,18 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
         : null);
 
   const canIncludeSpiStatus = ['superadmin_prp', 'spi'].includes(caller.role);
+  const approvedPicCodesSet = new Set();
+  if (targetForm?.id) {
+    const formPrefix = `${targetForm.id}:`;
+    for (const [entryKey, subVal] of Object.entries(filteredWorkflow.submissions || {})) {
+      if (!entryKey.startsWith(formPrefix) || !subVal) continue;
+      if (!['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
+      (subVal.picCodes || []).forEach((code) => {
+        if (code) approvedPicCodesSet.add(String(code).trim().toUpperCase());
+      });
+      if (subVal.unit) approvedPicCodesSet.add(String(subVal.unit).trim().toUpperCase());
+    }
+  }
   const spiAuditStore = canIncludeSpiStatus ? readSpiAuditRecords() : { byForm: {} };
   const spiFormRec = (targetForm?.id && spiAuditStore?.byForm?.[targetForm.id])
     || Object.values(spiAuditStore?.byForm || {}).find((r) => String(r?.period || '') === String(targetForm?.period || requestedPeriod))
@@ -929,6 +942,10 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
 
       const spiItemAudit = canIncludeSpiStatus ? (spiItemsMap[item.id] || null) : null;
       const rawSpiCode = String(spiItemAudit?.verificationStatus || '').trim().toUpperCase();
+      const adminValidated = Boolean(
+        hasFilled
+        && (confirmedOnly || caller.role === 'spi' || (primaryPic && approvedPicCodesSet.has(String(primaryPic).trim().toUpperCase()))),
+      );
       const spiStatusCode = rawSpiCode && SPI_STATUS_LABELS[rawSpiCode]
         ? rawSpiCode
         : (hasFilled ? 'BELUM_DIPERIKSA' : 'MENUNGGU_ADMIN');
@@ -949,6 +966,7 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
         ratioPercent: hasFilled ? computed.ratioPercent : null,
         weightedScore: score,
         note: mergedNotes[item.id] || '',
+        adminValidated,
         spiStatusCode,
         spiStatusLabel,
         spiAuditNote: String(spiItemAudit?.auditNote || '').trim(),
@@ -1163,7 +1181,24 @@ function resolveAuthenticatedUser(req, urlObj, { allowQueryToken = false } = {})
     if (!jtiStillRecordedActive) return null;
   }
   const { passwordHash: _ignored, ...safeUser } = dbUser;
-  return { ...safeUser, jti: claims.jti };
+  return { ...safeUser, jti: claims.jti, tokenIat: Number(claims.iat || 0) };
+}
+
+const recentRemoteHeartbeatTouchByJti = new Map();
+
+async function touchRemoteHeartbeatThrottled(jti, minIntervalMs = 18000) {
+  if (!jti || !isRemotePersistenceEnabled()) return;
+  const now = Date.now();
+  const prev = recentRemoteHeartbeatTouchByJti.get(jti) || 0;
+  if (now - prev < minIntervalMs) return;
+  recentRemoteHeartbeatTouchByJti.set(jti, now);
+  if (recentRemoteHeartbeatTouchByJti.size > 400) {
+    const cutoff = now - 120000;
+    for (const [k, ts] of recentRemoteHeartbeatTouchByJti.entries()) {
+      if (ts < cutoff) recentRemoteHeartbeatTouchByJti.delete(k);
+    }
+  }
+  await touchRemoteSessionHeartbeat(jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
 }
 
 async function listLiveConcurrentSessionsForEmail(email, excludeJti = null) {
@@ -1493,19 +1528,40 @@ export async function handleApiRequest(req, res) {
 
     const buildCrossInstanceRealtimeStats = async (callerJti = '') => {
       const sseStats = getRealtimeStats();
-      const recentSessions = listAllActiveSessions({ liveTtlSec: LIVE_SESSION_TTL_SECONDS });
-      let liveSessionCount = recentSessions.length;
-      if (isRemotePersistenceEnabled() && recentSessions.length > 0) {
-        const hbMap = await checkRemoteSessionHeartbeatsBatch(recentSessions.map((s) => s.jti));
+      const remoteEnabled = isRemotePersistenceEnabled();
+      const candidateSessions = listAllActiveSessions({
+        liveTtlSec: LIVE_SESSION_TTL_SECONDS,
+        includeAllUnexpired: remoteEnabled,
+      });
+      const liveJtis = new Set();
+      if (callerJti) liveJtis.add(callerJti);
+      if (remoteEnabled && candidateSessions.length > 0) {
+        const hbMap = await checkRemoteSessionHeartbeatsBatch(candidateSessions.map((s) => s.jti));
         if (hbMap instanceof Map) {
-          liveSessionCount = recentSessions.filter((s) => hbMap.get(s.jti) === true || (callerJti && s.jti === callerJti)).length;
+          candidateSessions.forEach((s) => {
+            if (hbMap.get(s.jti) === true) {
+              liveJtis.add(s.jti);
+            }
+          });
+        } else {
+          const nowSec = Math.floor(Date.now() / 1000);
+          const cutoffSec = nowSec - LIVE_SESSION_TTL_SECONDS;
+          candidateSessions.forEach((s) => {
+            const seen = Number(s.lastSeenAt) > 0 ? Number(s.lastSeenAt) : Math.floor(Date.parse(String(s.createdAt || '')) / 1000);
+            if (Number.isFinite(seen) && seen >= cutoffSec) liveJtis.add(s.jti);
+          });
         }
+      } else {
+        candidateSessions.forEach((s) => {
+          if (s?.jti) liveJtis.add(s.jti);
+        });
       }
-      const activeCount = Math.max(sseStats.authenticatedClients, liveSessionCount, callerJti ? 1 : 0);
+      const activeCount = Math.max(sseStats.authenticatedClients, liveJtis.size, callerJti ? 1 : 0);
       const isVercel = Boolean(process.env.VERCEL);
       return {
         connectedClients: Math.max(sseStats.connectedClients, activeCount),
         authenticatedClients: activeCount,
+        liveSessionCount: activeCount,
         sseLocalClients: sseStats.authenticatedClients,
         transportMode: isVercel ? 'serverless-digest' : 'server-sse',
         transportLabel: isVercel ? 'Serverless Digest Live' : 'SSE Realtime',
@@ -1526,19 +1582,32 @@ export async function handleApiRequest(req, res) {
       if (caller.jti) {
         await touchRemoteSessionHeartbeat(caller.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
       }
+      if (!caller.lastLoginAt) {
+        const inferredIso = caller.tokenIat > 0 ? new Date(caller.tokenIat * 1000).toISOString() : new Date().toISOString();
+        recordUserLoginTimestamp(caller.email, inferredIso);
+      }
       const dbTelemetry = getDatabaseTelemetry();
       const chain = verifyAuditChain();
       const realtimeStats = await buildCrossInstanceRealtimeStats(caller.jti);
+      const reconciledDbTelemetry = {
+        ...dbTelemetry,
+        tables: {
+          ...(dbTelemetry.tables || {}),
+          activeSessions: isRemotePersistenceEnabled()
+            ? realtimeStats.authenticatedClients
+            : Math.max(Number(dbTelemetry.tables?.activeSessions || 0), realtimeStats.authenticatedClients),
+        },
+      };
       sendJson(
         res,
         200,
         {
-          ok: Boolean(dbTelemetry.integrityOk),
+          ok: Boolean(reconciledDbTelemetry.integrityOk),
           service: 'performa-itpln-backend',
           nodeVersion: process.version,
           uptimeSec: Math.floor(process.uptime()),
           appVersion: getAppVersionInfo(),
-          database: dbTelemetry,
+          database: reconciledDbTelemetry,
           storage: {
             uploadsDir: getUploadsRootDir(),
             totalEvidenceFiles: dbTelemetry.tables?.evidenceFiles ?? 0,
@@ -1761,15 +1830,21 @@ export async function handleApiRequest(req, res) {
         }
       };
 
-      // Persistensi sesi & audit login ke cloud dengan CAS revision guard agar tidak pernah menimpa transaksi lain
-      // sekaligus memastikan timestamp login & LOGIN_BERHASIL konsisten pada rekap Audit Trail.
+      // Persistensi sesi & audit login ke cloud dengan CAS revision guard + retry ringan agar tidak pernah
+      // kehilangan catatan last_login_at dan LOGIN_BERHASIL saat ada transaksi paralel di kontainer lain.
       let persistedLoginInLock = false;
       if (isRemotePersistenceEnabled()) {
-        const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 5000 });
-        if (lock.acquired) {
+        const retryDelaysMs = [0, 180, 420];
+        for (let attempt = 0; attempt < retryDelaysMs.length && !persistedLoginInLock; attempt += 1) {
+          if (retryDelaysMs[attempt] > 0) {
+            await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+          }
+          const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 4500 });
+          if (!lock.acquired) continue;
           try {
             const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
             if (preSync?.synced) {
+              localLoginApplied = false;
               priorActiveSessions = await listLiveConcurrentSessionsForEmail(refreshedUser.email, payload.jti);
               applyLocalLoginState();
               const flushRes = await flushDatabaseToRemote(getDatabase(), {
@@ -1777,10 +1852,14 @@ export async function handleApiRequest(req, res) {
                 lockToken: lock.token || '',
                 onLockReleasedAtomically: () => lock.markReleased?.(),
               });
-              persistedLoginInLock = Boolean(flushRes?.flushed);
+              if (flushRes?.flushed) {
+                persistedLoginInLock = true;
+              } else if (flushRes?.fatalStorageError) {
+                break;
+              }
             }
           } catch {
-            // Heartbeat sesi Redis tetap aktif; jangan gagalkan login yang sudah sah
+            // Coba ulang pada iterasi berikutnya bila masih ada jatah; jangan gagalkan login yang sudah sah
           } finally {
             await lock.release();
           }
@@ -2054,6 +2133,11 @@ export async function handleApiRequest(req, res) {
         return true;
       }
       touchSessionActivity(caller.jti);
+      await touchRemoteHeartbeatThrottled(caller.jti);
+      if (!caller.lastLoginAt) {
+        const inferredIso = caller.tokenIat > 0 ? new Date(caller.tokenIat * 1000).toISOString() : new Date().toISOString();
+        recordUserLoginTimestamp(caller.email, inferredIso);
+      }
       const { stores: rawStores, meta: rawMeta } = readAllKvStores();
       const users = listAllUsers();
       const { stores: safeStores, meta: safeMeta } = sanitizeStoresAndMetaForCaller(rawStores, rawMeta, caller);
@@ -2102,6 +2186,7 @@ export async function handleApiRequest(req, res) {
       const limit = Number(urlObj.searchParams.get('limit') || 500);
       const result = queryAuditLogs({ action, actor, q, from, to, tzOffset, limit });
       const availableActions = listDistinctAuditActions();
+      const availableActors = listDistinctAuditActors();
       const loginSummary = listUserLoginSummaries();
       sendJson(
         res,
@@ -2111,6 +2196,7 @@ export async function handleApiRequest(req, res) {
           totalCount: result.totalCount,
           entries: result.entries,
           availableActions,
+          availableActors,
           loginSummary,
           serverTime: new Date().toISOString(),
         },
@@ -2126,6 +2212,7 @@ export async function handleApiRequest(req, res) {
         return true;
       }
       touchSessionActivity(caller.jti);
+      await touchRemoteHeartbeatThrottled(caller.jti);
       const digest = getRealtimeDigest(caller);
       sendJson(
         res,
