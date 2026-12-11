@@ -54,6 +54,7 @@ import {
   buildKpiCellDirectory, computeKpiExcelRowMap, formatPresetExcelFormula, toExcelFormulaExpr,
   DEFAULT_KPI_COLUMN_HEADERS, normalizeKpiTableConfig,
 } from '../kpiSchema';
+import { readScopedJson } from '../../../lib/scopedStorage';
 import {
   downloadKpiExcelViaBackend,
   downloadKpiPdfViaBackend,
@@ -2496,9 +2497,7 @@ function KPIEntryContent({
     const valRules = readKpiValidationRules();
     let sysEvidenceRequired;
     try {
-      if (typeof localStorage !== 'undefined') {
-        sysEvidenceRequired = JSON.parse(localStorage.getItem('prp_system_config') || 'null')?.evidenceRequired;
-      }
+      sysEvidenceRequired = readScopedJson('prp_system_config', null)?.evidenceRequired;
     } catch {
       sysEvidenceRequired = undefined;
     }

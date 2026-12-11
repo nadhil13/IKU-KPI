@@ -6,8 +6,10 @@ import { KPI_SECTIONS_CONFIG } from '../src/features/kpi/kpiTemplateConfig.js';
 
 // Muat modul aplikasi tanpa bundler; mock hanya akun/auth dan API browser.
 const engineUrl = new URL('../src/features/kpi/formulaEngine.js', import.meta.url).href;
+const scopedStorageUrl = new URL('../src/lib/scopedStorage.js', import.meta.url).href;
 const schemaSource = (await readFile(new URL('../src/features/kpi/kpiSchema.js', import.meta.url), 'utf8'))
-  .replace(/['"]\.\/formulaEngine(?:\.js)?['"]/g, JSON.stringify(engineUrl));
+  .replace(/['"]\.\/formulaEngine(?:\.js)?['"]/g, JSON.stringify(engineUrl))
+  .replace(/['"]\.\.\/\.\.\/lib\/scopedStorage(?:\.js)?['"]/g, JSON.stringify(scopedStorageUrl));
 const schemaUrl = `data:text/javascript;base64,${Buffer.from(schemaSource).toString('base64')}`;
 const {
   computeKpiItem,
@@ -18,6 +20,8 @@ const {
   saveKpiValidationRules,
   validateKpiSubrowValue,
   formatPresetExcelFormula,
+  renumberSectionItems,
+  remapFormulasOnStructureChange,
 } = await import(schemaUrl);
 
 test('validasi bobot akurat: Σ baris per bagian, total 100, tanpa noise float', () => {
@@ -45,6 +49,7 @@ const storeSource = (await readFile(new URL('../src/features/kpi/kpiWorkflowStor
     {email:'ppa@itpln.ac.id',name:'Operator PPA',unit:'Pusat Pelayanan Akademik (PPA)',role:'kpi_only',picCodes:['PPA']},
     {email:'bakt@itpln.ac.id',name:'Operator BAKT',unit:'Biro Akuntansi (BAKT)',role:'kpi_only',picCodes:['BAKT']}];`)
   .replace(/['"]\.\.\/\.\.\/lib\/apiConfig(?:\.js)?['"]/g, JSON.stringify(apiConfigUrl))
+  .replace(/['"]\.\.\/\.\.\/lib\/scopedStorage(?:\.js)?['"]/g, JSON.stringify(scopedStorageUrl))
   .replace("'./kpiSchema'", JSON.stringify(schemaUrl));
 const store = await import(`data:text/javascript;base64,${Buffer.from(storeSource).toString('base64')}`);
 const memory = new Map();
@@ -611,10 +616,14 @@ test('Reject bukti otomatis membuka NEEDS_REVISION, kirim ulang mempertahankan V
   const schemaDataUrl = toDataModule('src/features/kpi/kpiSchema.js', {
     "'./formulaEngine.js'": JSON.stringify(formulaUrl),
     "'./formulaEngine'": JSON.stringify(formulaUrl),
+    "'../../lib/scopedStorage.js'": JSON.stringify(scopedStorageUrl),
+    "'../../lib/scopedStorage'": JSON.stringify(scopedStorageUrl),
   });
   const workflowDataUrl = toDataModule('src/features/kpi/kpiWorkflowStore.js', {
     "'../auth/authAccounts'": JSON.stringify(authUrl),
     "'../../lib/apiConfig'": JSON.stringify(apiConfigUrl),
+    "'../../lib/scopedStorage.js'": JSON.stringify(scopedStorageUrl),
+    "'../../lib/scopedStorage'": JSON.stringify(scopedStorageUrl),
     "'./kpiSchema'": JSON.stringify(schemaDataUrl),
   });
   const {
@@ -2073,4 +2082,105 @@ test('Persyaratan #3 & #6: Formula Engine (AVERAGE/COUNT/AND/OR/IFERROR/Unicode)
     'Periode 2027',
     'Jika label kosong, fallback memakai tahun kalender, bukan kode acak PER-MXH8RFOV',
   );
+});
+
+test('Regresi Batch 11 (#5 Draft periode baru, #2 distribusi aktivasi prp_periods, #8 renumber sisip baris tengah 1-2-3 + remap rumus)', () => {
+  // 1. #8: Penomoran sisip baris tengah wajib 1, 2, 3 (bukan 1, 3, 2) dan menjaga kelompok sub-indikator 1a, 1b
+  const beforeInsert = [
+    {
+      code: 'A',
+      title: 'Perspektif Utama',
+      totalWeight: 100,
+      isPenaltySection: false,
+      items: [
+        { id: 'A_1', no: '1', excelNo: '1', indikator: 'Indikator Pertama', pics: ['BAKT'], bobot: 40, targetNum: 100, calcType: 'single_target', subrows: [{ key: 's1', label: 'V1' }] },
+        { id: 'A_2', no: '2', excelNo: '2', indikator: 'Indikator Kedua', pics: ['BAKT'], bobot: 60, targetNum: 100, calcType: 'custom', formulaExpr: 'E4/G4*100', subrows: [{ key: 's2', label: 'V2' }] },
+      ],
+    },
+  ];
+  const insertedRaw = [
+    beforeInsert[0].items[0],
+    { id: 'A_mid', no: '3', excelNo: '3', indikator: 'Indikator Sisipan Tengah', pics: ['BAKT'], bobot: 0, targetNum: 100, calcType: 'single_target', subrows: [{ key: 'smid', label: 'VMid' }] },
+    beforeInsert[0].items[1],
+  ];
+  const renumbered = renumberSectionItems(insertedRaw);
+  assert.deepEqual(renumbered.map((it) => it.no), ['1', '2', '3'], 'Penomoran hasil sisip tengah wajib berurutan 1, 2, 3');
+  assert.deepEqual(renumbered.map((it) => it.excelNo), ['1', '2', '3']);
+
+  const afterRemap = remapFormulasOnStructureChange(beforeInsert, [{ ...beforeInsert[0], items: renumbered }]);
+  assert.equal(afterRemap[0].items[2].formulaExpr, 'E5/G5*100', 'Koordinat rumus baris yang bergeser ke bawah wajib ikut berpindah dari E4/G4 ke E5/G5');
+
+  // Sub-indikator 1a, 1b tetap satu grup ketika baris baru disisipkan di atasnya
+  const withSubGroups = renumberSectionItems([
+    { id: 'x0', no: '9', excelNo: '9' },
+    { id: 'x1a', no: '1a', excelNo: '1a' },
+    { id: 'x1b', no: '1b', excelNo: '1b' },
+    { id: 'x2', no: '2', excelNo: '2' },
+  ]);
+  assert.deepEqual(withSubGroups.map((it) => it.no), ['1', '2a', '2b', '3']);
+
+  // 2. #5 + #2: Periode baru dari Desainer dengan openPeriod=false wajib berstatus Draft (bukan Archived)
+  //    dan ketika didistribusikan (Buka & Kirim) otomatis beralih menjadi Active + mengarsipkan periode aktif lama.
+  memory.clear();
+  memory.set('prp_periods', JSON.stringify([
+    { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
+  ]));
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin', role: 'superadmin_prp', status: 'Aktif' };
+  const adminEvents = [];
+  const onAdminEvt = (evt) => adminEvents.push(evt.detail || {});
+  window.addEventListener('prp-admin-updated', onAdminEvt);
+  try {
+    const simpleSections = [
+      {
+        code: 'A',
+        title: 'Perspektif QA11',
+        totalWeight: 100,
+        isPenaltySection: false,
+        items: [
+          { id: 'QA11_1', no: '1', indikator: 'Indikator QA11', pics: ['BAKT'], bobot: 100, targetNum: 100, satuan: '%', calcType: 'single_target', subrows: [{ key: 'qa11_s1', label: 'Realisasi' }] },
+        ],
+      },
+    ];
+    store.syncPeriodMasterTable(simpleSections, {
+      period: '2027',
+      periodId: 'QA11-2027',
+      periodLabel: 'Periode Uji QA11',
+      actor: adminUser,
+      openPeriod: false,
+      lockPreviousPeriods: false,
+    });
+    const periodsAfterDraft = JSON.parse(memory.get('prp_periods') || '[]');
+    const qaDraft = periodsAfterDraft.find((p) => p.id === 'QA11-2027');
+    assert.ok(qaDraft, 'Periode baru wajib tersimpan di prp_periods');
+    assert.equal(qaDraft.status, 'Draft', 'Periode buatan Desainer tanpa Buka Langsung wajib mulai sebagai Draft, bukan Archived');
+    assert.equal(qaDraft.inputOpen, false);
+    assert.ok(
+      adminEvents.some((d) => d.localOnly === false && Array.isArray(d.keys) && d.keys.includes('prp_periods')),
+      'syncPeriodMasterTable wajib memicu dorongan prp_periods (bukan localOnly)',
+    );
+
+    const listedPeriods = store.listKpiPeriodsWithStatus();
+    assert.ok(listedPeriods.some((p) => p.id === 'QA11-2027' && p.status === 'Draft'), 'Periode Draft wajib tampil di daftar periode Desainer');
+
+    // Sekarang klik Buka & Kirim (distributeKpiForm dengan syncPeriodRegistry: true) -> QA11 menjadi Active, 2026 menjadi Archived
+    adminEvents.length = 0;
+    store.distributeKpiForm(simpleSections, {
+      period: '2027',
+      periodId: 'QA11-2027',
+      periodLabel: 'Periode Uji QA11',
+      actor: adminUser,
+      syncPeriodRegistry: true,
+      lockPreviousPeriods: true,
+    });
+    const periodsAfterDist = JSON.parse(memory.get('prp_periods') || '[]');
+    assert.equal(periodsAfterDist.find((p) => p.id === 'QA11-2027')?.status, 'Active', 'Buka & Kirim wajib mengaktifkan periode Draft yang sudah ada');
+    assert.equal(periodsAfterDist.find((p) => p.id === 'QA11-2027')?.inputOpen, true);
+    assert.equal(periodsAfterDist.find((p) => p.id === '2026')?.status, 'Archived', 'Periode aktif sebelumnya wajib diarsipkan');
+    assert.ok(
+      adminEvents.some((d) => d.localOnly === false && Array.isArray(d.keys) && d.keys.includes('prp_periods')),
+      'distributeKpiForm wajib memicu sinkronisasi prp_periods ke server',
+    );
+  } finally {
+    window.removeEventListener('prp-admin-updated', onAdminEvt);
+  }
 });

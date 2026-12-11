@@ -32,6 +32,7 @@ import {
   summarizeUserAgent,
 } from '../../../lib/sessionIsolation';
 import { unsubscribeWebPushOnLogout } from '../../../lib/pwaNotifications';
+import { readScopedJson, writeScopedJson } from '../../../lib/scopedStorage';
 import { AuthContext } from '../authContext';
 import { MOCK_ACCOUNTS, portalsForRole, readMergedUsers } from '../authAccounts';
 
@@ -45,10 +46,10 @@ function isAccountActiveAndConsistent(account, sessionUser) {
 }
 
 function recordLocalUserLoginTimestamp(email, loginIso, isBackendSession = false) {
-  if (!email || typeof localStorage === 'undefined') return;
+  if (!email) return;
   const cleanEmail = String(email).trim().toLowerCase();
   try {
-    const raw = JSON.parse(localStorage.getItem('prp_users') || '[]');
+    const raw = readScopedJson('prp_users', []);
     const arr = Array.isArray(raw) ? raw : [];
     let found = false;
     const next = arr.map((u) => {
@@ -74,7 +75,7 @@ function recordLocalUserLoginTimestamp(email, loginIso, isBackendSession = false
         }
       }
     }
-    localStorage.setItem('prp_users', JSON.stringify(next));
+    writeScopedJson('prp_users', next);
   } catch {
     // Abaikan kegagalan penulisan metadata lokal
   }
@@ -498,11 +499,13 @@ export function AuthProvider({ children }) {
     if (!mergedAll.some((user) => user.email?.toLowerCase() === next.email.toLowerCase())) {
       mergedAll.push(next);
     }
-    localStorage.setItem('prp_users', JSON.stringify(mergedAll));
+    writeScopedJson('prp_users', mergedAll);
     setCurrentUser(!getAccessToken() && currentUser.password && !next.password ? { ...next, password: currentUser.password } : next);
     updateOwnProfileViaBackend(safe);
-    notifyAdminUpdated();
-    writeAudit('PROFIL_DIPERBARUI', 'Profil diperbarui', next.email);
+    notifyAdminUpdated({ localOnly: Boolean(getAccessToken()), keys: ['prp_users'] });
+    if (!getAccessToken()) {
+      writeAudit('PROFIL_DIPERBARUI', 'Profil diperbarui', next.email, { skipNotify: true });
+    }
   };
 
   useEffect(() => {
@@ -557,11 +560,13 @@ export function AuthProvider({ children }) {
     if (!mergedUsers.some((u) => u.email?.toLowerCase() === nextUser.email.toLowerCase())) {
       mergedUsers.push(nextUser);
     }
-    localStorage.setItem('prp_users', JSON.stringify(mergedUsers));
+    writeScopedJson('prp_users', mergedUsers);
     writeTabSessionUser(nextUser);
     setCurrentUser(nextUser);
-    writeAudit('PASSWORD_DIUBAH', 'Kata sandi diubah melalui halaman profil', nextUser.email);
-    notifyAdminUpdated();
+    if (!res.handled) {
+      writeAudit('PASSWORD_DIUBAH', 'Kata sandi diubah melalui halaman profil', nextUser.email, { skipNotify: true });
+    }
+    notifyAdminUpdated({ localOnly: Boolean(res.handled), keys: ['prp_users'] });
     return { ok: true, user: nextUser };
   };
 
@@ -640,7 +645,7 @@ export function AuthProvider({ children }) {
       if (!mergedAfterChange.some((user) => user.email?.toLowerCase() === next.email.toLowerCase())) {
         mergedAfterChange.push(next);
       }
-      localStorage.setItem('prp_users', JSON.stringify(mergedAfterChange));
+      writeScopedJson('prp_users', mergedAfterChange);
       setCurrentUser(next);
       changedPasswordActor.current = next.email;
       setCurrentPasswordInput('');

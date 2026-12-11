@@ -1,3 +1,9 @@
+import {
+  readActiveTabToken,
+  readScopedJson,
+  writeScopedJson,
+} from '../../lib/scopedStorage.js';
+
 const AUDIT_KEY = 'prp_audit';
 const CONFIG_KEY = 'prp_system_config';
 const ORG_KEY = 'prp_organization';
@@ -35,11 +41,15 @@ export const DEFAULT_ITPLN_ORGANIZATION = Object.freeze({
   ],
 });
 
-export const notifyAdminUpdated = ({ localOnly = false } = {}) => {
+export const notifyAdminUpdated = ({ localOnly = false, keys = null } = {}) => {
   try {
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      const detail = {
+        localOnly: Boolean(localOnly),
+        ...(Array.isArray(keys) && keys.length > 0 ? { keys } : {}),
+      };
       const evt = typeof CustomEvent === 'function'
-        ? new CustomEvent('prp-admin-updated', { detail: { localOnly: Boolean(localOnly) } })
+        ? new CustomEvent('prp-admin-updated', { detail })
         : new Event('prp-admin-updated');
       window.dispatchEvent(evt);
     }
@@ -50,23 +60,10 @@ export const notifyAdminUpdated = ({ localOnly = false } = {}) => {
 
 export const minimumPasswordLength = () => Math.max(8, Math.min(64, Number(readSystemConfig().minimumPasswordLength) || 8));
 
-const read = (key, fallback) => {
-  try {
-    if (typeof localStorage === 'undefined' || !localStorage) return fallback;
-    return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback;
-  } catch {
-    return fallback;
-  }
-};
+const read = (key, fallback) => readScopedJson(key, fallback);
 
 const write = (key, value) => {
-  try {
-    if (typeof localStorage !== 'undefined' && localStorage) {
-      localStorage.setItem(key, JSON.stringify(value));
-    }
-  } catch {
-    // Abaikan kuota penyimpanan penuh atau mode tanpa storage
-  }
+  writeScopedJson(key, value);
 };
 
 export const readSystemConfig = () => read(CONFIG_KEY, {
@@ -86,15 +83,15 @@ export const saveSystemConfig = (patch, actor = 'Admin') => {
     actor,
     { skipNotify: true },
   );
-  notifyAdminUpdated();
+  notifyAdminUpdated({ keys: ['prp_system_config'] });
   return next;
 };
 
 export const readOrganization = () => read(ORG_KEY, { units: [], faculties: [], bureaus: [], teams: [] });
 export const saveOrganization = (organization, actor = 'Admin') => {
   write(ORG_KEY, organization);
-  notifyAdminUpdated();
-  writeAudit('STRUKTUR_ORGANISASI', 'Struktur unit/fakultas/biro/tim diperbarui', actor);
+  writeAudit('STRUKTUR_ORGANISASI', 'Struktur unit/fakultas/biro/tim diperbarui', actor, { skipNotify: true });
+  notifyAdminUpdated({ keys: ['prp_organization'] });
   return organization;
 };
 
@@ -114,7 +111,8 @@ export const writeAudit = (action, detail, actor = 'Admin', options = {}) => {
   const entry = { id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, action, detail, actor, at: new Date().toISOString() };
   write(AUDIT_KEY, [entry, ...entries].slice(0, 500));
   if (!options?.skipNotify) {
-    notifyAdminUpdated();
+    // Pada sesi backend aktif, log audit lokal hanya untuk tampilan UI tab ini; jangan picu dorongan massal prp_periods/prp_users
+    notifyAdminUpdated({ localOnly: Boolean(readActiveTabToken()) });
   }
   return entry;
 };
@@ -152,9 +150,9 @@ export const resetUserPassword = (user, actor = 'Admin', { localOnly = false, te
     });
   }
   write('prp_users', next);
-  notifyAdminUpdated({ localOnly });
   if (!localOnly) {
-    writeAudit('RESET_PASSWORD', `Password akun ${user?.email || targetEmail} direset`, actor);
+    writeAudit('RESET_PASSWORD', `Password akun ${user?.email || targetEmail} direset`, actor, { skipNotify: true });
   }
+  notifyAdminUpdated({ localOnly, keys: ['prp_users'] });
   return temporaryPassword;
 };

@@ -32,6 +32,7 @@ import {
   getAccessToken,
   resetPeriodDataViaBackend,
 } from '../../../lib/realtimeSync';
+import { readScopedJson, writeScopedJson } from '../../../lib/scopedStorage';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -82,13 +83,7 @@ const TABS = [
 
 const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
 
-const readJSON = (key, fallback) => {
-  try {
-    return JSON.parse(localStorage.getItem(key)) || fallback;
-  } catch {
-    return fallback;
-  }
-};
+const readJSON = (key, fallback) => readScopedJson(key, fallback);
 
 function formatDeadlineDisplay(value) {
   if (!value) return '';
@@ -836,8 +831,8 @@ export default function PRPGovernance() {
         showFeedback(msg, 'success');
         return { ok: true, message: msg };
       }
-      localStorage.setItem('prp_periods', JSON.stringify(normalizedNext));
-      writeAudit('PERIODE_EVALUASI', detail, actor);
+      writeScopedJson('prp_periods', normalizedNext);
+      writeAudit('PERIODE_EVALUASI', detail, actor, { skipNotify: true });
       if (notify) {
         pushRealtimeNotification({
           kind: 'PERIOD_STATUS',
@@ -852,10 +847,15 @@ export default function PRPGovernance() {
         });
       }
       setPeriods(normalizedNext);
-      window.dispatchEvent(new CustomEvent('prp-admin-updated'));
+      window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: false, keys: ['prp_periods'] } }));
       if (!skipFlush) {
         const pushRes = await flushPendingStorePushNow().catch((err) => ({ ok: false, error: err?.message }));
         if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+          if (pushRes.outcome !== 'conflict') {
+            writeScopedJson('prp_periods', previous);
+            window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: true, keys: ['prp_periods'] } }));
+          }
+          setPeriods(readJSON('prp_periods', DEFAULT_PERIODS));
           const syncErr = pushRes.error || 'Gagal menyinkronkan perubahan periode ke server pusat.';
           showFeedback(syncErr, 'error');
           return { ok: false, error: syncErr };
@@ -2004,7 +2004,7 @@ export default function PRPGovernance() {
                       <div style={{ fontSize: '0.69rem', color: '#475569', marginTop: '0.15rem' }}>{u.email}</div>
                       <div style={{ fontSize: '0.71rem', fontWeight: 700, color: u.lastLoginAt ? '#166534' : '#64748B', marginTop: '0.3rem', fontFamily: 'var(--ent-mono)' }}>
                         {u.lastLoginAt && Number.isFinite(Date.parse(u.lastLoginAt))
-                          ? `Login: ${new Date(u.lastLoginAt).toLocaleString('id-ID')}`
+                          ? `Login: ${new Date(u.lastLoginAt).toLocaleString('id-ID')}${u.loginCount > 0 ? ` (${u.loginCount}x)` : ''}`
                           : 'Belum tercatat login'}
                       </div>
                     </div>
@@ -2030,77 +2030,135 @@ export default function PRPGovernance() {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 165px), 1fr))',
                   gap: '0.65rem',
                   padding: '0.95rem 1.25rem',
                   background: '#F7FAFB',
                   borderBottom: '1px solid #D8E4EA',
+                  alignItems: 'end',
                 }}
               >
-                <input
-                  id="gov-audit-search"
-                  name="audit_search"
-                  className="gov-field"
-                  type="search"
-                  aria-label="Cari audit"
-                  placeholder="Cari aktivitas, detail, pelaku..."
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                />
-                <select
-                  id="gov-audit-action"
-                  name="audit_action"
-                  className="gov-field"
-                  aria-label="Filter aksi"
-                  value={auditFilter.action}
-                  onChange={(e) => setAuditFilter((f) => ({ ...f, action: e.target.value }))}
-                >
-                  <option value="">Semua aksi</option>
-                  {auditActions.map((a) => (
-                    <option key={a}>{a}</option>
-                  ))}
-                </select>
-                <select
-                  id="gov-audit-actor"
-                  name="audit_actor"
-                  className="gov-field"
-                  aria-label="Filter pelaku"
-                  value={auditFilter.actor}
-                  onChange={(e) => setAuditFilter((f) => ({ ...f, actor: e.target.value }))}
-                >
-                  <option value="">Semua pelaku</option>
-                  {auditActors.map((a) => (
-                    <option key={a}>{a}</option>
-                  ))}
-                </select>
-                <input
-                  id="gov-audit-from"
-                  name="audit_from"
-                  className="gov-field"
-                  type="date"
-                  aria-label="Dari tanggal"
-                  value={auditFilter.from}
-                  onChange={(e) => setAuditFilter((f) => ({ ...f, from: e.target.value }))}
-                />
-                <input
-                  id="gov-audit-to"
-                  name="audit_to"
-                  className="gov-field"
-                  type="date"
-                  aria-label="Sampai tanggal"
-                  value={auditFilter.to}
-                  onChange={(e) => setAuditFilter((f) => ({ ...f, to: e.target.value }))}
-                />
-                <button
-                  type="button"
-                  className="gov-button"
-                  onClick={() => {
-                    setSearch('');
-                    setAuditFilter({ action: '', actor: '', from: '', to: '' });
-                  }}
-                >
-                  <RotateCcw size={13} /> Reset Filter
-                </button>
+                <label htmlFor="gov-audit-search" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.68rem', fontWeight: 700, color: '#475569' }}>
+                  <span>Kata Kunci</span>
+                  <input
+                    id="gov-audit-search"
+                    name="audit_search"
+                    className="gov-field"
+                    type="search"
+                    aria-label="Cari audit"
+                    placeholder="Cari aktivitas, detail, pelaku..."
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                  />
+                </label>
+                <label htmlFor="gov-audit-action" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.68rem', fontWeight: 700, color: '#475569' }}>
+                  <span>Jenis Aksi</span>
+                  <select
+                    id="gov-audit-action"
+                    name="audit_action"
+                    className="gov-field"
+                    aria-label="Filter aksi"
+                    value={auditFilter.action}
+                    onChange={(e) => setAuditFilter((f) => ({ ...f, action: e.target.value }))}
+                  >
+                    <option value="">Semua aksi</option>
+                    {auditActions.map((a) => (
+                      <option key={a}>{a}</option>
+                    ))}
+                  </select>
+                </label>
+                <label htmlFor="gov-audit-actor" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.68rem', fontWeight: 700, color: '#475569' }}>
+                  <span>Pelaku</span>
+                  <select
+                    id="gov-audit-actor"
+                    name="audit_actor"
+                    className="gov-field"
+                    aria-label="Filter pelaku"
+                    value={auditFilter.actor}
+                    onChange={(e) => setAuditFilter((f) => ({ ...f, actor: e.target.value }))}
+                  >
+                    <option value="">Semua pelaku</option>
+                    {auditActors.map((a) => (
+                      <option key={a}>{a}</option>
+                    ))}
+                  </select>
+                </label>
+                <label htmlFor="gov-audit-from" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.68rem', fontWeight: 700, color: '#475569' }}>
+                  <span>Dari Tanggal</span>
+                  <input
+                    id="gov-audit-from"
+                    name="audit_from"
+                    className="gov-field"
+                    type="date"
+                    aria-label="Dari tanggal"
+                    value={auditFilter.from}
+                    onChange={(e) => setAuditFilter((f) => ({ ...f, from: e.target.value }))}
+                    onInput={(e) => {
+                      const val = String(e.target.value || '').trim();
+                      if (/^\d{4}-\d{2}-\d{2}$/.test(val) || val === '') {
+                        setAuditFilter((f) => (f.from === val ? f : { ...f, from: val }));
+                      }
+                    }}
+                  />
+                </label>
+                <label htmlFor="gov-audit-to" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.68rem', fontWeight: 700, color: '#475569' }}>
+                  <span>Sampai Tanggal</span>
+                  <input
+                    id="gov-audit-to"
+                    name="audit_to"
+                    className="gov-field"
+                    type="date"
+                    aria-label="Sampai tanggal"
+                    value={auditFilter.to}
+                    onChange={(e) => setAuditFilter((f) => ({ ...f, to: e.target.value }))}
+                    onInput={(e) => {
+                      const val = String(e.target.value || '').trim();
+                      if (/^\d{4}-\d{2}-\d{2}$/.test(val) || val === '') {
+                        setAuditFilter((f) => (f.to === val ? f : { ...f, to: val }));
+                      }
+                    }}
+                  />
+                </label>
+                <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="gov-button"
+                    style={{ minHeight: '44px', padding: '0.4rem 0.65rem' }}
+                    onClick={() => {
+                      const today = toLocalDateKey(new Date().toISOString());
+                      setAuditFilter((f) => ({ ...f, from: today, to: today }));
+                    }}
+                  >
+                    Hari Ini
+                  </button>
+                  <button
+                    type="button"
+                    className="gov-button"
+                    style={{ minHeight: '44px', padding: '0.4rem 0.65rem' }}
+                    onClick={() => {
+                      const now = new Date();
+                      const weekAgo = new Date(now.getTime() - 6 * 86400000);
+                      setAuditFilter((f) => ({
+                        ...f,
+                        from: toLocalDateKey(weekAgo.toISOString()),
+                        to: toLocalDateKey(now.toISOString()),
+                      }));
+                    }}
+                  >
+                    7 Hari
+                  </button>
+                  <button
+                    type="button"
+                    className="gov-button"
+                    style={{ minHeight: '44px', padding: '0.4rem 0.65rem' }}
+                    onClick={() => {
+                      setSearch('');
+                      setAuditFilter({ action: '', actor: '', from: '', to: '' });
+                    }}
+                  >
+                    <RotateCcw size={13} /> Reset Filter
+                  </button>
+                </div>
               </div>
               {filteredAudit.length ? (
                 filteredAudit.map((item) => {

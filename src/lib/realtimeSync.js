@@ -20,21 +20,20 @@ import {
   summarizeUserAgent,
 } from './sessionIsolation.js';
 import { apiUrl } from './apiConfig.js';
+import {
+  clearAllTabScopedStores,
+  readScopedRaw,
+  removeScopedRaw,
+  writeScopedRaw,
+} from './scopedStorage.js';
 
 const BROADCAST_STORAGE_KEY = 'prp_broadcasts_v1';
 const BROADCAST_EVENT = 'prp-broadcasts-updated';
 const REALTIME_STATUS_EVENT = 'prp-realtime-status';
 const CHANNEL_NAME = 'performa_realtime_bus_v1';
-const SCOPED_SESSION_PREFIX = 'performa_scoped_';
 const BOOTSTRAP_DONE_KEY = 'performa_bootstrap_done_v1';
-const TAB_SCOPED_STORE_KEYS = new Set([
-  'prp_kpi_distribution_v1',
-  'prp_spi_audit_v1',
-  'prp_notifications_v1',
-  'prp_email_outbox_v1',
-  'prp_broadcasts_v1',
-]);
 const MAX_PUSH_RETRIES = 5;
+const lastConfirmedStoreSerialized = new Map();
 
 const clientId = `client_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 let isApplyingRemote = false;
@@ -172,49 +171,16 @@ function getCurrentUserFromStorage() {
   return readTabSessionUser();
 }
 
-function shouldUseTabScopedStore(key) {
-  return TAB_SCOPED_STORE_KEYS.has(key) && typeof sessionStorage !== 'undefined' && Boolean(getAccessToken());
-}
-
 function readStoreRaw(key) {
-  try {
-    if (shouldUseTabScopedStore(key)) {
-      return sessionStorage.getItem(`${SCOPED_SESSION_PREFIX}${key}`);
-    }
-    if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem(key);
-    }
-  } catch {
-    // Abaikan kesalahan akses storage
-  }
-  return null;
+  return readScopedRaw(key);
 }
 
 function writeStoreRaw(key, serialized) {
-  try {
-    if (shouldUseTabScopedStore(key)) {
-      sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${key}`, serialized);
-      return;
-    }
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(key, serialized);
-    }
-  } catch {
-    // Abaikan batas kuota storage
-  }
+  writeScopedRaw(key, serialized);
 }
 
 function removeStoreRaw(key) {
-  try {
-    if (typeof sessionStorage !== 'undefined' && TAB_SCOPED_STORE_KEYS.has(key)) {
-      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}${key}`);
-    }
-    if (typeof localStorage !== 'undefined' && (!TAB_SCOPED_STORE_KEYS.has(key) || !getAccessToken())) {
-      localStorage.removeItem(key);
-    }
-  } catch {
-    // Abaikan kesalahan penghapusan storage
-  }
+  removeScopedRaw(key);
 }
 
 export function isBootstrapHydratedForCurrentTab() {
@@ -253,18 +219,15 @@ export function resetRealtimeSessionState() {
     activePushAbortController = null;
   }
   lastRemoteMeta = {};
+  lastConfirmedStoreSerialized.clear();
   lastDigestHash = '';
   bootstrappedToken = '';
   bootstrapInFlightPromise = null;
   bootstrapInFlightToken = '';
   pushGeneration += 1;
+  clearAllTabScopedStores();
   try {
     if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_kpi_distribution_v1`);
-      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_spi_audit_v1`);
-      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_notifications_v1`);
-      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_email_outbox_v1`);
-      sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}prp_broadcasts_v1`);
       sessionStorage.removeItem(BOOTSTRAP_DONE_KEY);
     }
   } catch {
@@ -311,7 +274,7 @@ function dispatchStoreRefreshEvents(changedKeys = []) {
 function mergeRemoteUsersPreservingLocalSecrets(incomingUsers = []) {
   let existing = [];
   try {
-    const raw = JSON.parse(localStorage.getItem('prp_users') || '[]');
+    const raw = JSON.parse(readStoreRaw('prp_users') || '[]');
     existing = Array.isArray(raw) ? raw : [];
   } catch {
     existing = [];
@@ -761,6 +724,9 @@ function applyRemoteStoresToLocal(
         nextVal = mergeRemoteStoreWithLocal(key, nextVal, { sourceRole });
       }
       const serialized = JSON.stringify(nextVal);
+      if (!isPendingOrInFlight) {
+        lastConfirmedStoreSerialized.set(key, serialized);
+      }
       if (readStoreRaw(key) !== serialized) {
         writeStoreRaw(key, serialized);
         changedKeys.push(key);
@@ -772,13 +738,16 @@ function applyRemoteStoresToLocal(
     if (Array.isArray(remoteUsers) && remoteUsers.length > 0) {
       const mergedRemote = mergeRemoteUsersPreservingLocalSecrets(remoteUsers);
       const serializedUsers = JSON.stringify(mergedRemote);
-      if (localStorage.getItem('prp_users') !== serializedUsers) {
-        localStorage.setItem('prp_users', serializedUsers);
+      if (!pendingStoreKeys.has('prp_users') && !inFlightPushKeys.has('prp_users')) {
+        lastConfirmedStoreSerialized.set('prp_users', serializedUsers);
+      }
+      if (readStoreRaw('prp_users') !== serializedUsers) {
+        writeStoreRaw('prp_users', serializedUsers);
         changedKeys.push('prp_users');
       }
     }
     if (Array.isArray(remoteAudit)) {
-      const prevAuditRaw = localStorage.getItem('prp_audit');
+      const prevAuditRaw = readStoreRaw('prp_audit');
       if (canReadSpiAudit) {
         let existingAudit = [];
         try {
@@ -796,7 +765,7 @@ function applyRemoteStoresToLocal(
           .slice(0, 500);
         const serializedAudit = JSON.stringify(mergedAudit);
         if (prevAuditRaw !== serializedAudit) {
-          localStorage.setItem('prp_audit', serializedAudit);
+          writeStoreRaw('prp_audit', serializedAudit);
           changedKeys.push('prp_audit');
         }
       } else {
@@ -807,7 +776,7 @@ function applyRemoteStoresToLocal(
           .slice(0, 500);
         const serializedAudit = JSON.stringify(ownAudit);
         if (prevAuditRaw !== serializedAudit) {
-          localStorage.setItem('prp_audit', serializedAudit);
+          writeStoreRaw('prp_audit', serializedAudit);
           changedKeys.push('prp_audit');
         }
       }
@@ -958,23 +927,46 @@ export async function triggerDatabaseCheckpoint() {
 
 export async function loginViaBackend(email, password, { onStatus } = {}) {
   const maxAttempts = 3;
-  const retryDelaysMs = [700, 1400];
+  const retryDelaysMs = [500, 1100];
   try {
     const priorAccessToken = readTabAccessToken();
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const res = await fetch(apiUrl('/api/v1/auth/login'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tab-Isolated': '1',
-          ...(priorAccessToken ? { 'X-Prior-Session-Token': priorAccessToken } : {}),
-        },
-        body: JSON.stringify({
-          email,
-          password,
-          ...(priorAccessToken ? { priorAccessToken } : {}),
-        }),
-      });
+      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(15000)
+        : undefined;
+      let res;
+      try {
+        res = await fetch(apiUrl('/api/v1/auth/login'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Tab-Isolated': '1',
+            ...(priorAccessToken ? { 'X-Prior-Session-Token': priorAccessToken } : {}),
+          },
+          body: JSON.stringify({
+            email,
+            password,
+            ...(priorAccessToken ? { priorAccessToken } : {}),
+          }),
+          ...(signal ? { signal } : {}),
+        });
+      } catch (fetchErr) {
+        if (attempt < maxAttempts - 1) {
+          onStatus?.(`Menghubungkan ulang server autentikasi (percobaan ${attempt + 2}/${maxAttempts})...`);
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt] || 900));
+          continue;
+        }
+        if (fetchErr?.name === 'TimeoutError' || fetchErr?.name === 'AbortError') {
+          return {
+            handledByBackend: true,
+            success: false,
+            status: 504,
+            code: 'LOGIN_TIMEOUT',
+            message: 'Waktu tunggu server autentikasi habis. Silakan tekan tombol masuk kembali.',
+          };
+        }
+        return { handledByBackend: false };
+      }
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         return { handledByBackend: false };
@@ -985,7 +977,7 @@ export async function loginViaBackend(email, password, { onStatus } = {}) {
         const isTransientBusy = res.status === 503 && !isExplicitMaintenance;
         if (isTransientBusy && attempt < maxAttempts - 1) {
           onStatus?.(`Menunggu sinkronisasi server pusat (percobaan ${attempt + 2}/${maxAttempts})...`);
-          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt] || 1200));
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt] || 1100));
           continue;
         }
         return {
@@ -1092,6 +1084,9 @@ export async function saveUserViaBackend(userPayload) {
   const token = getAccessToken();
   if (!token || !userPayload?.email) return { handled: false };
   const attemptSave = async () => {
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(15000)
+      : undefined;
     const res = await fetch(apiUrl('/api/v1/users'), {
       method: 'POST',
       headers: {
@@ -1101,6 +1096,7 @@ export async function saveUserViaBackend(userPayload) {
         'X-Tab-Isolated': '1',
       },
       body: JSON.stringify(userPayload),
+      ...(signal ? { signal } : {}),
     });
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
@@ -1108,13 +1104,24 @@ export async function saveUserViaBackend(userPayload) {
     }
     const data = await res.json();
     if (!res.ok || !data?.ok) {
-      return { handled: true, ok: false, status: res.status, error: data?.error || 'Gagal menyimpan akun pengguna ke server.' };
+      return {
+        handled: true,
+        ok: false,
+        status: res.status,
+        code: String(data?.code || ''),
+        error: data?.error || 'Gagal menyimpan akun pengguna ke server.',
+      };
+    }
+    if (data.meta && typeof data.meta === 'object') {
+      lastRemoteMeta = { ...lastRemoteMeta, ...data.meta };
     }
     if (Array.isArray(data.users) && data.users.length > 0) {
       const merged = mergeRemoteUsersPreservingLocalSecrets(data.users);
+      const serialized = JSON.stringify(merged);
+      lastConfirmedStoreSerialized.set('prp_users', serialized);
       isApplyingRemote = true;
       try {
-        localStorage.setItem('prp_users', JSON.stringify(merged));
+        writeStoreRaw('prp_users', serialized);
       } finally {
         isApplyingRemote = false;
       }
@@ -1128,44 +1135,71 @@ export async function saveUserViaBackend(userPayload) {
       users: Array.isArray(data.users) ? data.users : null,
     };
   };
-  try {
-    const first = await attemptSave();
-    if (!first.handled) {
-      await new Promise((r) => setTimeout(r, 350));
-      return await attemptSave();
-    }
-    return first;
-  } catch {
+  const retryDelays = [450, 950];
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
     try {
-      await new Promise((r) => setTimeout(r, 350));
-      return await attemptSave();
+      const res = await attemptSave();
+      const shouldRetryBusy = res.status === 503 && res.code !== 'MAINTENANCE_MODE';
+      if ((!res.handled || shouldRetryBusy) && attempt < retryDelays.length) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        continue;
+      }
+      return res;
     } catch {
-      return { handled: false, error: 'Gagal menghubungi server untuk menyimpan akun pengguna.' };
+      if (attempt < retryDelays.length) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        continue;
+      }
+      return { handled: false, error: 'Gagal menghubungi server untuk menyimpan akun pengguna. Silakan coba kembali.' };
     }
   }
+  return { handled: false, error: 'Gagal menyimpan akun pengguna ke server.' };
 }
 
 export async function deleteUserViaBackend(email) {
   const token = getAccessToken();
   if (!token || !email) return { handled: false };
-  try {
-    const res = await fetch(apiUrl(`/api/v1/users/${encodeURIComponent(String(email).toLowerCase())}`), {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'X-Client-Id': clientId,
-      },
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return { handled: false };
-    const data = await res.json();
-    if (res.ok && data?.ok) {
-      await bootstrapFromBackend().catch(() => undefined);
+  const retryDelays = [450, 950];
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+    try {
+      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(15000)
+        : undefined;
+      const res = await fetch(apiUrl(`/api/v1/users/${encodeURIComponent(String(email).toLowerCase())}`), {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Client-Id': clientId,
+          'X-Tab-Isolated': '1',
+        },
+        ...(signal ? { signal } : {}),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        if (attempt < retryDelays.length) {
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+          continue;
+        }
+        return { handled: false };
+      }
+      const data = await res.json();
+      if (res.status === 503 && data?.code !== 'MAINTENANCE_MODE' && attempt < retryDelays.length) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        continue;
+      }
+      if (res.ok && data?.ok) {
+        await bootstrapFromBackend({ force: true }).catch(() => undefined);
+      }
+      return { handled: true, ok: res.ok && data.ok, error: data.error };
+    } catch {
+      if (attempt < retryDelays.length) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        continue;
+      }
+      return { handled: false };
     }
-    return { handled: true, ok: res.ok && data.ok, error: data.error };
-  } catch {
-    return { handled: false };
   }
+  return { handled: false };
 }
 
 export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } = {}) {
@@ -1576,6 +1610,10 @@ async function runSingleFlush({ keepalive = false } = {}) {
     try {
       const raw = readStoreRaw(key);
       if (raw !== null) {
+        // Lewati store yang isinya identik dengan snapshot terakhir yang sudah dikonfirmasi server agar tidak memicu transaksi lock sia-sia
+        if (lastConfirmedStoreSerialized.has(key) && lastConfirmedStoreSerialized.get(key) === raw) {
+          continue;
+        }
         const parsed = JSON.parse(raw);
         if (key === 'prp_kpi_distribution_v1' && user.role !== 'superadmin_prp') {
           storesPayload[key] = scopeKpiDistributionForUser(parsed, user, { forPush: true });
@@ -1653,11 +1691,17 @@ async function runSingleFlush({ keepalive = false } = {}) {
       if (storesPayload.prp_kpi_distribution_v1 && user.role !== 'superadmin_prp') {
         recordPushedUnitEvidenceSnapshot(storesPayload.prp_kpi_distribution_v1, user);
       }
-      // Hanya perbarui lastRemoteMeta & timpa cache lokal apabila tidak ada mutasi lokal yang lebih baru saat request berjalan
-      if (data.ok && data.stores && pushGeneration === startedGen && pendingStoreKeys.size === 0) {
-        if (data.meta && typeof data.meta === 'object') {
-          lastRemoteMeta = { ...lastRemoteMeta, ...data.meta };
+      if (data.meta && typeof data.meta === 'object') {
+        lastRemoteMeta = { ...lastRemoteMeta, ...data.meta };
+      }
+      for (const pushedKey of Object.keys(storesPayload)) {
+        const curRaw = readStoreRaw(pushedKey);
+        if (curRaw !== null && !pendingStoreKeys.has(pushedKey)) {
+          lastConfirmedStoreSerialized.set(pushedKey, curRaw);
         }
+      }
+      // Hanya timpa cache lokal apabila tidak ada mutasi lokal yang lebih baru saat request berjalan
+      if (data.ok && data.stores && pushGeneration === startedGen && pendingStoreKeys.size === 0) {
         applyRemoteStoresToLocal(data.stores, null, data.audit, {
           sourceRole: user.role,
           remoteMeta: data.meta || null,
@@ -1680,20 +1724,42 @@ async function runSingleFlush({ keepalive = false } = {}) {
       };
     }
     let errMsg = `Server merespons HTTP ${res.status}.`;
+    let errJson = null;
     if (contentType.includes('application/json')) {
       try {
-        const errJson = await res.json();
+        errJson = await res.json();
         if (errJson?.error) errMsg = errJson.error;
       } catch {
         // Abaikan
       }
+    }
+    if (res.status === 409 && errJson?.code === 'VERSION_CONFLICT') {
+      // Penulisan basi ditolak server (optimistic locking): segera serap state terbaru dari server agar tidak terjadi rollback
+      Object.keys(storesPayload).forEach((k) => {
+        pendingStoreKeys.delete(k);
+        inFlightPushKeys.delete(k);
+      });
+      if (errJson.meta && typeof errJson.meta === 'object') {
+        lastRemoteMeta = { ...lastRemoteMeta, ...errJson.meta };
+      }
+      if (errJson.stores && typeof errJson.stores === 'object') {
+        applyRemoteStoresToLocal(errJson.stores, null, errJson.audit || null, {
+          sourceRole: user.role,
+          remoteMeta: errJson.meta || null,
+        });
+      }
+      notifyRealtimeStatus({ syncPending: pendingStoreKeys.size > 0, lastSyncError: errMsg });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('prp-sync-error', { detail: { status: 409, code: 'VERSION_CONFLICT', message: errMsg, keys: Object.keys(storesPayload) } }));
+      }
+      return { outcome: 'conflict', ok: false, status: 409, code: 'VERSION_CONFLICT', error: errMsg };
     }
     if (res.status >= 500 || res.status === 429) {
       if (!activePushWasCancelled) {
         Object.keys(storesPayload).forEach((k) => pendingStoreKeys.add(k));
       }
       notifyRealtimeStatus({ syncPending: pendingStoreKeys.size > 0, lastSyncError: errMsg });
-      return { outcome: 'retry', ok: false, status: res.status, error: errMsg };
+      return { outcome: 'retry', ok: false, status: res.status, code: String(errJson?.code || ''), error: errMsg };
     }
     notifyRealtimeStatus({ syncPending: pendingStoreKeys.size > 0, lastSyncError: errMsg });
     if (typeof window !== 'undefined') {
@@ -1769,6 +1835,11 @@ async function flushPendingStorePush({ keepalive = false, targetGen = pushGenera
     pushInFlightPromise = null;
   }
   if (result?.outcome === 'retry' || result?.outcome === 'timeout') {
+    // Jika terjadi antrean lock sesaat (503 STORAGE_LOCK_BUSY), coba ulang otomatis 1x cepat agar aksi pengguna langsung tersimpan
+    if (result.outcome === 'retry' && result.status === 503 && result.code !== 'MAINTENANCE_MODE' && depth === 0 && pendingStoreKeys.size > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      return flushPendingStorePush({ keepalive, targetGen, depth: depth + 1 });
+    }
     if (result.outcome === 'retry') scheduleBackedOffPushRetry();
     return result;
   }
@@ -1987,37 +2058,75 @@ export async function sendRealtimeBroadcast(payload, senderUser) {
 
   if (token && typeof fetch === 'function') {
     broadcastFetchSeq += 1;
-    const res = await fetch(apiUrl('/api/v1/broadcasts'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        'X-Tab-Isolated': '1',
-      },
-      body: JSON.stringify(cleanPayload),
-    });
-    const contentType = res.headers.get('content-type') || '';
-    const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : {};
-    if (!res.ok || !data?.ok || !data?.broadcast) {
-      throw new Error(data?.error || `Gagal mengirim siaran ke server pusat (HTTP ${res.status}).`);
-    }
-    const authoritativeList = Array.isArray(data.broadcasts)
-      ? data.broadcasts
-      : [data.broadcast, ...readLocalBroadcastsCache().filter((b) => b.id !== data.broadcast.id)];
-    saveLocalBroadcastsCache(authoritativeList, true);
-    if (broadcastChannel) {
+    const retryDelays = [450, 950];
+    let lastError = 'Gagal mengirim siaran ke server pusat.';
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
       try {
-        broadcastChannel.postMessage({
-          type: 'broadcast:published',
-          originClientId: clientId,
-          broadcast: data.broadcast,
-          at: new Date().toISOString(),
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(15000)
+          : undefined;
+        const res = await fetch(apiUrl('/api/v1/broadcasts'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            'X-Client-Id': clientId,
+            'X-Tab-Isolated': '1',
+          },
+          body: JSON.stringify({ ...cleanPayload, recordNotification: true }),
+          ...(signal ? { signal } : {}),
         });
-      } catch {
-        // Abaikan
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : {};
+        if (!res.ok || !data?.ok || !data?.broadcast) {
+          lastError = data?.error || `Gagal mengirim siaran ke server pusat (HTTP ${res.status}).`;
+          const isTransientBusy = res.status === 503 && data?.code !== 'MAINTENANCE_MODE';
+          if (isTransientBusy && attempt < retryDelays.length) {
+            await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+            continue;
+          }
+          throw new Error(lastError);
+        }
+        if (data.stores && typeof data.stores === 'object') {
+          applyRemoteStoresToLocal(data.stores, null, data.audit || null, {
+            sourceRole: senderUser.role,
+            remoteMeta: data.meta || null,
+          });
+        } else if (Array.isArray(data.audit) && data.audit.length > 0) {
+          applyRemoteStoresToLocal({}, null, data.audit);
+        }
+        const authoritativeList = Array.isArray(data.broadcasts)
+          ? data.broadcasts
+          : [data.broadcast, ...readLocalBroadcastsCache().filter((b) => b.id !== data.broadcast.id)];
+        saveLocalBroadcastsCache(authoritativeList, true);
+        if (broadcastChannel) {
+          try {
+            broadcastChannel.postMessage({
+              type: 'broadcast:published',
+              originClientId: clientId,
+              broadcast: data.broadcast,
+              at: new Date().toISOString(),
+            });
+          } catch {
+            // Abaikan
+          }
+        }
+        return data.broadcast;
+      } catch (err) {
+        const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+        lastError = isTimeout
+          ? 'Waktu tunggu pengiriman siaran habis. Silakan coba kembali.'
+          : (err?.message || lastError);
+        if (isTimeout && attempt < retryDelays.length) {
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+          continue;
+        }
+        if (attempt >= retryDelays.length || !isTimeout) {
+          throw new Error(lastError);
+        }
       }
     }
-    return data.broadcast;
+    throw new Error(lastError);
   }
 
   const fallbackBroadcast = {
@@ -2131,33 +2240,50 @@ export async function stopRealtimeBroadcast(broadcastId, user) {
   const token = getAccessToken();
   let serverRemaining = null;
   if (token && typeof fetch === 'function') {
-    try {
-      const res = await fetch(apiUrl(`/api/v1/broadcasts/${encodeURIComponent(broadcastId)}`), {
-        method: 'DELETE',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'X-Tab-Isolated': '1',
-        },
-      });
-      const ct = res.headers.get('content-type') || '';
-      const data = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
-      if (!res.ok && res.status !== 404) {
-        return {
-          ok: false,
-          error: data?.error || `Gagal menghentikan siaran di server (HTTP ${res.status}).`,
-        };
+    const retryDelays = [450, 900];
+    let stoppedOnServer = false;
+    let stopError = 'Koneksi ke server terganggu saat menghentikan siaran. Silakan coba lagi.';
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      try {
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(15000)
+          : undefined;
+        const res = await fetch(apiUrl(`/api/v1/broadcasts/${encodeURIComponent(broadcastId)}`), {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-Tab-Isolated': '1',
+          },
+          ...(signal ? { signal } : {}),
+        });
+        const ct = res.headers.get('content-type') || '';
+        const data = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+        if (!res.ok && res.status !== 404) {
+          stopError = data?.error || `Gagal menghentikan siaran di server (HTTP ${res.status}).`;
+          if (res.status === 503 && data?.code !== 'MAINTENANCE_MODE' && attempt < retryDelays.length) {
+            await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+            continue;
+          }
+          return { ok: false, error: stopError };
+        }
+        if (Array.isArray(data?.audit) && data.audit.length > 0) {
+          applyRemoteStoresToLocal({}, null, data.audit);
+        }
+        if (Array.isArray(data?.broadcasts)) {
+          serverRemaining = data.broadcasts;
+        }
+        stoppedOnServer = true;
+        break;
+      } catch {
+        if (attempt < retryDelays.length) {
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+          continue;
+        }
+        return { ok: false, error: stopError };
       }
-      if (Array.isArray(data?.audit) && data.audit.length > 0) {
-        applyRemoteStoresToLocal({}, null, data.audit);
-      }
-      if (Array.isArray(data?.broadcasts)) {
-        serverRemaining = data.broadcasts;
-      }
-    } catch {
-      return {
-        ok: false,
-        error: 'Koneksi ke server terganggu saat menghentikan siaran. Silakan coba lagi.',
-      };
+    }
+    if (!stoppedOnServer) {
+      return { ok: false, error: stopError };
     }
   }
   recordStoppedBroadcastId(broadcastId);
@@ -2262,7 +2388,13 @@ export function connectRealtimeEngine() {
     });
     window.addEventListener('prp-admin-updated', (event) => {
       if (!isApplyingRemote && !event?.detail?.localOnly) {
-        queueStorePush(['prp_periods', 'prp_system_config', 'prp_organization', 'prp_users']);
+        const defaultAdminKeys = ['prp_periods', 'prp_system_config', 'prp_organization', 'prp_users'];
+        const requestedKeys = Array.isArray(event?.detail?.keys) && event.detail.keys.length > 0
+          ? event.detail.keys.filter((k) => defaultAdminKeys.includes(k))
+          : defaultAdminKeys;
+        if (requestedKeys.length > 0) {
+          queueStorePush(requestedKeys);
+        }
       }
     });
   }
@@ -2468,7 +2600,23 @@ export function connectRealtimeEngine() {
       try {
         const data = JSON.parse(event.data);
         if (Array.isArray(data?.broadcasts)) {
+          const prevIds = new Set(readLocalBroadcastsCache().map((b) => b?.id).filter(Boolean));
           saveLocalBroadcastsCache(data.broadcasts, false);
+          const user = getCurrentUserFromStorage();
+          const newestUnseen = data.broadcasts.find(
+            (b) => b?.id && !prevIds.has(b.id) && user && doesBroadcastTargetUserClient(b, user),
+          );
+          if (newestUnseen && String(newestUnseen.senderEmail || '').toLowerCase() !== String(user.email || '').toLowerCase()) {
+            window.dispatchEvent(new CustomEvent('prp-broadcast-incoming-toast', { detail: newestUnseen }));
+            dispatchOsNotification({
+              id: newestUnseen.id,
+              title: `Siaran Admin: ${newestUnseen.title}`,
+              body: newestUnseen.message,
+              priority: newestUnseen.priority || 'IMPORTANT',
+              url: newestUnseen.actionUrl || '/internal',
+              actionLabel: newestUnseen.actionLabel || 'Buka Lembar Kerja',
+            });
+          }
         }
       } catch {
         // Abaikan

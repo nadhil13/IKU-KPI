@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Check, Database, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
-import { readSystemConfig, saveSystemConfig } from '../adminStore';
+import { readSystemConfig, saveSystemConfig, notifyAdminUpdated } from '../adminStore';
+import { writeScopedJson } from '../../../lib/scopedStorage';
 import {
   fetchSystemDatabaseStatus,
   flushPendingStorePushNow,
@@ -118,6 +119,11 @@ export default function SystemSettings() {
       setConfig({ minimumPasswordLength: 8, ...savedLocal });
       const pushRes = await flushPendingStorePushNow();
       if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+        if (pushRes.outcome !== 'conflict') {
+          writeScopedJson('prp_system_config', previous);
+          notifyAdminUpdated({ localOnly: true, keys: ['prp_system_config'] });
+        }
+        setConfig({ minimumPasswordLength: 8, ...readSystemConfig() });
         setFeedback({
           type: 'error',
           text: pushRes.error || 'Gagal mengonfirmasi penyimpanan kebijakan sistem ke server pusat. Silakan coba simpan ulang.',

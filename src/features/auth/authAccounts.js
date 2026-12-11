@@ -1,3 +1,5 @@
+import { readScopedJson } from '../../lib/scopedStorage.js';
+
 // Direktori akun resmi khusus portal Key Performance Indicator (KPI) PERFORMA ITPLN.
 // Akun Admin dan akun Unit Kerja PRP dipisahkan menjadi dua entitas berbeda tanpa otoritas ganda.
 export const MOCK_ACCOUNTS = [
@@ -453,7 +455,7 @@ export const MOCK_ACCOUNTS = [
 
 export const getStoredUsers = () => {
   try {
-    const stored = JSON.parse(localStorage.getItem('prp_users') || '[]');
+    const stored = readScopedJson('prp_users', []);
     return Array.isArray(stored) ? stored : [];
   } catch {
     return [];

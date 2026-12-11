@@ -40,6 +40,7 @@ import {
 import { KPI_SECTIONS_CONFIG } from '../../kpi/kpiTemplateConfig';
 import {
   ensureDefaultKpiDistribution,
+  formatPeriodDisplayName,
   getFormForPeriod,
   listKpiPeriodsWithStatus,
   readIntegratedKpiBoard,
@@ -169,7 +170,9 @@ export default function AdminPRPDashboard({ executiveOnly = false } = {}) {
   const kpiApproved = selectedPeriodSubmissions.filter((record) => record.status === 'APPROVED' || record.status === 'LOCKED').length;
   const active = users.filter((user) => user.status === 'Aktif').length;
   const sysConfig = readSystemConfig();
-  const activePeriodLabel = defaultActivePeriodId;
+  const selectedPeriodDisplay = formatPeriodDisplayName(selectedPeriodMeta, selectedPeriodId);
+  const activePeriodObj = kpiPeriods.find((p) => p.isOpenForInput || p.status === 'Active') || kpiPeriods[0];
+  const activePeriodLabel = formatPeriodDisplayName(activePeriodObj, defaultActivePeriodId);
 
   const execDashboard = useMemo(() => {
     void tick;
@@ -975,7 +978,7 @@ export default function AdminPRPDashboard({ executiveOnly = false } = {}) {
               try {
                 const res = await downloadKpiExcelViaBackend({
                   period: selectedPeriodId,
-                  title: `Laporan Eksekutif KPI ITPLN Periode ${selectedPeriodId}`,
+                  title: `Laporan Eksekutif KPI ITPLN - ${selectedPeriodDisplay}`,
                   unitLabel: 'Rekapitulasi Konsolidasi Admin',
                   scopeLabel: 'Rekapitulasi Konsolidasi Admin',
                   sections: execDashboard.sections,
@@ -1013,7 +1016,7 @@ export default function AdminPRPDashboard({ executiveOnly = false } = {}) {
               try {
                 const res = await downloadKpiPdfViaBackend({
                   period: selectedPeriodId,
-                  title: `Laporan Eksekutif KPI ITPLN - Periode ${selectedPeriodId}`,
+                  title: `Laporan Eksekutif KPI ITPLN - ${selectedPeriodDisplay}`,
                   unitLabel: 'Rekapitulasi Konsolidasi Admin',
                   scopeLabel: 'Rekapitulasi Konsolidasi Admin',
                   sections: execDashboard.sections,
@@ -1117,9 +1120,10 @@ export default function AdminPRPDashboard({ executiveOnly = false } = {}) {
                 {kpiPeriods.map((p) => {
                   const pid = p.id || p.year;
                   const openFlag = Boolean(p.isOpenForInput ?? p.inputOpen ?? p.status === 'Active');
+                  const statusLabel = p.status === 'Draft' ? 'Draft' : (openFlag ? 'Aktif' : 'Historis');
                   return (
                     <option key={pid} value={pid}>
-                      {p.label || `Periode ${pid}`} ({openFlag ? 'Aktif' : 'Historis'})
+                      {formatPeriodDisplayName(p, pid)} ({statusLabel})
                     </option>
                   );
                 })}

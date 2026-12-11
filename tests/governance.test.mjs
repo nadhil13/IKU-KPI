@@ -4,7 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { MOCK_ACCOUNTS } from '../src/features/auth/authAccounts.js';
 
 const moduleUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-const adminUrl = moduleUrl(await readFile(new URL('../src/features/internal/adminStore.js', import.meta.url), 'utf8'));
+const scopedStorageUrl = new URL('../src/lib/scopedStorage.js', import.meta.url).href;
+const adminSource = (await readFile(new URL('../src/features/internal/adminStore.js', import.meta.url), 'utf8'))
+  .replace(/['"]\.\.\/\.\.\/lib\/scopedStorage(?:\.js)?['"]/g, JSON.stringify(scopedStorageUrl));
+const adminUrl = moduleUrl(adminSource);
 const admin = await import(adminUrl);
 const apiConfigUrl = new URL('../src/lib/apiConfig.js', import.meta.url).href;
 const sessionIsoSource = (await readFile(new URL('../src/lib/sessionIsolation.js', import.meta.url), 'utf8'))
@@ -38,7 +41,11 @@ beforeEach(() => {
 test('organization persists independently and writes actor-attributed audit/events', () => {
   assert.deepEqual(admin.readOrganization(), { units: [], faculties: [], bureaus: [], teams: [] });
   let events = 0;
-  window.addEventListener('prp-admin-updated', () => events++);
+  let lastEventDetail = null;
+  window.addEventListener('prp-admin-updated', (evt) => {
+    events++;
+    lastEventDetail = evt?.detail || null;
+  });
   const organization = { units: ['Unit A'], faculties: ['Faculty A'], bureaus: ['Bureau A'], teams: ['Team A'] };
   assert.deepEqual(admin.saveOrganization(organization, adminActor.email), organization);
   organization.units.push('Not saved');
@@ -47,7 +54,8 @@ test('organization persists independently and writes actor-attributed audit/even
   assert.equal(entry.action, 'STRUKTUR_ORGANISASI');
   assert.equal(entry.actor, adminActor.email);
   assert.ok(Number.isFinite(Date.parse(entry.at)));
-  assert.equal(events, 2);
+  assert.equal(events, 1);
+  assert.deepEqual(lastEventDetail?.keys, ['prp_organization']);
   for (let i = 0; i < 501; i++) admin.writeAudit('TEST', String(i), unitActor.email);
   assert.equal(admin.readAudit().length, 500);
   assert.equal(admin.readAudit()[0].detail, '500');

@@ -11,6 +11,7 @@ import { prefersReducedMotion, runArchitecturalMotion } from '../../../lib/smoot
 import { normalizePicCodes, readMasterPicCatalog } from '../../kpi/kpiSchema';
 import { syncActiveKpiFormUnits } from '../../kpi/kpiWorkflowStore';
 import { deleteUserViaBackend, flushPendingStorePushNow, getAccessToken, saveUserViaBackend } from '../../../lib/realtimeSync';
+import { writeScopedJson } from '../../../lib/scopedStorage';
 import { generateTemporaryPassword, minimumPasswordLength, notifyAdminUpdated, readAudit, readOrganization, resetUserPassword, saveOrganization, writeAudit } from '../adminStore';
 import './Users.css';
 
@@ -226,9 +227,9 @@ export default function Users() {
 
   const persist = (next, { skipPushFlush = false } = {}) => {
     setUsers(next);
-    localStorage.setItem('prp_users', JSON.stringify(next));
-    syncActiveKpiFormUnits();
-    notifyAdminUpdated();
+    writeScopedJson('prp_users', next);
+    syncActiveKpiFormUnits({ silent: skipPushFlush });
+    notifyAdminUpdated({ localOnly: skipPushFlush, keys: ['prp_users'] });
     if (!skipPushFlush) {
       flushPendingStorePushNow().catch(() => undefined);
     }
@@ -511,7 +512,7 @@ export default function Users() {
       if (serverRes.handled && serverRes.ok) {
         resetUserPassword(target, currentUser?.email, { localOnly: true, temporaryPasswordOverride: temporaryPassword });
       } else {
-        localStorage.setItem('prp_users', JSON.stringify(readUsers()));
+        writeScopedJson('prp_users', readUsers());
         resetUserPassword(target, currentUser?.email, { localOnly: false, temporaryPasswordOverride: temporaryPassword });
       }
       setUsers(readUsers());

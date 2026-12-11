@@ -2,6 +2,13 @@
 import { MOCK_ACCOUNTS } from '../auth/authAccounts';
 import { apiUrl } from '../../lib/apiConfig';
 import {
+  readScopedJson,
+  readScopedRaw,
+  removeScopedRaw,
+  writeScopedJson,
+  writeScopedRaw,
+} from '../../lib/scopedStorage.js';
+import {
   createId,
   normalizeKpiSections,
   normalizeKpiTableConfig,
@@ -40,14 +47,7 @@ export const ALLOWED_EVIDENCE_MIME_TYPES = Object.freeze([
   'image/webp',
 ]);
 
-const read = (key, fallback) => {
-  try {
-    if (typeof localStorage === 'undefined') return fallback;
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
-  } catch {
-    return fallback;
-  }
-};
+const read = (key, fallback) => readScopedJson(key, fallback);
 
 const SCOPED_SESSION_PREFIX = 'performa_scoped_';
 const BOOTSTRAP_DONE_KEY = 'performa_bootstrap_done_v1';
@@ -249,17 +249,6 @@ export function clearPendingDeferredEmails() {
   deferredEmailQueue.length = 0;
 }
 
-const readNotifScopedRaw = (key) => {
-  try {
-    if (shouldUseTabScopedStorage()) {
-      return sessionStorage.getItem(`${SCOPED_SESSION_PREFIX}${key}`);
-    }
-    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
-};
-
 const readNotifScopedJson = (key, fallback) => readScopedStore(key, fallback);
 
 const writeNotifScopedJson = (key, value) => {
@@ -272,15 +261,13 @@ const writeNotifScopedJson = (key, value) => {
 
 export function captureWorkflowMutationSnapshot() {
   try {
-    const useScoped = shouldUseTabScopedStorage();
     return {
-      useScoped,
-      workflowRaw: useScoped
-        ? sessionStorage.getItem(`${SCOPED_SESSION_PREFIX}${KEY}`)
-        : (typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null),
-      notifRaw: readNotifScopedRaw(NOTIF_KEY),
-      outboxRaw: readNotifScopedRaw(EMAIL_OUTBOX_KEY),
-      auditRaw: typeof localStorage !== 'undefined' ? localStorage.getItem('prp_audit') : null,
+      workflowRaw: readScopedRaw(KEY, { fallbackLocal: false }),
+      notifRaw: readScopedRaw(NOTIF_KEY, { fallbackLocal: false }),
+      outboxRaw: readScopedRaw(EMAIL_OUTBOX_KEY, { fallbackLocal: false }),
+      auditRaw: readScopedRaw('prp_audit', { fallbackLocal: false }),
+      periodsRaw: readScopedRaw('prp_periods'),
+      kpiConfigRaw: readScopedRaw('prp_kpi_config'),
     };
   } catch {
     return null;
@@ -290,28 +277,24 @@ export function captureWorkflowMutationSnapshot() {
 export function restoreWorkflowMutationSnapshot(snapshot) {
   if (!snapshot) return;
   try {
-    if (snapshot.useScoped && typeof sessionStorage !== 'undefined') {
-      if (snapshot.workflowRaw === null) sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}${KEY}`);
-      else sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${KEY}`, snapshot.workflowRaw);
-      if (snapshot.notifRaw === null) sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}${NOTIF_KEY}`);
-      else sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${NOTIF_KEY}`, snapshot.notifRaw);
-      if (snapshot.outboxRaw === null) sessionStorage.removeItem(`${SCOPED_SESSION_PREFIX}${EMAIL_OUTBOX_KEY}`);
-      else sessionStorage.setItem(`${SCOPED_SESSION_PREFIX}${EMAIL_OUTBOX_KEY}`, snapshot.outboxRaw);
-    } else if (typeof localStorage !== 'undefined') {
-      if (snapshot.workflowRaw === null) localStorage.removeItem(KEY);
-      else localStorage.setItem(KEY, snapshot.workflowRaw);
-      if (snapshot.notifRaw === null) localStorage.removeItem(NOTIF_KEY);
-      else localStorage.setItem(NOTIF_KEY, snapshot.notifRaw);
-      if (snapshot.outboxRaw === null) localStorage.removeItem(EMAIL_OUTBOX_KEY);
-      else localStorage.setItem(EMAIL_OUTBOX_KEY, snapshot.outboxRaw);
+    const restoreOne = (key, raw) => {
+      if (raw === null || raw === undefined) removeScopedRaw(key);
+      else writeScopedRaw(key, raw);
+    };
+    restoreOne(KEY, snapshot.workflowRaw);
+    restoreOne(NOTIF_KEY, snapshot.notifRaw);
+    restoreOne(EMAIL_OUTBOX_KEY, snapshot.outboxRaw);
+    restoreOne('prp_audit', snapshot.auditRaw);
+    if (Object.prototype.hasOwnProperty.call(snapshot, 'periodsRaw')) {
+      restoreOne('prp_periods', snapshot.periodsRaw);
     }
-    if (typeof localStorage !== 'undefined') {
-      if (snapshot.auditRaw === null) localStorage.removeItem('prp_audit');
-      else localStorage.setItem('prp_audit', snapshot.auditRaw);
+    if (Object.prototype.hasOwnProperty.call(snapshot, 'kpiConfigRaw')) {
+      restoreOne('prp_kpi_config', snapshot.kpiConfigRaw);
     }
     if (typeof window !== 'undefined') {
       // Beri tahu seluruh komponen (termasuk Daftar Pertama / AllSubmissionsTable) agar serentak kembali ke snapshot tanpa memicu push ulang
       window.dispatchEvent(new CustomEvent('prp-kpi-workflow-updated', { detail: { localOnly: true } }));
+      window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: true } }));
     }
   } catch {
     // Abaikan kesalahan pemulihan storage
@@ -1326,12 +1309,12 @@ const write = (state, options = {}) => {
       // Abaikan bila kuota penyimpanan browser tetap penuh pada operasi latar belakang
     }
   }
-  if (!options.skipAudit && options.auditEntry && typeof localStorage !== 'undefined') {
+  if (!options.skipAudit && options.auditEntry) {
     const entries = read('prp_audit', []);
     try {
-      localStorage.setItem(
+      writeScopedJson(
         'prp_audit',
-        JSON.stringify([
+        [
           {
             id: createId('audit'),
             action: options.auditEntry.action || 'KPI_WORKFLOW',
@@ -1340,7 +1323,7 @@ const write = (state, options = {}) => {
             at: options.auditEntry.at || new Date().toISOString(),
           },
           ...(Array.isArray(entries) ? entries : []),
-        ].slice(0, 500)),
+        ].slice(0, 500),
       );
     } catch {
       // Abaikan kegagalan kuota pada log audit lokal
@@ -1560,10 +1543,10 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
     });
   }
 
+  const statusRank = (s) => (s === 'Active' ? 2 : (s === 'Draft' ? 1 : 0));
   return [...byKey.values()].sort((a, b) => {
-    const aActive = a.status === 'Active' ? 1 : 0;
-    const bActive = b.status === 'Active' ? 1 : 0;
-    if (aActive !== bActive) return bActive - aActive;
+    const rankDiff = statusRank(b.status) - statusRank(a.status);
+    if (rankDiff !== 0) return rankDiff;
     const aOpen = a.inputOpen ? 1 : 0;
     const bOpen = b.inputOpen ? 1 : 0;
     if (aOpen !== bOpen) return bOpen - aOpen;
@@ -1850,7 +1833,8 @@ export function syncPeriodMasterTable(sections, {
     nextForms = [...state.forms, syncedForm];
   }
 
-  if (typeof localStorage !== 'undefined') {
+  let resolvedNextStatus = openPeriod ? 'Active' : 'Draft';
+  if (typeof localStorage !== 'undefined' || typeof sessionStorage !== 'undefined') {
     const rawPeriods = read('prp_periods', []);
     const list = Array.isArray(rawPeriods) ? [...rawPeriods] : [];
     const periodIdx = list.findIndex(
@@ -1858,19 +1842,21 @@ export function syncPeriodMasterTable(sections, {
         || String(p.id).toLowerCase() === targetPeriod.toLowerCase()
         || String(p.label || '').toLowerCase() === targetPeriod.toLowerCase(),
     );
+    // Periode baru buatan Desainer dengan openPeriod=false selalu mulai sebagai Draft (bukan Archived)
+    resolvedNextStatus = openPeriod ? 'Active' : (periodIdx >= 0 ? (list[periodIdx].status || 'Draft') : 'Draft');
     const nextPeriodRecord = {
       id: periodIdx >= 0 ? list[periodIdx].id : resolvedPeriodId,
       label: periodIdx >= 0 ? list[periodIdx].label : resolvedPeriodLabel,
       start: periodIdx >= 0 && list[periodIdx].start ? list[periodIdx].start : `${targetYear}-01-01`,
       end: periodIdx >= 0 && list[periodIdx].end ? list[periodIdx].end : `${targetYear}-12-31`,
-      status: openPeriod ? 'Active' : (periodIdx >= 0 ? list[periodIdx].status : 'Archived'),
+      status: resolvedNextStatus,
       inputOpen: Boolean(openPeriod),
       syncedAt: new Date().toISOString(),
       structureRevision: syncedForm.structureRevision,
     };
     const updatedPeriods = list.map((p, idx) => {
       if (idx === periodIdx) return { ...p, ...nextPeriodRecord };
-      if (lockPreviousPeriods && openPeriod) {
+      if (lockPreviousPeriods && openPeriod && p.status === 'Active') {
         return { ...p, status: 'Archived', inputOpen: false };
       }
       return p;
@@ -1878,7 +1864,10 @@ export function syncPeriodMasterTable(sections, {
     if (periodIdx < 0) {
       updatedPeriods.unshift(nextPeriodRecord);
     }
-    localStorage.setItem('prp_periods', JSON.stringify(updatedPeriods));
+    writeScopedJson('prp_periods', updatedPeriods);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: false, keys: ['prp_periods'] } }));
+    }
   }
 
   write(
@@ -1905,11 +1894,11 @@ export function syncPeriodMasterTable(sections, {
     kind: 'STRUCTURE_SYNC',
     title: `Master Tabel KPI Periode ${resolvedPeriodLabel} Disinkronkan`,
     message: note
-      || `Admin PRP telah menyinkronkan struktur Master Tabel KPI untuk periode ${resolvedPeriodLabel} (${openPeriod ? 'Status: AKTIF / Terbuka untuk Diisi' : 'Status: TERKUNCI / Arsip'}). Data historis periode sebelumnya tetap tersimpan utuh.`,
+      || `Admin PRP telah menyinkronkan struktur Master Tabel KPI untuk periode ${resolvedPeriodLabel} (${openPeriod ? 'Status: AKTIF / Terbuka untuk Diisi' : resolvedNextStatus === 'Draft' ? 'Status: DRAFT (Belum Diaktifkan)' : 'Status: TERKUNCI / Arsip'}). Data historis periode sebelumnya tetap tersimpan utuh.`,
     targetType: 'ALL',
     actionUrl: `/internal/kpi?period=${encodeURIComponent(targetYear)}`,
     actionLabel: `Buka Tabel Periode ${resolvedPeriodLabel}`,
-    meta: { formId: syncedForm.id, period: targetPeriod, periodLabel: resolvedPeriodLabel, openPeriod },
+    meta: { formId: syncedForm.id, period: targetPeriod, periodLabel: resolvedPeriodLabel, openPeriod, status: resolvedNextStatus },
     actor,
   });
 
@@ -2081,7 +2070,15 @@ export function ensureDefaultKpiDistribution(defaultSections, period = String(ne
   return form;
 }
 
-export function distributeKpiForm(sections, { period = String(new Date().getFullYear()), periodId = '', periodLabel = '', actor, tableConfig = null, syncPeriodRegistry = false } = {}) {
+export function distributeKpiForm(sections, {
+  period = String(new Date().getFullYear()),
+  periodId = '',
+  periodLabel = '',
+  actor,
+  tableConfig = null,
+  syncPeriodRegistry = false,
+  lockPreviousPeriods = true,
+} = {}) {
   maintenance();
   reviewer(actor);
   const normalized = normalizeKpiSections(sections);
@@ -2139,26 +2136,46 @@ export function distributeKpiForm(sections, { period = String(new Date().getFull
     nextForms = [...state.forms, form];
   }
 
-  if (syncPeriodRegistry && typeof localStorage !== 'undefined') {
+  if (syncPeriodRegistry && (typeof localStorage !== 'undefined' || typeof sessionStorage !== 'undefined')) {
     const rawPeriods = read('prp_periods', []);
     const list = Array.isArray(rawPeriods) ? [...rawPeriods] : [];
-    const existsInPeriods = list.some(
+    const nowIso = new Date().toISOString();
+    const matchedIdx = list.findIndex(
       (p) => String(p?.id || '').toLowerCase() === resolvedPeriodId.toLowerCase()
         || String(p?.id || '').toLowerCase() === cleanPeriod.toLowerCase()
-        || String(p?.label || '').toLowerCase() === cleanPeriod.toLowerCase(),
+        || String(p?.label || '').toLowerCase() === cleanPeriod.toLowerCase()
+        || String(p?.label || '').toLowerCase() === resolvedPeriodLabel.toLowerCase(),
     );
-    if (!existsInPeriods) {
-      list.unshift({
+    const updatedPeriods = list.map((p, idx) => {
+      if (idx === matchedIdx) {
+        return {
+          ...p,
+          status: 'Active',
+          inputOpen: true,
+          syncedAt: nowIso,
+          structureRevision: form.structureRevision,
+        };
+      }
+      if (lockPreviousPeriods && p?.status === 'Active') {
+        return { ...p, status: 'Archived', inputOpen: false };
+      }
+      return p;
+    });
+    if (matchedIdx < 0) {
+      updatedPeriods.unshift({
         id: resolvedPeriodId,
         label: resolvedPeriodLabel,
         start: `${targetYear}-01-01`,
         end: `${targetYear}-12-31`,
         status: 'Active',
         inputOpen: true,
-        syncedAt: new Date().toISOString(),
+        syncedAt: nowIso,
         structureRevision: form.structureRevision,
       });
-      localStorage.setItem('prp_periods', JSON.stringify(list));
+    }
+    writeScopedJson('prp_periods', updatedPeriods);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: false, keys: ['prp_periods'] } }));
     }
   }
 
@@ -4126,9 +4143,9 @@ function writeSpiAuditRecord(nextRecord, actor, auditDetail) {
 
   const entries = read('prp_audit', []);
   try {
-    localStorage.setItem(
+    writeScopedJson(
       'prp_audit',
-      JSON.stringify([
+      [
         {
           id: createId('audit'),
           action: 'SPI_AUDIT_REALTIME',
@@ -4137,7 +4154,7 @@ function writeSpiAuditRecord(nextRecord, actor, auditDetail) {
           at: nextRecord.updatedAt,
         },
         ...(Array.isArray(entries) ? entries : []),
-      ].slice(0, 500)),
+      ].slice(0, 500),
     );
   } catch {
     // Abaikan kegagalan kuota pada log audit lokal

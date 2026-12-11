@@ -24,6 +24,7 @@ import {
   buildMailtoHref,
 } from '../notificationStore';
 import {
+  getAccessToken,
   getActiveBroadcastsForUser,
   getManageableBroadcasts,
   fetchActiveBroadcastsViaBackend,
@@ -31,6 +32,7 @@ import {
   acknowledgeRealtimeBroadcast,
   stopRealtimeBroadcast,
   subscribeBroadcasts,
+  dispatchEmailAuditViaBackend,
 } from '../../../lib/realtimeSync';
 
 const PRIORITY_STYLES = {
@@ -359,7 +361,9 @@ export function BroadcastComposerModal({ open, onClose }) {
   const [actionLabel, setActionLabel] = useState('Buka Lembar Kerja');
   const [sendEmail, setSendEmail] = useState(true);
   const [feedback, setFeedback] = useState('');
+  const [feedbackTone, setFeedbackTone] = useState('info');
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const [stoppingId, setStoppingId] = useState(null);
   const [confirmStopId, setConfirmStopId] = useState(null);
   const titleInputRef = useRef(null);
@@ -424,6 +428,7 @@ export function BroadcastComposerModal({ open, onClose }) {
     setActionUrl(tpl.actionUrl);
     setActionLabel(tpl.actionLabel);
     setFeedback(`Template "${tpl.label}" diterapkan. Anda dapat menyesuaikan isi pesan sebelum mengirim.`);
+    setFeedbackTone('info');
   };
 
   const handleTargetTypeChange = (nextType) => {
@@ -436,16 +441,23 @@ export function BroadcastComposerModal({ open, onClose }) {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (sendingRef.current) return;
     if (!title.trim() || !message.trim()) {
       setFeedback('Judul dan isi pesan instruksi wajib diisi.');
+      setFeedbackTone('error');
       return;
     }
+    const cleanTitle = title.trim();
+    const cleanMessage = message.trim();
+    sendingRef.current = true;
     setSending(true);
+    setFeedback('');
+    setFeedbackTone('info');
     try {
       const created = await sendRealtimeBroadcast(
         {
-          title,
-          message,
+          title: cleanTitle,
+          message: cleanMessage,
           priority,
           targetType,
           targetValue,
@@ -454,30 +466,64 @@ export function BroadcastComposerModal({ open, onClose }) {
         },
         currentUser,
       );
-      pushRealtimeNotification({
-        kind: 'BROADCAST',
-        title,
-        message,
-        priority: priority === 'URGENT' ? 'URGENT' : 'INFO',
-        targetType,
-        targetValue,
-        actionUrl,
-        actionLabel,
-        actorName: currentUser?.name || 'Admin Sistem KPI',
-        actorEmail: currentUser?.email || 'admin@itpln.ac.id',
-        includeSuperadmin: false,
-        sendEmail,
-        emailSubject: `[SIARAN KPI ITPLN] ${title}`,
-        suppressOsNotification: true,
-      });
+      if (getAccessToken()) {
+        // Server sudah mencatat entri notifikasi siaran secara atomik dalam transaksi POST /api/v1/broadcasts.
+        // Pengiriman outbox audit email (bila dicentang) dijalankan di latar belakang agar tombol tidak terblokir.
+        if (sendEmail) {
+          const recipientEmails = allAccounts
+            .filter((acc) => {
+              if (!acc?.email || acc.email.toLowerCase() === String(currentUser?.email || '').toLowerCase()) return false;
+              if (targetType === 'ALL') return acc.role !== 'superadmin_prp' && acc.role !== 'pimpinan';
+              if (targetType === 'ROLE') return acc.role === targetValue || (acc.role === 'dual' && targetValue === 'kpi_only');
+              if (targetType === 'USER') return acc.email.toLowerCase() === String(targetValue || '').trim().toLowerCase();
+              if (targetType === 'PIC') {
+                const pics = (acc.picCodes || []).map((c) => String(c).toUpperCase());
+                return pics.includes(String(targetValue || '').trim().toUpperCase());
+              }
+              return false;
+            })
+            .map((acc) => acc.email.toLowerCase());
+          if (recipientEmails.length > 0) {
+            dispatchEmailAuditViaBackend({
+              id: `email_bc_${created.id}`,
+              kind: 'BROADCAST',
+              toEmails: recipientEmails,
+              recipientLabel: formatBroadcastTargetLabel(created),
+              subject: `[SIARAN KPI ITPLN] ${cleanTitle}`,
+              body: cleanMessage,
+              actionUrl,
+            }).catch(() => undefined);
+          }
+        }
+      } else {
+        pushRealtimeNotification({
+          kind: 'BROADCAST',
+          title: cleanTitle,
+          message: cleanMessage,
+          priority: priority === 'URGENT' ? 'URGENT' : 'INFO',
+          targetType,
+          targetValue,
+          actionUrl,
+          actionLabel,
+          actorName: currentUser?.name || 'Admin Sistem KPI',
+          actorEmail: currentUser?.email || 'admin@itpln.ac.id',
+          includeSuperadmin: false,
+          sendEmail,
+          emailSubject: `[SIARAN KPI ITPLN] ${cleanTitle}`,
+          suppressOsNotification: true,
+        });
+      }
       setTitle('');
       setMessage('');
+      setFeedbackTone('ok');
       setFeedback(
         `Siaran "${created.title}" berhasil dikirim secara realtime ke ${formatBroadcastTargetLabel(created)}${sendEmail ? ' dan tercatat pada Outbox Audit Email.' : '.'}`,
       );
     } catch (err) {
+      setFeedbackTone('error');
       setFeedback(err?.message || 'Gagal mengirim siaran ke server pusat. Silakan coba lagi.');
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };
@@ -821,7 +867,16 @@ export function BroadcastComposerModal({ open, onClose }) {
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
               {feedback ? (
-                <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#094E68' }}>{feedback}</span>
+                <span
+                  role={feedbackTone === 'error' ? 'alert' : 'status'}
+                  style={{
+                    fontSize: '0.76rem',
+                    fontWeight: 700,
+                    color: feedbackTone === 'error' ? '#B91C1C' : feedbackTone === 'ok' ? '#166534' : '#094E68',
+                  }}
+                >
+                  {feedback}
+                </span>
               ) : (
                 <span style={{ fontSize: '0.74rem', color: '#475569' }}>
                   Pesan akan langsung muncul secara realtime di layar akun penerima tanpa perlu muat ulang halaman.

@@ -5266,3 +5266,271 @@ test('Regresi Lock Cloud Sibuk & 503: Login tetap lolos saat write_lock padat, e
     try { fs.rmSync(tmpDirB, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
+
+test('Regresi Batch 11 (K1 anti-rollback 409 VERSION_CONFLICT, CAS remote persistence, PIC form distribusi, broadcast atomik, loginSummary, & sanitasi Periode 2092)', async () => {
+  const { default: http } = await import('node:http');
+  const {
+    resetRemoteSyncCache,
+    flushDatabaseToRemote,
+    syncFromRemoteIfNeeded,
+  } = await import('../backend/src/services/remotePersistence.js');
+
+  const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-b11-a-'));
+  const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-b11-b-'));
+  const kvStore = new Map();
+
+  const kvServer = http.createServer((req, res) => {
+    let bodyStr = '';
+    req.on('data', (chunk) => { bodyStr += chunk; });
+    req.on('end', () => {
+      const runCmd = (cmd) => {
+        const op = String(cmd[0] || '').toUpperCase();
+        const key = String(cmd[1] || '');
+        if (op === 'GET') return kvStore.has(key) ? kvStore.get(key) : null;
+        if (op === 'MGET') return cmd.slice(1).map((k) => (kvStore.has(String(k)) ? kvStore.get(String(k)) : null));
+        if (op === 'SET') {
+          const flags = cmd.slice(3).map((x) => String(x).toUpperCase());
+          if (flags.includes('NX') && kvStore.has(key)) return null;
+          kvStore.set(key, String(cmd[2] ?? ''));
+          return 'OK';
+        }
+        if (op === 'DEL') return kvStore.delete(key) ? 1 : 0;
+        if (op === 'EVAL') {
+          const script = String(cmd[1] || '');
+          const numKeys = Number(cmd[2] || 0);
+          if (numKeys === 3 && script.includes('REV_MISMATCH')) {
+            const lockKey = String(cmd[3] || '');
+            const revKey = String(cmd[4] || '');
+            const stateKey = String(cmd[5] || '');
+            const lockTok = String(cmd[6] || '');
+            const expRev = String(cmd[7] || '');
+            const snapVal = String(cmd[8] || '');
+            const nextRev = String(cmd[9] || '');
+            const curLock = kvStore.get(lockKey) || '';
+            if (lockTok && curLock !== lockTok) return 'LOCK_LOST';
+            const curRev = kvStore.get(revKey) || '';
+            if (expRev && curRev !== expRev) return `REV_MISMATCH:${curRev}`;
+            kvStore.set(stateKey, snapVal);
+            kvStore.set(revKey, nextRev);
+            return 'OK';
+          }
+          const targetKey = String(cmd[3] || '');
+          const expected = String(cmd[4] || '');
+          if (kvStore.get(targetKey) === expected) {
+            kvStore.delete(targetKey);
+            return 1;
+          }
+          return 0;
+        }
+        return 'OK';
+      };
+      try {
+        const parsed = JSON.parse(bodyStr);
+        if (req.url === '/pipeline' && Array.isArray(parsed)) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(parsed.map((c) => ({ result: runCmd(c) }))));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ result: runCmd(parsed) }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+    });
+  });
+
+  await new Promise((resolve) => kvServer.listen(0, '127.0.0.1', resolve));
+  const kvPort = kvServer.address().port;
+  const prevUrl = process.env.KV_REST_API_URL;
+  const prevTok = process.env.KV_REST_API_TOKEN;
+
+  try {
+    process.env.KV_REST_API_URL = `http://127.0.0.1:${kvPort}`;
+    process.env.KV_REST_API_TOKEN = 'batch11-secret';
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(path.join(tmpDirA, 'a.sqlite'));
+
+    // 1. Login Admin -> bootstrap -> buat periode baru QA11 + form distribusi secara persisten
+    const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'admin@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.json.accessToken;
+
+    const boot1 = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+    assert.equal(boot1.status, 200);
+    const basePeriodsVer = Number(boot1.json.meta?.prp_periods?.version || 1);
+    const baseWf = boot1.json.stores.prp_kpi_distribution_v1;
+    const baseWfVer = Number(boot1.json.meta?.prp_kpi_distribution_v1?.version || 1);
+
+    const qa11Form = {
+      id: 'form_qa11_2027',
+      version: 2,
+      periodId: 'QA11-2027',
+      period: '2027',
+      periodLabel: 'Periode Uji QA11',
+      structureRevision: 2,
+      sections: [
+        {
+          code: 'A',
+          title: 'Perspektif QA11',
+          totalWeight: 100,
+          isPenaltySection: false,
+          items: [
+            {
+              id: 'QA11_1',
+              no: '1',
+              indikator: 'Indikator QA11 PRP',
+              pics: ['PRP'],
+              bobot: 100,
+              targetNum: 100,
+              satuan: '%',
+              calcType: 'single_target',
+              subrows: [{ key: 'qa11_prp_v1', label: 'Realisasi' }],
+            },
+          ],
+        },
+      ],
+      units: [{ email: 'prp.unit@itpln.ac.id', name: 'PRP', picCodes: ['PRP'], role: 'kpi_only' }],
+      sentAt: new Date().toISOString(),
+    };
+    const nextPeriods = [
+      { id: 'QA11-2027', label: 'Periode Uji QA11', start: '2026-01-01', end: '2027-12-31', status: 'Active', inputOpen: true },
+      { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Archived', inputOpen: false },
+    ];
+
+    const pushQa11 = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        clientId: 'admin-tab-1',
+        expectedVersions: {
+          prp_periods: basePeriodsVer,
+          prp_kpi_distribution_v1: baseWfVer,
+        },
+        stores: {
+          prp_periods: nextPeriods,
+          prp_kpi_distribution_v1: {
+            ...baseWf,
+            activeFormId: qa11Form.id,
+            forms: [...(baseWf.forms || []), qa11Form],
+          },
+        },
+      },
+    });
+    assert.equal(pushQa11.status, 200, `Push QA11 gagal: ${JSON.stringify(pushQa11.json)}`);
+    const newPeriodsVer = Number(pushQa11.json.meta?.prp_periods?.version || 0);
+    assert.ok(newPeriodsVer > basePeriodsVer);
+
+    // 2. K1 Optimistic Locking: tab basi yang mencoba menimpa prp_periods dengan versi lama wajib ditolak 409 VERSION_CONFLICT
+    const staleOverwrite = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        clientId: 'admin-stale-tab',
+        expectedVersions: { prp_periods: basePeriodsVer },
+        stores: {
+          prp_periods: [
+            { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
+          ],
+        },
+      },
+    });
+    assert.equal(staleOverwrite.status, 409, 'Penulisan basi prp_periods wajib ditolak dengan 409 Conflict');
+    assert.equal(staleOverwrite.json.code, 'VERSION_CONFLICT');
+    assert.ok(staleOverwrite.json.stores?.prp_periods?.some((p) => p.id === 'QA11-2027'), 'Respons 409 wajib mengembalikan prp_periods server terbaru');
+
+    // 3. K1 Remote CAS Guard: flushDatabaseToRemote dengan expectedRev basi wajib ditolak conflict=true tanpa menimpa snapshot Redis
+    const curDb = getDatabase();
+    const casConflict = await flushDatabaseToRemote(curDb, { expectedRev: 'rev_stale_old_999', lockToken: '' });
+    assert.equal(casConflict.flushed, false);
+    assert.equal(casConflict.conflict, true, 'CAS Redis wajib menolak snapshot basi bila revisi remote sudah maju');
+
+    // 4. Kontainer B dingin: PIC PRP login -> wajib menerima QA11 Active + form QA11, DAN data Admin + audit + loginSummary tetap utuh
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(path.join(tmpDirB, 'b.sqlite'));
+    const prpLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'prp.unit@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(prpLogin.status, 200);
+    const prpToken = prpLogin.json.accessToken;
+
+    const prpBoot = await invokeApi('GET', '/api/v1/bootstrap', { token: prpToken });
+    assert.equal(prpBoot.status, 200);
+    assert.equal(prpBoot.json.stores.prp_periods.find((p) => p.id === 'QA11-2027')?.status, 'Active', 'PIC wajib melihat periode QA11 berstatus Active');
+    assert.ok(
+      prpBoot.json.stores.prp_kpi_distribution_v1.forms.some((f) => f.id === 'form_qa11_2027'),
+      'PIC wajib menerima formulir distribusi QA11 dari server',
+    );
+
+    // Audit & loginSummary di Admin wajib mencatat login Admin & PIC (>= 2 akun, tidak pernah 0)
+    const auditAfterLogins = await invokeApi('GET', '/api/v1/audit', { token: adminToken });
+    assert.equal(auditAfterLogins.status, 200);
+    assert.ok(auditAfterLogins.json.entries.length >= 2, 'Entri audit tidak boleh rollback ke 0 setelah PIC login');
+    const adminLoginRow = auditAfterLogins.json.loginSummary.find((u) => u.email === 'admin@itpln.ac.id');
+    const prpLoginRow = auditAfterLogins.json.loginSummary.find((u) => u.email === 'prp.unit@itpln.ac.id');
+    assert.ok(adminLoginRow?.lastLoginAt && adminLoginRow.loginCount >= 1, 'Rekap login Admin wajib tercatat >= 1');
+    assert.ok(prpLoginRow?.lastLoginAt && prpLoginRow.loginCount >= 1, 'Rekap login PIC PRP wajib tercatat >= 1');
+
+    // 5. Broadcast atomik: POST /api/v1/broadcasts sekaligus mencatat prp_notifications_v1 & terkirim ke PIC PRP
+    const bcRes = await invokeApi('POST', '/api/v1/broadcasts', {
+      token: adminToken,
+      body: {
+        title: 'Siaran Uji Batch 11',
+        message: 'Mohon segera cek formulir QA11.',
+        priority: 'IMPORTANT',
+        targetType: 'USER',
+        targetValue: 'prp.unit@itpln.ac.id',
+      },
+    });
+    assert.equal(bcRes.status, 201);
+    assert.ok(bcRes.json.stores?.prp_notifications_v1?.some((n) => n.kind === 'BROADCAST' && n.title === 'Siaran Uji Batch 11'));
+    const prpBcList = await invokeApi('GET', '/api/v1/broadcasts', { token: prpToken });
+    assert.equal(prpBcList.status, 200);
+    assert.ok(prpBcList.json.broadcasts.some((b) => b.title === 'Siaran Uji Batch 11'));
+
+    // 6. Sanitasi Judul Ekspor "Periode 2092": meskipun ID internal periode numerik '2092', PDF & Excel wajib menulis label kanonis, BUKAN "Periode 2092"
+    const latestBoot = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+    const latestPerVer = Number(latestBoot.json.meta?.prp_periods?.version || 1);
+    const pushOpaqueId = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        clientId: 'admin-opaque-period',
+        expectedVersions: { prp_periods: latestPerVer },
+        stores: {
+          prp_periods: [
+            { id: '2092', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
+          ],
+        },
+      },
+    });
+    assert.equal(pushOpaqueId.status, 200);
+
+    const pdf2092 = await invokeApi('POST', '/api/v1/reports/kpi/pdf', {
+      token: adminToken,
+      body: {
+        period: '2092',
+        title: 'Laporan Eksekutif KPI ITPLN - Periode 2092',
+      },
+    });
+    assert.equal(pdf2092.status, 200);
+    const pdfText = pdf2092.buffer.toString('latin1');
+    assert.equal(pdfText.includes('Periode 2092'), false, 'Dokumen PDF resmi tidak boleh menampilkan ID mentah "Periode 2092"');
+    assert.ok(pdfText.includes('Tahun Akademik 2025/2026'), 'Dokumen PDF resmi wajib menampilkan label periode kanonis');
+
+    const syncCheck = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+    assert.equal(syncCheck.synced, true);
+  } finally {
+    if (prevUrl === undefined) delete process.env.KV_REST_API_URL;
+    else process.env.KV_REST_API_URL = prevUrl;
+    if (prevTok === undefined) delete process.env.KV_REST_API_TOKEN;
+    else process.env.KV_REST_API_TOKEN = prevTok;
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(':memory:');
+    await new Promise((resolve) => kvServer.close(resolve));
+    try { fs.rmSync(tmpDirA, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(tmpDirB, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

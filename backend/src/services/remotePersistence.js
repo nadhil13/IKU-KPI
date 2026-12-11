@@ -14,6 +14,7 @@
  * - Setelah setiap mutasi berhasil di SQLite, perubahan langsung di-commit ke remote + revisi dinaikkan.
  */
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 
 const REMOTE_REV_KEY = 'performa:itpln:state_rev:v1';
 const REMOTE_STATE_KEY = 'performa:itpln:state_snapshot:v1';
@@ -234,19 +235,48 @@ function tursoFirstCell(result) {
   return row[0].type === 'null' ? null : (row[0].value ?? null);
 }
 
+const GZIP_SNAPSHOT_PREFIX = 'gz:';
+
+function encodeSnapshotPayload(snapshot) {
+  const json = JSON.stringify(snapshot);
+  // Kompresi gzip untuk payload >= 24 KB mengurangi ukuran unggah/unduh Redis hingga ~10x
+  if (json.length >= 24576) {
+    try {
+      const gz = zlib.gzipSync(Buffer.from(json, 'utf8'), { level: 6 });
+      const encoded = `${GZIP_SNAPSHOT_PREFIX}${gz.toString('base64')}`;
+      if (encoded.length < json.length) {
+        return encoded;
+      }
+    } catch {
+      // Fallback ke JSON mentah bila kompresi gagal
+    }
+  }
+  return json;
+}
+
+function decodeSnapshotPayload(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  if (raw.startsWith(GZIP_SNAPSHOT_PREFIX)) {
+    const buf = Buffer.from(raw.slice(GZIP_SNAPSHOT_PREFIX.length), 'base64');
+    const plain = zlib.gunzipSync(buf).toString('utf8');
+    return JSON.parse(plain);
+  }
+  return JSON.parse(raw);
+}
+
 async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '') {
   if (cfg.provider === 'remote-kv-synced') {
-    const rev = await kvCommand(cfg, ['GET', REMOTE_REV_KEY]);
+    const rev = await kvCommand(cfg, ['GET', REMOTE_REV_KEY], 5000);
     const remoteRev = rev ? String(rev) : '';
     if (!remoteRev) return { rev: '', snapshot: null, unchanged: false };
     if (onlyIfChangedFrom && remoteRev === onlyIfChangedFrom) {
       return { rev: remoteRev, snapshot: null, unchanged: true };
     }
-    const raw = await kvCommand(cfg, ['GET', REMOTE_STATE_KEY]);
+    const raw = await kvCommand(cfg, ['GET', REMOTE_STATE_KEY], 9000);
     if (!raw || typeof raw !== 'string') {
       return { rev: remoteRev, snapshot: null, unchanged: false };
     }
-    return { rev: remoteRev, snapshot: JSON.parse(raw), unchanged: false };
+    return { rev: remoteRev, snapshot: decodeSnapshotPayload(raw), unchanged: false };
   }
 
   await ensureTursoTables(cfg);
@@ -265,27 +295,91 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '') {
   if (!raw || typeof raw !== 'string') {
     return { rev: remoteRev, snapshot: null, unchanged: false };
   }
-  return { rev: remoteRev, snapshot: JSON.parse(raw), unchanged: false };
+  return { rev: remoteRev, snapshot: decodeSnapshotPayload(raw), unchanged: false };
 }
 
-async function writeRemoteRevAndSnapshot(cfg, rev, snapshot) {
-  const serialized = JSON.stringify(snapshot);
+async function writeRemoteRevAndSnapshot(cfg, rev, snapshot, { expectedRev = '', lockToken = '' } = {}) {
+  const serialized = encodeSnapshotPayload(snapshot);
   const nowIso = new Date().toISOString();
   if (cfg.provider === 'remote-kv-synced') {
+    // Compare-And-Swap (CAS) atomik di Redis: mencegah snapshot basi atau lease lock kedaluwarsa menimpa revisi lebih baru
+    if (expectedRev || lockToken) {
+      const luaCas = [
+        "local curLock = redis.call('GET', KEYS[1])",
+        "if ARGV[1] ~= '' and curLock ~= ARGV[1] then return 'LOCK_LOST' end",
+        "local curRev = redis.call('GET', KEYS[2]) or ''",
+        "if ARGV[2] ~= '' and curRev ~= ARGV[2] then return 'REV_MISMATCH:' .. curRev end",
+        "redis.call('SET', KEYS[3], ARGV[3])",
+        "redis.call('SET', KEYS[2], ARGV[4])",
+        "return 'OK'",
+      ].join('\n');
+      try {
+        const casResult = await kvCommand(
+          cfg,
+          ['EVAL', luaCas, '3', REMOTE_WRITE_LOCK_KEY, REMOTE_REV_KEY, REMOTE_STATE_KEY, String(lockToken || ''), String(expectedRev || ''), serialized, rev],
+          10000,
+        );
+        if (casResult === 'OK') {
+          return { ok: true };
+        }
+        if (casResult === 'LOCK_LOST' || String(casResult || '').startsWith('REV_MISMATCH:')) {
+          const err = new Error(
+            casResult === 'LOCK_LOST'
+              ? 'Kunci transaksi penyimpanan pusat telah kedaluwarsa sebelum commit selesai (penulisan basi dibatalkan).'
+              : 'Revisi penyimpanan pusat telah berubah oleh transaksi lain (penulisan basi dibatalkan).',
+          );
+          err.conflict = true;
+          err.casResult = String(casResult);
+          throw err;
+        }
+      } catch (err) {
+        if (err?.conflict) throw err;
+        // Fallback aman untuk server KV tanpa dukungan EVAL (mis. mock test): cek lock & rev sebelum pipeline SET
+        const checks = await kvPipeline(cfg, [
+          ['GET', REMOTE_WRITE_LOCK_KEY],
+          ['GET', REMOTE_REV_KEY],
+        ], 4000).catch(() => null);
+        if (Array.isArray(checks)) {
+          const curLock = String(checks[0] || '');
+          const curRev = String(checks[1] || '');
+          if (lockToken && curLock && curLock !== lockToken) {
+            const cErr = new Error('Kunci transaksi penyimpanan pusat diambil alih sesi lain (penulisan basi dibatalkan).');
+            cErr.conflict = true;
+            throw cErr;
+          }
+          if (expectedRev && curRev && curRev !== expectedRev) {
+            const cErr = new Error('Revisi penyimpanan pusat telah berubah oleh sesi lain (penulisan basi dibatalkan).');
+            cErr.conflict = true;
+            throw cErr;
+          }
+        }
+      }
+    }
     try {
       await kvPipeline(cfg, [
         ['SET', REMOTE_STATE_KEY, serialized],
         ['SET', REMOTE_REV_KEY, rev],
       ], 10000);
-      return;
+      return { ok: true };
     } catch {
       // Fallback ke dua perintah berurutan bila endpoint KV kustom/uji hanya melayani root POST
       await kvCommand(cfg, ['SET', REMOTE_STATE_KEY, serialized], 10000);
       await kvCommand(cfg, ['SET', REMOTE_REV_KEY, rev], 4000);
-      return;
+      return { ok: true };
     }
   }
   await ensureTursoTables(cfg);
+  if (expectedRev) {
+    const [curRevRes] = await tursoPipeline(cfg, [
+      { sql: `SELECT v FROM ${TURSO_META_TABLE} WHERE k = 'state_rev' LIMIT 1` },
+    ]);
+    const curRev = String(tursoFirstCell(curRevRes) || '');
+    if (curRev && curRev !== expectedRev) {
+      const cErr = new Error('Revisi basis data Turso telah berubah oleh sesi lain (penulisan basi dibatalkan).');
+      cErr.conflict = true;
+      throw cErr;
+    }
+  }
   await tursoPipeline(cfg, [
     {
       sql: `INSERT INTO ${TURSO_SNAP_TABLE} (id, rev, payload_json, updated_at) VALUES ('primary', ?, ?, ?)
@@ -298,9 +392,10 @@ async function writeRemoteRevAndSnapshot(cfg, rev, snapshot) {
       args: [rev, nowIso],
     },
   ]);
+  return { ok: true };
 }
 
-export async function acquireRemoteWriteLock({ ttlMs = 8000, waitTimeoutMs = 9500 } = {}) {
+export async function acquireRemoteWriteLock({ ttlMs = 15000, waitTimeoutMs = 9000 } = {}) {
   const releaseLocal = await acquireLocalMutationSlot();
   const cfg = getRemotePersistenceConfig();
   if (!cfg) {
@@ -308,8 +403,8 @@ export async function acquireRemoteWriteLock({ ttlMs = 8000, waitTimeoutMs = 950
   }
 
   const lockToken = `lock_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
-  const safeTtlMs = Math.max(3000, Number(ttlMs) || 8000);
-  const deadline = Date.now() + Math.max(1000, Number(waitTimeoutMs) || 9500);
+  const safeTtlMs = Math.max(4000, Number(ttlMs) || 15000);
+  const deadline = Date.now() + Math.max(1000, Number(waitTimeoutMs) || 9000);
 
   if (cfg.provider === 'remote-kv-synced') {
     let lastErr = '';
@@ -440,8 +535,26 @@ export async function isRemoteSessionHeartbeatAlive(jti) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !jti || cfg.provider !== 'remote-kv-synced') return null;
   try {
-    const val = await kvCommand(cfg, ['GET', `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`]);
+    const val = await kvCommand(cfg, ['GET', `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`], 3000);
     return Boolean(val);
+  } catch {
+    return null;
+  }
+}
+
+export async function checkRemoteSessionHeartbeatsBatch(jtis = []) {
+  const cfg = getRemotePersistenceConfig();
+  const list = [...new Set((Array.isArray(jtis) ? jtis : []).map((v) => String(v || '').trim()).filter(Boolean))];
+  if (!cfg || list.length === 0 || cfg.provider !== 'remote-kv-synced') return null;
+  try {
+    const keys = list.map((jti) => `${REMOTE_SESSION_HB_PREFIX}${jti}`);
+    const values = await kvCommand(cfg, ['MGET', ...keys], 3500);
+    if (!Array.isArray(values) || values.length !== list.length) return null;
+    const map = new Map();
+    list.forEach((jti, idx) => {
+      map.set(jti, Boolean(values[idx]));
+    });
+    return map;
   } catch {
     return null;
   }
@@ -546,11 +659,19 @@ export async function clearRemoteLoginFailures(email) {
 }
 
 export function exportOperationalSnapshot(db) {
+  // Pangkas hanya sesi yang tokennya sudah kedaluwarsa secara kriptografis (> 1 jam lalu)
+  // agar sesi aktif maupun sesi yang baru dicabut (revoked_at) tetap terjaga secara akurat.
+  const expiredCutoffSec = Math.floor(Date.now() / 1000) - 3600;
+  try {
+    db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(expiredCutoffSec);
+  } catch {
+    // Abaikan kegagalan pemangkasan sesi
+  }
   return {
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
     users: db.prepare('SELECT * FROM users').all(),
-    sessions: db.prepare('SELECT * FROM sessions').all(),
+    sessions: db.prepare('SELECT * FROM sessions WHERE expires_at >= ?').all(expiredCutoffSec),
     kv_store: db.prepare('SELECT * FROM kv_store').all(),
     broadcasts: db.prepare('SELECT * FROM broadcasts').all(),
     broadcast_acks: db.prepare('SELECT * FROM broadcast_acks').all(),
@@ -745,14 +866,17 @@ export async function syncFromRemoteIfNeeded(db, { force = false, insideWriteLoc
   return runPromise;
 }
 
-export async function flushDatabaseToRemote(db) {
+export async function flushDatabaseToRemote(db, { expectedRev = '', lockToken = '' } = {}) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !db) return { flushed: false, enabled: false };
   localWriteEpoch += 1;
   try {
     const nextRev = `rev_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
     const snapshot = exportOperationalSnapshot(db);
-    await writeRemoteRevAndSnapshot(cfg, nextRev, snapshot);
+    await writeRemoteRevAndSnapshot(cfg, nextRev, snapshot, {
+      expectedRev: expectedRev || lastSyncedRev || '',
+      lockToken: lockToken || '',
+    });
     lastSyncedRev = nextRev;
     lastSyncedAt = new Date().toISOString();
     lastSyncError = '';
@@ -761,7 +885,12 @@ export async function flushDatabaseToRemote(db) {
   } catch (err) {
     lastSyncedRev = '';
     lastSyncError = err?.message || 'Gagal menulis state ke remote persistence.';
-    return { flushed: false, enabled: true, error: lastSyncError };
+    return {
+      flushed: false,
+      enabled: true,
+      conflict: Boolean(err?.conflict),
+      error: lastSyncError,
+    };
   }
 }
 

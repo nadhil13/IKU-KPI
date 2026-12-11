@@ -382,7 +382,9 @@ export default function KPISubmissionInbox({
           // sebelum menampilkan galat agar mutasi yang sebenarnya sudah tersimpan tidak memunculkan banner keliru.
           const isAmbiguousTransport = pushRes?.outcome === 'timeout'
             || pushRes?.outcome === 'retry'
+            || pushRes?.outcome === 'conflict'
             || pushRes?.status === 0
+            || pushRes?.status === 409
             || pushRes?.status === 503;
           let confirmedOnServer = false;
           if (isAmbiguousTransport && typeof verifyCommitted === 'function') {

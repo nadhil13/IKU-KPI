@@ -39,6 +39,7 @@ import {
 } from '../../kpi/kpiSchema';
 import {
   ensureDefaultKpiDistribution,
+  formatPeriodDisplayName,
   getFormForPeriod,
   getUnitKpiForm,
   listKpiPeriodsWithStatus,
@@ -423,10 +424,16 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
   const [manualSelectedYear, setManualSelectedYear] = useState(
     () => activePeriod?.year || activePeriod?.id || '2026',
   );
+  const userManuallyPickedArchiveRef = useRef(false);
+  const prevActivePeriodKeyRef = useRef(String(activePeriod?.year || activePeriod?.id || ''));
   const selectedYear = matchedUrlYear || manualSelectedYear;
   const [kpiLiveMetrics, setKpiLiveMetrics] = useState(null);
 
   const handlePeriodChange = (nextPeriod) => {
+    const pickedMeta = periods.find(
+      (p) => String(p.year) === String(nextPeriod) || String(p.id) === String(nextPeriod),
+    );
+    userManuallyPickedArchiveRef.current = Boolean(pickedMeta && pickedMeta.status !== 'Active');
     setManualSelectedYear(nextPeriod);
     setSearchParams(
       (prev) => {
@@ -437,6 +444,40 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
       { replace: true },
     );
   };
+
+  // Saat Admin mengaktifkan periode baru secara realtime (via SSE/digest), alihkan tampilan PIC otomatis
+  // ke periode aktif terbaru apabila pengguna tidak sengaja membuka arsip lama.
+  useEffect(() => {
+    const currentActiveKey = String(activePeriod?.year || activePeriod?.id || '').trim();
+    if (!currentActiveKey) return;
+    const prevActiveKey = prevActivePeriodKeyRef.current;
+    if (prevActiveKey && prevActiveKey !== currentActiveKey) {
+      prevActivePeriodKeyRef.current = currentActiveKey;
+      const curSelectedMeta = periods.find(
+        (p) => String(p.year) === String(selectedYear) || String(p.id) === String(selectedYear),
+      );
+      const wasViewingPreviousActive = String(selectedYear) === prevActiveKey;
+      const shouldAutoFollow = wasViewingPreviousActive
+        || !userManuallyPickedArchiveRef.current
+        || !curSelectedMeta;
+      if (shouldAutoFollow) {
+        userManuallyPickedArchiveRef.current = false;
+        setManualSelectedYear(currentActiveKey);
+        if (urlPeriod) {
+          setSearchParams(
+            (prev) => {
+              const next = new URLSearchParams(prev);
+              next.set('period', currentActiveKey);
+              return next;
+            },
+            { replace: true },
+          );
+        }
+      }
+    } else if (!prevActiveKey) {
+      prevActivePeriodKeyRef.current = currentActiveKey;
+    }
+  }, [activePeriod?.id, activePeriod?.year, periods, selectedYear, urlPeriod, setSearchParams]);
 
   useEffect(() => {
     ensureDefaultKpiDistribution(KPI_SECTIONS_CONFIG, '2026', { silent: true });
@@ -1093,9 +1134,10 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                   onClick={async () => {
                     try {
                       const scope = currentUser?.unit || picLabel;
+                      const periodLabel = formatPeriodDisplayName(selectedPeriod, effectiveYear);
                       const res = await downloadKpiExcelViaBackend({
                         period: effectiveYear,
-                        title: `Laporan KPI Unit ${scope} Periode ${effectiveYear}`,
+                        title: `Laporan KPI Unit ${scope} - ${periodLabel}`,
                         unitLabel: scope,
                         scopeLabel: scope,
                         sections: unitAnalytics.sections,
@@ -1132,9 +1174,10 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                   onClick={async () => {
                     try {
                       const scope = currentUser?.unit || picLabel;
+                      const periodLabel = formatPeriodDisplayName(selectedPeriod, effectiveYear);
                       const res = await downloadKpiPdfViaBackend({
                         period: effectiveYear,
-                        title: `Laporan Evaluasi KPI Unit ${scope} - Periode ${effectiveYear}`,
+                        title: `Laporan Evaluasi KPI Unit ${scope} - ${periodLabel}`,
                         unitLabel: scope,
                         scopeLabel: scope,
                         sections: unitAnalytics.sections,

@@ -4,6 +4,7 @@
  */
 
 import { compileFormula, evaluateKpiFormula, validateKpiFormula } from './formulaEngine.js';
+import { readScopedJson, writeScopedJson } from '../../lib/scopedStorage.js';
 
 export const KPI_CONFIG_KEY = 'prp_kpi_config';
 export const KPI_DRAFT_KEY = 'prp_kpi_draft';
@@ -93,15 +94,7 @@ export const MASTER_KPI_PICS = Object.freeze([
 
 const CANONICAL_PIC_MAP = new Map(MASTER_KPI_PICS.map((entry) => [entry.code.toLowerCase(), entry.code]));
 
-const readJSON = (key, fallback) => {
-  try {
-    if (typeof localStorage === 'undefined') return fallback;
-    const value = JSON.parse(localStorage.getItem(key) || 'null');
-    return value ?? fallback;
-  } catch {
-    return fallback;
-  }
-};
+const readJSON = (key, fallback) => readScopedJson(key, fallback);
 
 export function extractPicCodeFromOrgEntry(entryText) {
   const raw = String(entryText ?? '').trim();
@@ -584,8 +577,58 @@ export function toExcelFormulaExpr(expr, itemExcelMeta = null, legacyToExcelMap 
 }
 
 /**
- * Menyesuaikan koordinat sel Excel (E, F, G, J, K) secara otomatis saat baris/sub-baris
- * disisipkan, dihapus, atau dipindah di Desainer Tabel KPI, persis seperti Microsoft Excel.
+ * Menomori ulang baris indikator dalam satu bagian secara berurutan (1, 2, 3, ...)
+ * sambil menjaga keutuhan kelompok sub-indikator (mis. 1a, 1b -> 2a, 2b) dan baris ter-merge.
+ */
+export function renumberSectionItems(items = []) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const parseNoToken = (item) => {
+    const raw = String(item?.no ?? item?.excelNo ?? '').trim();
+    const m = raw.match(/^(\d+)([a-z]*)$/i);
+    if (!m) return { numeric: false, group: null, suffix: '', raw };
+    return { numeric: true, group: Number(m[1]), suffix: m[2].toLowerCase(), raw };
+  };
+
+  let nextGroup = 0;
+  let prevOrigGroup = null;
+  let prevHadSuffix = false;
+  let currentGroup = 0;
+
+  return items.map((item, idx) => {
+    const parsed = parseNoToken(item);
+    if (!parsed.numeric) return item;
+
+    const isMergedContinuation = idx > 0 && Boolean(item.hideExcelNo);
+    const isSameSubGroup = Boolean(
+      parsed.suffix
+      && prevHadSuffix
+      && prevOrigGroup !== null
+      && parsed.group === prevOrigGroup,
+    );
+
+    if (isMergedContinuation && currentGroup > 0) {
+      // Baris merge sel nomor mempertahankan grup baris induk di atasnya
+      const nextNo = parsed.suffix ? `${currentGroup}${parsed.suffix}` : String(currentGroup);
+      return { ...item, no: nextNo, excelNo: nextNo };
+    }
+
+    if (isSameSubGroup) {
+      const nextNo = `${currentGroup}${parsed.suffix}`;
+      return { ...item, no: nextNo, excelNo: nextNo };
+    }
+
+    nextGroup += 1;
+    currentGroup = nextGroup;
+    prevOrigGroup = parsed.group;
+    prevHadSuffix = Boolean(parsed.suffix);
+    const nextNo = parsed.suffix ? `${currentGroup}${parsed.suffix}` : String(currentGroup);
+    return { ...item, no: nextNo, excelNo: nextNo };
+  });
+}
+
+/**
+ * Menyesuaikan koordinat sel Excel (E, F, G, J, K) dan referensi simbolik lama secara otomatis
+ * saat baris/sub-baris disisipkan, dihapus, diurutkan ulang, atau dipindah di Desainer Tabel KPI.
  */
 export function remapFormulasOnStructureChange(prevSections = [], nextSections = []) {
   const prevNorm = normalizeKpiSections(prevSections);
@@ -594,6 +637,25 @@ export function remapFormulasOnStructureChange(prevSections = [], nextSections =
   const nextMap = computeKpiExcelRowMap(nextNorm);
 
   const coordTranslation = new Map();
+  const legacyPrefixTranslation = new Map();
+
+  // Peta perubahan prefix lama (mis. A2_ -> A3_) berdasarkan item.id ketika penomoran diurutkan ulang
+  const prevPrefixById = new Map();
+  prevNorm.forEach((sec) => {
+    (sec.items || []).forEach((it) => {
+      if (it?.id) prevPrefixById.set(it.id, itemRefPrefix(sec.code, it.no));
+    });
+  });
+  nextNorm.forEach((sec) => {
+    (sec.items || []).forEach((it) => {
+      if (!it?.id) return;
+      const oldPref = prevPrefixById.get(it.id);
+      const newPref = itemRefPrefix(sec.code, it.no);
+      if (oldPref && newPref && oldPref !== newPref) {
+        legacyPrefixTranslation.set(oldPref, newPref);
+      }
+    });
+  });
 
   // Peta perpindahan baris E berdasarkan subrow.key
   prevMap.subrowRows.forEach((oldRow, subKey) => {
@@ -624,16 +686,25 @@ export function remapFormulasOnStructureChange(prevSections = [], nextSections =
     });
   });
 
-  if (coordTranslation.size === 0) return nextSections;
+  if (coordTranslation.size === 0 && legacyPrefixTranslation.size === 0) return nextSections;
 
   return nextSections.map((sec) => ({
     ...sec,
     items: (sec.items || []).map((item) => {
       if (item.calcType !== 'custom' || !item.formulaExpr) return item;
-      const updatedExpr = String(item.formulaExpr).replace(/\b([EFGJK]\d+)\b/gi, (match) => {
-        const upper = match.toUpperCase();
-        return coordTranslation.get(upper) || match;
-      });
+      let updatedExpr = String(item.formulaExpr);
+      if (coordTranslation.size > 0) {
+        updatedExpr = updatedExpr.replace(/\b([EFGJK]\d+)\b/gi, (match) => {
+          const upper = match.toUpperCase();
+          return coordTranslation.get(upper) || match;
+        });
+      }
+      if (legacyPrefixTranslation.size > 0) {
+        updatedExpr = updatedExpr.replace(/\b([A-Z]+\d+[A-Z]*)_(I\d+|B|T|C|S)\b/gi, (match, pref, suffix) => {
+          const mapped = legacyPrefixTranslation.get(String(pref).toUpperCase());
+          return mapped ? `${mapped}_${suffix.toUpperCase()}` : match;
+        });
+      }
       return updatedExpr === item.formulaExpr ? item : { ...item, formulaExpr: updatedExpr };
     }),
   }));
@@ -1295,18 +1366,16 @@ export function saveKpiValidationRules(patch = {}, actor = 'Superadmin PRP') {
     updatedAt: merged.updatedAt,
     updatedBy: merged.updatedBy,
   };
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(KPI_VALIDATION_RULES_KEY, JSON.stringify(sanitized));
-    const audits = readJSON('prp_audit', []);
-    const auditEntry = {
-      id: createId('audit'),
-      action: 'ATURAN_VALIDASI_KPI',
-      detail: `Aturan validasi struktur diperbarui (target bobot ${sanitized.targetPositiveWeight}, kebijakan bobot ${sanitized.totalWeightPolicy}, kebijakan PIC ${sanitized.requirePicPolicy})`,
-      actor,
-      at: sanitized.updatedAt,
-    };
-    localStorage.setItem('prp_audit', JSON.stringify([auditEntry, ...audits].slice(0, 500)));
-  }
+  writeScopedJson(KPI_VALIDATION_RULES_KEY, sanitized);
+  const audits = readJSON('prp_audit', []);
+  const auditEntry = {
+    id: createId('audit'),
+    action: 'ATURAN_VALIDASI_KPI',
+    detail: `Aturan validasi struktur diperbarui (target bobot ${sanitized.targetPositiveWeight}, kebijakan bobot ${sanitized.totalWeightPolicy}, kebijakan PIC ${sanitized.requirePicPolicy})`,
+    actor,
+    at: sanitized.updatedAt,
+  };
+  writeScopedJson('prp_audit', [auditEntry, ...audits].slice(0, 500));
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(KPI_CONFIG_EVENT, { detail: { validationRules: sanitized } }));
     window.dispatchEvent(new Event('prp-admin-updated'));
@@ -1489,9 +1558,9 @@ export function publishKpiSections(
     byPeriod: prevByPeriod,
     sections: normalized,
   };
-  localStorage.setItem(KPI_CONFIG_KEY, JSON.stringify(config));
+  writeScopedJson(KPI_CONFIG_KEY, config);
 
-  if (snapshot) {
+  if (snapshot && typeof localStorage !== 'undefined') {
     const history = [{ ...config, note }, ...readKpiHistory()].slice(0, 15);
     localStorage.setItem(KPI_HISTORY_KEY, JSON.stringify(history));
   }
