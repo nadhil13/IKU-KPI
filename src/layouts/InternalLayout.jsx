@@ -34,6 +34,7 @@ import { readKpiWorkflow } from '../features/kpi/kpiWorkflowStore';
 import { readAudit } from '../features/internal/adminStore';
 import { mountSmoothScroll, getLenis } from '../lib/smoothScroll';
 import { ActiveBroadcastBanner, BroadcastComposerModal } from '../features/internal/components/BroadcastCenter';
+import ErrorBoundary from '../shared/components/ErrorBoundary';
 import {
   getNotificationsForUser,
   markNotificationRead,
@@ -2418,7 +2419,9 @@ export default function InternalLayout() {
             )}
 
             <ActiveBroadcastBanner onOpenManager={() => setBroadcastModalOpen(true)} />
-            <Outlet />
+            <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
+              <Outlet />
+            </ErrorBoundary>
           </div>
         </div>
       </main>

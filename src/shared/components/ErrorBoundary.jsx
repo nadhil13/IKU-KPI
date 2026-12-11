@@ -4,8 +4,9 @@ import { Home, RotateCcw } from 'lucide-react';
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false, error: null, prevResetKey: props.resetKey };
     this.handleReload = this.handleReload.bind(this);
+    this.handleRetryModule = this.handleRetryModule.bind(this);
     this.handleGoHome = this.handleGoHome.bind(this);
   }
 
@@ -13,10 +14,25 @@ export default class ErrorBoundary extends React.Component {
     return { hasError: true, error };
   }
 
+  static getDerivedStateFromProps(nextProps, prevState) {
+    if (nextProps.resetKey !== prevState.prevResetKey) {
+      return {
+        hasError: false,
+        error: null,
+        prevResetKey: nextProps.resetKey,
+      };
+    }
+    return null;
+  }
+
   componentDidCatch(error, info) {
     if (typeof console !== 'undefined' && typeof console.error === 'function') {
       console.error('[PERFORMA ErrorBoundary]', error, info?.componentStack || '');
     }
+  }
+
+  handleRetryModule() {
+    this.setState({ hasError: false, error: null });
   }
 
   handleReload() {
@@ -119,7 +135,7 @@ export default class ErrorBoundary extends React.Component {
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem' }}>
             <button
               type="button"
-              onClick={this.handleReload}
+              onClick={this.handleRetryModule}
               style={{
                 minHeight: '44px',
                 padding: '0.55rem 1.1rem',
@@ -127,6 +143,28 @@ export default class ErrorBoundary extends React.Component {
                 border: '1px solid #094E68',
                 background: '#094E68',
                 color: '#FFFFFF',
+                fontWeight: 600,
+                fontSize: '0.85rem',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '0.45rem',
+              }}
+            >
+              <RotateCcw size={15} />
+              <span>Coba Muat Ulang Modul</span>
+            </button>
+            <button
+              type="button"
+              onClick={this.handleReload}
+              style={{
+                minHeight: '44px',
+                padding: '0.55rem 1.1rem',
+                borderRadius: '6px',
+                border: '1px solid #64748B',
+                background: '#FFFFFF',
+                color: '#072534',
                 fontWeight: 600,
                 fontSize: '0.85rem',
                 cursor: 'pointer',

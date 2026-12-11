@@ -77,12 +77,16 @@ export const readSystemConfig = () => read(CONFIG_KEY, {
 export const saveSystemConfig = (patch, actor = 'Admin') => {
   const next = { ...readSystemConfig(), ...patch, updatedAt: new Date().toISOString(), updatedBy: actor };
   write(CONFIG_KEY, next);
-  writeAudit(
-    'KONFIGURASI_SISTEM',
-    `Konfigurasi sistem diperbarui${patch.maintenanceMode !== undefined ? ` (Mode Pemeliharaan: ${patch.maintenanceMode ? 'AKTIF' : 'NONAKTIF'})` : ''}`,
-    actor,
-    { skipNotify: true },
-  );
+  // Pada sesi backend aktif, server mencatat log audit otoritatif (MAINTENANCE_MODE_DIPERBARUI / KONFIGURASI_SISTEM)
+  // hanya setelah commit persisten berhasil agar audit tidak pernah bertentangan dengan tampilan bila simpan gagal.
+  if (!readActiveTabToken()) {
+    writeAudit(
+      'KONFIGURASI_SISTEM',
+      `Konfigurasi sistem diperbarui${patch.maintenanceMode !== undefined ? ` (Mode Pemeliharaan: ${patch.maintenanceMode ? 'AKTIF' : 'NONAKTIF'})` : ''}`,
+      actor,
+      { skipNotify: true },
+    );
+  }
   notifyAdminUpdated({ keys: ['prp_system_config'] });
   return next;
 };

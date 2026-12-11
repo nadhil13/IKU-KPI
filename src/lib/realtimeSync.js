@@ -749,21 +749,30 @@ function applyRemoteStoresToLocal(
     if (Array.isArray(remoteAudit)) {
       const prevAuditRaw = readStoreRaw('prp_audit');
       if (canReadSpiAudit) {
-        let existingAudit = [];
-        try {
-          existingAudit = JSON.parse(prevAuditRaw || '[]');
-          if (!Array.isArray(existingAudit)) existingAudit = [];
-        } catch {
-          existingAudit = [];
+        let nextAuditList = [];
+        if (isFullBootstrap) {
+          // Pada bootstrap penuh dari server, gunakan daftar audit otoritatif server (buang entri lokal semu hasil simpan gagal)
+          nextAuditList = remoteAudit
+            .filter((entry) => entry?.id)
+            .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')))
+            .slice(0, 500);
+        } else {
+          let existingAudit = [];
+          try {
+            existingAudit = JSON.parse(prevAuditRaw || '[]');
+            if (!Array.isArray(existingAudit)) existingAudit = [];
+          } catch {
+            existingAudit = [];
+          }
+          const byId = new Map();
+          [...remoteAudit, ...existingAudit].forEach((entry) => {
+            if (entry?.id && !byId.has(entry.id)) byId.set(entry.id, entry);
+          });
+          nextAuditList = [...byId.values()]
+            .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')))
+            .slice(0, 500);
         }
-        const byId = new Map();
-        [...remoteAudit, ...existingAudit].forEach((entry) => {
-          if (entry?.id && !byId.has(entry.id)) byId.set(entry.id, entry);
-        });
-        const mergedAudit = [...byId.values()]
-          .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')))
-          .slice(0, 500);
-        const serializedAudit = JSON.stringify(mergedAudit);
+        const serializedAudit = JSON.stringify(nextAuditList);
         if (prevAuditRaw !== serializedAudit) {
           writeStoreRaw('prp_audit', serializedAudit);
           changedKeys.push('prp_audit');
@@ -864,7 +873,11 @@ export async function fetchAuditFromBackend({ action = '', actor = '', q = '', f
     }
     const data = await res.json();
     if (data?.ok && Array.isArray(data.entries) && !action && !actor && !q && !from && !to) {
-      applyRemoteStoresToLocal({}, null, data.entries);
+      // Sinkronkan cache lokal prp_audit secara senyap agar tidak memicu loop fetch ulang di PRPGovernance
+      const serialized = JSON.stringify(data.entries.slice(0, 500));
+      if (readStoreRaw('prp_audit') !== serialized) {
+        writeStoreRaw('prp_audit', serialized);
+      }
     }
     return { ok: Boolean(data?.ok), connected: true, ...data };
   } catch {
@@ -928,11 +941,12 @@ export async function triggerDatabaseCheckpoint() {
 export async function loginViaBackend(email, password, { onStatus } = {}) {
   const maxAttempts = 3;
   const retryDelaysMs = [500, 1100];
+  let timeoutRetries = 0;
   try {
     const priorAccessToken = readTabAccessToken();
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(15000)
+        ? AbortSignal.timeout(18000)
         : undefined;
       let res;
       try {
@@ -951,12 +965,14 @@ export async function loginViaBackend(email, password, { onStatus } = {}) {
           ...(signal ? { signal } : {}),
         });
       } catch (fetchErr) {
-        if (attempt < maxAttempts - 1) {
-          onStatus?.(`Menghubungkan ulang server autentikasi (percobaan ${attempt + 2}/${maxAttempts})...`);
-          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt] || 900));
-          continue;
-        }
-        if (fetchErr?.name === 'TimeoutError' || fetchErr?.name === 'AbortError') {
+        const isTimeout = fetchErr?.name === 'TimeoutError' || fetchErr?.name === 'AbortError';
+        if (isTimeout) {
+          timeoutRetries += 1;
+          if (timeoutRetries <= 1 && attempt < maxAttempts - 1) {
+            onStatus?.('Menghubungkan ulang server autentikasi...');
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            continue;
+          }
           return {
             handledByBackend: true,
             success: false,
@@ -964,6 +980,11 @@ export async function loginViaBackend(email, password, { onStatus } = {}) {
             code: 'LOGIN_TIMEOUT',
             message: 'Waktu tunggu server autentikasi habis. Silakan tekan tombol masuk kembali.',
           };
+        }
+        if (attempt < maxAttempts - 1) {
+          onStatus?.(`Menghubungkan ulang server autentikasi (percobaan ${attempt + 2}/${maxAttempts})...`);
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt] || 900));
+          continue;
         }
         return { handledByBackend: false };
       }
@@ -974,7 +995,8 @@ export async function loginViaBackend(email, password, { onStatus } = {}) {
       const data = await res.json();
       if (!res.ok || !data.ok) {
         const isExplicitMaintenance = Boolean(data.maintenanceMode || data.code === 'MAINTENANCE_MODE');
-        const isTransientBusy = res.status === 503 && !isExplicitMaintenance;
+        const isFatalStorage = data.code === 'REMOTE_STORAGE_ERROR';
+        const isTransientBusy = res.status === 503 && !isExplicitMaintenance && !isFatalStorage;
         if (isTransientBusy && attempt < maxAttempts - 1) {
           onStatus?.(`Menunggu sinkronisasi server pusat (percobaan ${attempt + 2}/${maxAttempts})...`);
           await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt] || 1100));
@@ -1139,7 +1161,7 @@ export async function saveUserViaBackend(userPayload) {
   for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
     try {
       const res = await attemptSave();
-      const shouldRetryBusy = res.status === 503 && res.code !== 'MAINTENANCE_MODE';
+      const shouldRetryBusy = res.status === 503 && res.code !== 'MAINTENANCE_MODE' && res.code !== 'REMOTE_STORAGE_ERROR';
       if ((!res.handled || shouldRetryBusy) && attempt < retryDelays.length) {
         await new Promise((r) => setTimeout(r, retryDelays[attempt]));
         continue;
@@ -1291,7 +1313,11 @@ export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } 
         saveLocalBroadcastsCache(data.broadcasts, false);
         const user = getCurrentUserFromStorage();
         const newestUnseen = data.broadcasts.find(
-          (b) => b?.id && !prevIds.has(b.id) && user && doesBroadcastTargetUserClient(b, user),
+          (b) => b?.id
+            && !prevIds.has(b.id)
+            && user
+            && doesBroadcastTargetUserClient(b, user)
+            && String(b.senderEmail || '').toLowerCase() !== String(user.email || '').toLowerCase(),
         );
         if (newestUnseen) {
           window.dispatchEvent(new CustomEvent('prp-broadcast-incoming-toast', { detail: newestUnseen }));
@@ -1836,11 +1862,18 @@ async function flushPendingStorePush({ keepalive = false, targetGen = pushGenera
   }
   if (result?.outcome === 'retry' || result?.outcome === 'timeout') {
     // Jika terjadi antrean lock sesaat (503 STORAGE_LOCK_BUSY), coba ulang otomatis 1x cepat agar aksi pengguna langsung tersimpan
-    if (result.outcome === 'retry' && result.status === 503 && result.code !== 'MAINTENANCE_MODE' && depth === 0 && pendingStoreKeys.size > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 550));
+    if (
+      result.outcome === 'retry'
+      && result.status === 503
+      && result.code !== 'MAINTENANCE_MODE'
+      && result.code !== 'REMOTE_STORAGE_ERROR'
+      && depth === 0
+      && pendingStoreKeys.size > 0
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 450));
       return flushPendingStorePush({ keepalive, targetGen, depth: depth + 1 });
     }
-    if (result.outcome === 'retry') scheduleBackedOffPushRetry();
+    if (result.outcome === 'retry' && result.code !== 'REMOTE_STORAGE_ERROR') scheduleBackedOffPushRetry();
     return result;
   }
   if (pendingStoreKeys.size > 0 && depth < MAX_CHAIN_PASSES) {
@@ -2080,7 +2113,7 @@ export async function sendRealtimeBroadcast(payload, senderUser) {
         const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : {};
         if (!res.ok || !data?.ok || !data?.broadcast) {
           lastError = data?.error || `Gagal mengirim siaran ke server pusat (HTTP ${res.status}).`;
-          const isTransientBusy = res.status === 503 && data?.code !== 'MAINTENANCE_MODE';
+          const isTransientBusy = res.status === 503 && data?.code !== 'MAINTENANCE_MODE' && data?.code !== 'REMOTE_STORAGE_ERROR';
           if (isTransientBusy && attempt < retryDelays.length) {
             await new Promise((r) => setTimeout(r, retryDelays[attempt]));
             continue;
@@ -2405,6 +2438,7 @@ export function connectRealtimeEngine() {
   let reconnectAttempts = 0;
   let digestInFlight = false;
   let lastVersionCheckAt = 0;
+  let serverlessDigestOnly = false;
 
   const closeSse = () => {
     if (sseSource) {
@@ -2477,7 +2511,7 @@ export function connectRealtimeEngine() {
   };
 
   const openSseStream = () => {
-    if (disposed || typeof EventSource === 'undefined') return;
+    if (disposed || serverlessDigestOnly || typeof EventSource === 'undefined') return;
     closeSse();
 
     const token = getAccessToken();
@@ -2492,16 +2526,28 @@ export function connectRealtimeEngine() {
     es.addEventListener('connected', (event) => {
       const wasReconnect = reconnectAttempts > 0;
       reconnectAttempts = 0;
-      notifyRealtimeStatus({ connected: true, mode: 'server-sse', lastSyncAt: new Date().toISOString() });
+      let handoffToDigest = false;
       try {
         const data = event?.data ? JSON.parse(event.data) : null;
         if (data?.appVersion?.buildId) {
           handleRemoteBuildId(data.appVersion.buildId, data.appVersion.builtAt, 'sse-connected');
         }
+        if (data?.serverlessDigestMode) {
+          handoffToDigest = true;
+          serverlessDigestOnly = true;
+        }
       } catch {
         // Abaikan jika payload connected kosong
       }
-      // Setelah reconnect (mis. recycle serverless 46s), sinkronkan digest & siaran agar kiriman unit / penghentian siaran tidak pernah terlewat
+      if (handoffToDigest) {
+        // Mode Vercel Serverless: tutup EventSource agar tidak menahan fungsi Lambda 46 detik berulang-ulang;
+        // sinkronisasi live dijalankan lewat polling digest ringan berbasis revisi setiap 5 detik.
+        closeSse();
+        notifyRealtimeStatus({ connected: true, mode: 'server-digest', lastSyncAt: new Date().toISOString() });
+        return;
+      }
+      notifyRealtimeStatus({ connected: true, mode: 'server-sse', lastSyncAt: new Date().toISOString() });
+      // Setelah reconnect (mis. recycle koneksi), sinkronkan digest & siaran agar kiriman unit / penghentian siaran tidak pernah terlewat
       if (wasReconnect) {
         syncFromDigest().catch(() => undefined);
         fetchActiveBroadcastsViaBackend().catch(() => undefined);
@@ -2679,6 +2725,10 @@ export function connectRealtimeEngine() {
 
     es.onerror = () => {
       closeSse();
+      if (serverlessDigestOnly) {
+        notifyRealtimeStatus({ connected: true, mode: 'server-digest' });
+        return;
+      }
       const currentToken = getAccessToken();
       const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
       if (!currentToken || !isOnline) {
@@ -2720,7 +2770,7 @@ export function connectRealtimeEngine() {
       pingSessionHeartbeatViaBackend().catch(() => undefined);
       reconcileConcurrentSessionsWithServer().catch(() => undefined);
     }
-    if (!sseSource || sseSource.readyState === 2) {
+    if (!serverlessDigestOnly && (!sseSource || sseSource.readyState === 2)) {
       openSseStream();
     }
   };
@@ -2748,9 +2798,9 @@ export function connectRealtimeEngine() {
 
   const digestTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    // Periksa digest secara ringan setiap 6 detik agar mutasi lintas-kontainer (mis. revisi Admin -> tab PIC) tiba cepat tanpa reload
+    // Periksa digest ringan berbasis revisi setiap 5 detik agar distribusi, broadcast, & maintenance tiba live lintas kontainer
     syncFromDigest();
-  }, 6000);
+  }, 5000);
 
   const sessionHeartbeatTimer = setInterval(() => {
     if (!getAccessToken()) return;

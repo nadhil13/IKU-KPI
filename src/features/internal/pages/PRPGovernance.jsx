@@ -11,11 +11,13 @@ import AllSubmissionsTable from '../components/AllSubmissionsTable';
 import SystemSettings from '../components/SystemSettings';
 import { readAudit, readSystemConfig, writeAudit } from '../adminStore';
 import {
+  captureWorkflowMutationSnapshot,
   ensureKpiFormForPeriod,
   getFormForPeriod,
   readKpiWorkflow,
   removeKpiFormsForDeletedPeriod,
   resetAllFormKpiData,
+  restoreWorkflowMutationSnapshot,
 } from '../../kpi/kpiWorkflowStore';
 import { KPI_SECTIONS_CONFIG } from '../../kpi/kpiTemplateConfig';
 import {
@@ -27,11 +29,13 @@ import {
 import { useAuth } from '../../auth/hooks/useAuth';
 import { prefersReducedMotion, runArchitecturalMotion } from '../../../lib/smoothScroll';
 import {
+  cancelPendingStorePush,
   fetchAuditFromBackend,
   flushPendingStorePushNow,
   getAccessToken,
   resetPeriodDataViaBackend,
 } from '../../../lib/realtimeSync';
+import { buildBlankKpiTableStructure } from '../../kpi/kpiSchema';
 import { readScopedJson, writeScopedJson } from '../../../lib/scopedStorage';
 
 gsap.registerPlugin(ScrollTrigger);
@@ -443,6 +447,8 @@ export default function PRPGovernance() {
   const [search, setSearch] = useState('');
   const [auditFilter, setAuditFilter] = useState({ action: '', actor: '', from: '', to: '' });
   const [serverFilteredAudit, setServerFilteredAudit] = useState(null);
+  const [auditReloadNonce, setAuditReloadNonce] = useState(0);
+  const [newPeriodTemplate, setNewPeriodTemplate] = useState('blank');
   const [submissionsStatusFilter, setSubmissionsStatusFilter] = useState('');
   const [submissionsSearch, setSubmissionsSearch] = useState('');
   const [kpiSelected, setKpiSelected] = useState(null);
@@ -535,7 +541,7 @@ export default function PRPGovernance() {
     return () => {
       active = false;
     };
-  }, [activeTab, auditFilter.action, auditFilter.actor, auditFilter.from, auditFilter.to, search, usersTick]);
+  }, [activeTab, auditFilter.action, auditFilter.actor, auditFilter.from, auditFilter.to, search, auditReloadNonce]);
 
   const loginSummaryRows = useMemo(() => {
     void usersTick;
@@ -650,24 +656,33 @@ export default function PRPGovernance() {
 
   /** Unduh audit terfilter sebagai berkas CSV siap buka di Microsoft Excel (aman terhadap koma/kutip & formula injection). */
   const downloadAuditCsv = () => {
-    const cell = (value) => {
-      const raw = String(value ?? '');
-      const safe = /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
-      return `"${safe.replace(/"/g, '""')}"`;
-    };
-    const body = [
-      'waktu,aksi,pelaku,detail',
-      ...filteredAudit.map((item) => [item.at, item.action, item.actor, item.detail].map(cell).join(',')),
-    ].join('\r\n');
-    const url = URL.createObjectURL(new Blob(['\ufeff' + body], { type: 'text/csv;charset=utf-8' }));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'prp-audit-log.csv';
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-    writeAudit('EXPORT_AUDIT', `${filteredAudit.length} entri (CSV)`, actor);
+    try {
+      const cell = (value) => {
+        const raw = String(value ?? '');
+        const safe = /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
+      const body = [
+        'waktu,aksi,pelaku,detail',
+        ...filteredAudit.map((item) => [item.at, item.action, item.actor, item.detail].map(cell).join(',')),
+      ].join('\r\n');
+      const blob = new Blob(['\ufeff' + body], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'prp-audit-log.csv';
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      if (!getAccessToken()) {
+        writeAudit('EXPORT_AUDIT', `${filteredAudit.length} entri (CSV)`, actor, { skipNotify: true });
+      }
+      showFeedback(`Berkas CSV audit (${filteredAudit.length} entri) mulai diunduh.`, 'success');
+    } catch {
+      showFeedback('Gagal menyiapkan berkas unduhan CSV audit.', 'error');
+    }
   };
 
   const validatePeriods = (items, targetId = '') => {
@@ -832,8 +847,29 @@ export default function PRPGovernance() {
         return { ok: true, message: msg };
       }
       writeScopedJson('prp_periods', normalizedNext);
-      writeAudit('PERIODE_EVALUASI', detail, actor, { skipNotify: true });
-      if (notify) {
+      const isOnline = Boolean(getAccessToken());
+      // Pada mode server aktif, audit PERIODE_EVALUASI dicatat otoritatif oleh server pasca-commit agar tidak bertentangan bila simpan gagal
+      if (!isOnline) {
+        writeAudit('PERIODE_EVALUASI', detail, actor, { skipNotify: true });
+      }
+      setPeriods(normalizedNext);
+      window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: false, keys: ['prp_periods'] } }));
+      if (!skipFlush) {
+        const pushRes = await flushPendingStorePushNow().catch((err) => ({ ok: false, error: err?.message }));
+        if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+          cancelPendingStorePush(['prp_periods']);
+          if (pushRes.outcome !== 'conflict') {
+            writeScopedJson('prp_periods', previous);
+            window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: true, keys: ['prp_periods'] } }));
+          }
+          setPeriods(readJSON('prp_periods', DEFAULT_PERIODS));
+          const syncErr = pushRes.error || 'Gagal menyinkronkan perubahan periode ke server pusat.';
+          showFeedback(syncErr, 'error');
+          return { ok: false, error: syncErr };
+        }
+      }
+      // Hanya terbitkan notifikasi status periode SETELAH penyimpanan periode terkonfirmasi (atau bila akan diflush bersama aktivasi form)
+      if (notify && !skipFlush) {
         pushRealtimeNotification({
           kind: 'PERIOD_STATUS',
           title: 'Pembaruan Status & Tenggat Periode Evaluasi',
@@ -845,20 +881,8 @@ export default function PRPGovernance() {
           actorName: actor,
           actorEmail: currentUser?.email || 'admin@itpln.ac.id',
         });
-      }
-      setPeriods(normalizedNext);
-      window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: false, keys: ['prp_periods'] } }));
-      if (!skipFlush) {
-        const pushRes = await flushPendingStorePushNow().catch((err) => ({ ok: false, error: err?.message }));
-        if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
-          if (pushRes.outcome !== 'conflict') {
-            writeScopedJson('prp_periods', previous);
-            window.dispatchEvent(new CustomEvent('prp-admin-updated', { detail: { localOnly: true, keys: ['prp_periods'] } }));
-          }
-          setPeriods(readJSON('prp_periods', DEFAULT_PERIODS));
-          const syncErr = pushRes.error || 'Gagal menyinkronkan perubahan periode ke server pusat.';
-          showFeedback(syncErr, 'error');
-          return { ok: false, error: syncErr };
+        if (isOnline) {
+          flushPendingStorePushNow().catch(() => undefined);
         }
       }
       const msg = successMessage
@@ -926,6 +950,7 @@ export default function PRPGovernance() {
     const customSuccessMessage = wasDeactivatingActive
       ? `Periode "${normalizedRow.label || id}" disimpan sebagai ${normalizedRow.status}. Saat ini tidak ada periode aktif; ubah status periode lain ke Active jika ingin membuka kembali pengisian KPI unit.`
       : '';
+    const txSnapshot = normalizedRow.status === 'Active' ? captureWorkflowMutationSnapshot() : null;
     const saved = await savePeriods(nextList, detailParts.join(' · '), {
       notify: true,
       successMessage: customSuccessMessage,
@@ -933,13 +958,34 @@ export default function PRPGovernance() {
       targetId: id,
     });
     if (saved.ok && normalizedRow.status === 'Active') {
-      // Pastikan periode aktif langsung memiliki formulir distribusi KPI lalu dorong prp_periods + prp_kpi_distribution_v1 dalam satu flush
-      ensureKpiFormForPeriod(normalizedRow, currentUser, KPI_SECTIONS_CONFIG);
+      // Pastikan periode aktif langsung memiliki formulir distribusi KPI (kosong untuk periode blank baru, atau default 30 indikator)
+      const useBlank = String(normalizedRow.tableTemplate || '').toLowerCase() === 'blank';
+      const starterSecs = useBlank ? buildBlankKpiTableStructure().sections : KPI_SECTIONS_CONFIG;
+      ensureKpiFormForPeriod(normalizedRow, currentUser, starterSecs, { useBlankTemplate: useBlank });
       const pushRes = await flushPendingStorePushNow().catch((err) => ({ ok: false, error: err?.message }));
       if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+        cancelPendingStorePush(['prp_periods', 'prp_kpi_distribution_v1']);
+        if (pushRes.outcome !== 'conflict' && txSnapshot) {
+          restoreWorkflowMutationSnapshot(txSnapshot);
+        }
+        setPeriods(readJSON('prp_periods', DEFAULT_PERIODS));
         const syncErr = pushRes.error || 'Gagal menyinkronkan periode aktif ke server pusat.';
         showFeedback(syncErr, 'error');
         return { ok: false, error: syncErr };
+      }
+      pushRealtimeNotification({
+        kind: 'PERIOD_STATUS',
+        title: 'Pembaruan Status & Tenggat Periode Evaluasi',
+        message: `${detailParts.join(' · ')}. Silakan periksa status periode pada filter dashboard KPI Anda.`,
+        priority: 'WARNING',
+        targetType: 'ALL',
+        actionUrl: '/internal',
+        actionLabel: 'Lihat Status Periode',
+        actorName: actor,
+        actorEmail: currentUser?.email || 'admin@itpln.ac.id',
+      });
+      if (getAccessToken()) {
+        flushPendingStorePushNow().catch(() => undefined);
       }
     }
     return saved;
@@ -1044,6 +1090,7 @@ export default function PRPGovernance() {
       status: 'Draft',
       inputOpen: false,
       submissionDeadline: '',
+      tableTemplate: newPeriodTemplate === 'default' ? 'default' : 'blank',
     };
     await savePeriods(
       [...periods, newEntry],
@@ -1051,7 +1098,7 @@ export default function PRPGovernance() {
       {
         notify: false,
         targetId: newId,
-        successMessage: `Periode draft baru "${newEntry.label}" berhasil ditambahkan. Sesuaikan nama/tanggal/status lalu klik Simpan Perubahan pada baris tersebut.`,
+        successMessage: `Periode draft baru "${newEntry.label}" (${newEntry.tableTemplate === 'blank' ? 'Tabel Kosong 1 Indikator' : 'Template Default 30 Indikator'}) berhasil ditambahkan. Sesuaikan nama/tanggal/status lalu klik Simpan Perubahan pada baris tersebut.`,
       },
     );
   };
@@ -1745,10 +1792,22 @@ export default function PRPGovernance() {
                   <h2>Manajemen Periode Evaluasi KPI</h2>
                   <span>Kelola siklus aktif, periode draf baru, tenggat pengisian, serta arsip historis seluruh unit kerja</span>
                 </div>
-                <button type="button" className="gov-button gov-button-primary" onClick={addPeriod}>
-                  <Plus size={14} />
-                  <span>Tambah Periode Baru</span>
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <select
+                    aria-label="Template tabel periode baru"
+                    className="gov-field"
+                    value={newPeriodTemplate}
+                    onChange={(e) => setNewPeriodTemplate(e.target.value)}
+                    style={{ minHeight: '42px', fontSize: '0.76rem', fontWeight: 700 }}
+                  >
+                    <option value="blank">Struktur Awal: Tabel Kosong (1 Indikator)</option>
+                    <option value="default">Struktur Awal: Salin Template Default (30 Indikator)</option>
+                  </select>
+                  <button type="button" className="gov-button gov-button-primary" onClick={addPeriod}>
+                    <Plus size={14} />
+                    <span>Tambah Periode Baru</span>
+                  </button>
+                </div>
               </div>
               {periods.map((period) => {
                 const isOnlyPeriod = periods.length <= 1;
@@ -2152,8 +2211,10 @@ export default function PRPGovernance() {
                     className="gov-button"
                     style={{ minHeight: '44px', padding: '0.4rem 0.65rem' }}
                     onClick={() => {
+                      setServerFilteredAudit(null);
                       setSearch('');
                       setAuditFilter({ action: '', actor: '', from: '', to: '' });
+                      setAuditReloadNonce((n) => n + 1);
                     }}
                   >
                     <RotateCcw size={13} /> Reset Filter

@@ -159,11 +159,14 @@ export function registerSseClient(req, res, user, ip) {
     lastKnownBuildId = appVersion.buildId;
   }
 
+  const isVercelServerless = Boolean(process.env.VERCEL);
   sendSseEvent(client, 'connected', {
     clientId,
     user: user ? { email: user.email, role: user.role, picCodes: user.picCodes || [], jti: user.jti || null } : null,
     appVersion,
     connectedAt: client.connectedAt,
+    serverlessDigestMode: isVercelServerless,
+    recommendedPollMs: isVercelServerless ? 5000 : 12000,
   });
 
   // Kirim daftar siaran aktif per-pengguna segera saat SSE tersambung/tersambung ulang
@@ -177,6 +180,20 @@ export function registerSseClient(req, res, user, ip) {
     } catch {
       // Abaikan jika gagal memuat daftar siaran awal
     }
+  }
+
+  // Pada Vercel Serverless, jangan menahan fungsi Lambda tetap hidup 46 detik secara terus-menerus
+  // (memboroskan kuota Fluid Compute & bandwidth Upstash). Kirim handshake awal + broadcast:sync lalu
+  // tutup bersih agar klien memakai polling digest ringan berbasis revisi (<30ms per cek, 0 download bila tetap).
+  if (isVercelServerless) {
+    clients.delete(clientId);
+    try {
+      res.write(': serverless-digest-handoff\n\n');
+      res.end();
+    } catch {
+      // Abaikan jika stream sudah ditutup
+    }
+    return client;
   }
 
   if (user?.email) {
@@ -201,27 +218,7 @@ export function registerSseClient(req, res, user, ip) {
     }
   }
 
-  let serverlessRecycleTimer = null;
-  if (process.env.VERCEL) {
-    serverlessRecycleTimer = setTimeout(() => {
-      clients.delete(clientId);
-      try {
-        res.write(': recycle\n\n');
-        res.end();
-      } catch {
-        // Abaikan jika stream sudah ditutup
-      }
-    }, 46000);
-    if (typeof serverlessRecycleTimer.unref === 'function') {
-      serverlessRecycleTimer.unref();
-    }
-  }
-
   const cleanup = () => {
-    if (serverlessRecycleTimer) {
-      clearTimeout(serverlessRecycleTimer);
-      serverlessRecycleTimer = null;
-    }
     clients.delete(clientId);
   };
   req.on('close', cleanup);

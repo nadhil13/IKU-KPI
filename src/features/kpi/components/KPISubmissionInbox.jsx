@@ -906,7 +906,7 @@ export default function KPISubmissionInbox({
                   const pVal = p.year || p.id;
                   return (
                     <option key={p.id || pVal} value={pVal}>
-                      {formatPeriodDisplayName(p)} ({p.inputOpen ? 'Aktif' : 'Arsip/Terkunci'})
+                      {formatPeriodDisplayName(p)} ({p.inputOpen ? 'Aktif' : (p.status === 'Draft' ? 'Draft' : (p.status === 'Active' ? 'Aktif · Terkunci' : 'Arsip/Terkunci'))})
                     </option>
                   );
                 })}
@@ -1419,7 +1419,7 @@ export default function KPISubmissionInbox({
               const pVal = p.year || p.id;
               return (
                 <option key={p.id || pVal} value={pVal}>
-                  {formatPeriodDisplayName(p)} ({p.inputOpen ? 'Aktif' : 'Arsip'})
+                  {formatPeriodDisplayName(p)} ({p.inputOpen ? 'Aktif' : (p.status === 'Draft' ? 'Draft' : (p.status === 'Active' ? 'Aktif · Terkunci' : 'Arsip'))})
                 </option>
               );
             })}

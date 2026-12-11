@@ -4,6 +4,7 @@ import { useAuth } from '../../auth/hooks/useAuth';
 import { readSystemConfig, saveSystemConfig, notifyAdminUpdated } from '../adminStore';
 import { writeScopedJson } from '../../../lib/scopedStorage';
 import {
+  cancelPendingStorePush,
   fetchSystemDatabaseStatus,
   flushPendingStorePushNow,
   triggerDatabaseCheckpoint,
@@ -119,6 +120,7 @@ export default function SystemSettings() {
       setConfig({ minimumPasswordLength: 8, ...savedLocal });
       const pushRes = await flushPendingStorePushNow();
       if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+        cancelPendingStorePush(['prp_system_config']);
         if (pushRes.outcome !== 'conflict') {
           writeScopedJson('prp_system_config', previous);
           notifyAdminUpdated({ localOnly: true, keys: ['prp_system_config'] });
@@ -394,9 +396,9 @@ export default function SystemSettings() {
                 </strong>
               </div>
               <div>
-                <span style={{ display: 'block', color: '#475569', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>SSE REALTIME &amp; VERSI</span>
+                <span style={{ display: 'block', color: '#475569', fontFamily: 'var(--ent-mono)', fontSize: '0.64rem' }}>KONEKSI REALTIME &amp; VERSI</span>
                 <strong style={{ color: '#094E68' }}>
-                  {dbStatus.realtime?.authenticatedClients ?? 0} klien · {dbStatus.appVersion?.buildId || 'dev'}
+                  {dbStatus.realtime?.authenticatedClients ?? 0} klien aktif · {dbStatus.realtime?.transportLabel || 'Realtime'} · {dbStatus.appVersion?.buildId || 'dev'}
                 </strong>
               </div>
             </div>

@@ -35,6 +35,7 @@ import {
   LIVE_SESSION_TTL_SECONDS,
   revokeSessionRecord,
   listActiveSessionsForEmail,
+  listAllActiveSessions,
   revokeOtherSessionsForEmail,
   isSessionActive,
   readKvStore,
@@ -43,6 +44,7 @@ import {
   readSpiAuditRecords,
   upsertSpiAuditRecord,
   deleteSpiAuditRecordForForm,
+  hasRecentDuplicateAudit,
   appendAuditLog,
   listAuditLogs,
   queryAuditLogs,
@@ -1304,16 +1306,19 @@ export async function handleApiRequest(req, res) {
     if (!remoteWriteLock.acquired) {
       slot.release?.();
       res.setHeader('Retry-After', '2');
+      const isFatalStorage = Boolean(remoteWriteLock.fatalStorageError);
       sendJson(res, 503, {
         ok: false,
-        code: 'STORAGE_LOCK_BUSY',
+        code: isFatalStorage ? 'REMOTE_STORAGE_ERROR' : 'STORAGE_LOCK_BUSY',
         maintenanceMode: false,
-        retryAfterSec: 2,
-        error: 'Penyimpanan pusat sedang sibuk menyinkronkan transaksi lain. Silakan coba kembali beberapa detik lagi.',
+        retryAfterSec: isFatalStorage ? 5 : 2,
+        error: isFatalStorage
+          ? `Penyimpanan cloud pusat menolak permintaan (${remoteWriteLock.error || 'batas kuota / koneksi storage'}). Periksa status Redis/Turso pada konfigurasi server.`
+          : 'Penyimpanan pusat sedang sibuk menyinkronkan transaksi lain. Silakan coba kembali beberapa detik lagi.',
       });
       return true;
     }
-    const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
+    const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
     if (!preSync.synced) {
       await remoteWriteLock.release();
       slot.release?.();
@@ -1344,53 +1349,81 @@ export async function handleApiRequest(req, res) {
       return res;
     };
   } else if (isRemotePersistenceEnabled() && !req._remotePreSynced) {
-    await syncFromRemoteIfNeeded(getDatabase());
+    const needsAuditRead = pathname === '/api/v1/audit'
+      || pathname === '/api/v1/bootstrap'
+      || pathname === '/api/v1/health'
+      || pathname === '/api/v1/system/status';
+    await syncFromRemoteIfNeeded(getDatabase(), { includeAudit: needsAuditRead });
     req._remotePreSynced = true;
   }
+
+  let remoteLockReleased = false;
+  const releaseRemoteWriteLockOnce = async () => {
+    if (remoteLockReleased || !remoteWriteLock) return;
+    remoteLockReleased = true;
+    await remoteWriteLock.release().catch(() => undefined);
+  };
 
   const finalizeDeferredResponse = async () => {
     if (!deferredResponse) return;
     let payloadToSend = deferredResponse;
     let committedOk = false;
-    if (deferredResponse.status >= 200 && deferredResponse.status < 300) {
-      const flushRes = await flushDatabaseToRemote(getDatabase(), {
-        expectedRev: remotePreSyncRev,
-        lockToken: remoteWriteLock?.token || '',
-      });
-      if (!flushRes.flushed) {
-        invalidateRemoteSyncCache();
-        const isConflict = Boolean(flushRes.conflict);
-        const errBody = JSON.stringify({
-          ok: false,
-          code: isConflict ? 'STORAGE_LOCK_BUSY' : 'REMOTE_SYNC_UNAVAILABLE',
-          maintenanceMode: false,
-          retryAfterSec: 1,
-          error: isConflict
-            ? 'Penyimpanan pusat baru saja menerima transaksi lain. Sistem akan memuat state terbaru agar tidak ada data tertimpa.'
-            : 'Gagal menyimpan perubahan secara persisten ke penyimpanan pusat. Status belum berubah; silakan coba ulang.',
-          persistenceError: flushRes.error || 'Remote persistence flush failed',
-        });
-        payloadToSend = {
-          status: 503,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': 'no-store',
-          },
-          chunk: errBody,
-          encoding: 'utf8',
-        };
-      } else {
-        committedOk = true;
+    try {
+      if (deferredResponse.status >= 200 && deferredResponse.status < 300) {
+        if (req._skipRemoteFlush) {
+          committedOk = true;
+        } else {
+          const flushRes = await flushDatabaseToRemote(getDatabase(), {
+            expectedRev: remotePreSyncRev,
+            lockToken: remoteWriteLock?.token || '',
+            onLockReleasedAtomically: () => remoteWriteLock?.markReleased?.(),
+          });
+          if (!flushRes.flushed) {
+            invalidateRemoteSyncCache();
+            const isConflict = Boolean(flushRes.conflict);
+            const isFatalStorage = Boolean(flushRes.fatalStorageError);
+            const errBody = JSON.stringify({
+              ok: false,
+              code: isFatalStorage
+                ? 'REMOTE_STORAGE_ERROR'
+                : (isConflict ? 'STORAGE_LOCK_BUSY' : 'REMOTE_SYNC_UNAVAILABLE'),
+              maintenanceMode: false,
+              retryAfterSec: isFatalStorage ? 5 : 1,
+              error: isFatalStorage
+                ? `Penyimpanan cloud pusat gagal menulis data (${flushRes.error || 'batas kuota / koneksi storage'}). Status belum berubah.`
+                : (isConflict
+                    ? 'Penyimpanan pusat baru saja menerima transaksi lain. Sistem akan memuat state terbaru agar tidak ada data tertimpa.'
+                    : 'Gagal menyimpan perubahan secara persisten ke penyimpanan pusat. Status belum berubah; silakan coba ulang.'),
+              persistenceError: flushRes.error || 'Remote persistence flush failed',
+            });
+            payloadToSend = {
+              status: 503,
+              headers: {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store',
+              },
+              chunk: errBody,
+              encoding: 'utf8',
+            };
+          } else {
+            committedOk = true;
+          }
+        }
+      } else if (
+        [401, 403, 429].includes(deferredResponse.status)
+        || (deferredResponse.status === 503 && pathname === '/api/v1/auth/login')
+      ) {
+        // Best-effort simpan log keamanan (LOGIN_GAGAL / SECURITY_VIOLATION / maintenance rejection) tanpa menutupi status penolakan asli
+        await flushDatabaseToRemote(getDatabase(), {
+          expectedRev: remotePreSyncRev,
+          lockToken: remoteWriteLock?.token || '',
+          onLockReleasedAtomically: () => remoteWriteLock?.markReleased?.(),
+        }).catch(() => undefined);
       }
-    } else if (
-      [401, 403, 429].includes(deferredResponse.status)
-      || (deferredResponse.status === 503 && pathname === '/api/v1/auth/login')
-    ) {
-      // Best-effort simpan log keamanan (LOGIN_GAGAL / SECURITY_VIOLATION / maintenance rejection) tanpa menutupi status penolakan asli
-      await flushDatabaseToRemote(getDatabase(), {
-        expectedRev: remotePreSyncRev,
-        lockToken: remoteWriteLock?.token || '',
-      }).catch(() => undefined);
+    } finally {
+      // KRITIS: Selalu lepaskan remoteWriteLock SEBELUM mengirim res.end() agar Vercel Serverless tidak membekukan
+      // Lambda sebelum kunci Redis dilepaskan (mencegah kebocoran write_lock 10-15 detik lintas permintaan!).
+      await releaseRemoteWriteLockOnce();
     }
     res.writeHead = origWriteHead;
     res.end = origEnd;
@@ -1458,6 +1491,27 @@ export async function handleApiRequest(req, res) {
       return true;
     }
 
+    const buildCrossInstanceRealtimeStats = async (callerJti = '') => {
+      const sseStats = getRealtimeStats();
+      const recentSessions = listAllActiveSessions({ liveTtlSec: LIVE_SESSION_TTL_SECONDS });
+      let liveSessionCount = recentSessions.length;
+      if (isRemotePersistenceEnabled() && recentSessions.length > 0) {
+        const hbMap = await checkRemoteSessionHeartbeatsBatch(recentSessions.map((s) => s.jti));
+        if (hbMap instanceof Map) {
+          liveSessionCount = recentSessions.filter((s) => hbMap.get(s.jti) === true || (callerJti && s.jti === callerJti)).length;
+        }
+      }
+      const activeCount = Math.max(sseStats.authenticatedClients, liveSessionCount, callerJti ? 1 : 0);
+      const isVercel = Boolean(process.env.VERCEL);
+      return {
+        connectedClients: Math.max(sseStats.connectedClients, activeCount),
+        authenticatedClients: activeCount,
+        sseLocalClients: sseStats.authenticatedClients,
+        transportMode: isVercel ? 'serverless-digest' : 'server-sse',
+        transportLabel: isVercel ? 'Serverless Digest Live' : 'SSE Realtime',
+      };
+    };
+
     if (pathname === '/api/v1/system/status' && req.method === 'GET') {
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
@@ -1468,8 +1522,13 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 403, { ok: false, error: 'Hanya Admin yang dapat melihat diagnostik penuh basis data.' });
         return true;
       }
+      touchSessionActivity(caller.jti);
+      if (caller.jti) {
+        await touchRemoteSessionHeartbeat(caller.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
+      }
       const dbTelemetry = getDatabaseTelemetry();
       const chain = verifyAuditChain();
+      const realtimeStats = await buildCrossInstanceRealtimeStats(caller.jti);
       sendJson(
         res,
         200,
@@ -1485,7 +1544,7 @@ export async function handleApiRequest(req, res) {
             totalEvidenceFiles: dbTelemetry.tables?.evidenceFiles ?? 0,
           },
           auditChain: chain,
-          realtime: getRealtimeStats(),
+          realtime: realtimeStats,
           rateLimiter: getRateLimiterTelemetry(),
           serverTime: new Date().toISOString(),
         },
@@ -1506,13 +1565,14 @@ export async function handleApiRequest(req, res) {
       }
       const result = runDatabaseCheckpoint(caller.email, ip);
       const chain = verifyAuditChain();
+      const realtimeStats = await buildCrossInstanceRealtimeStats(caller.jti);
       sendJson(
         res,
         result.ok ? 200 : 500,
         {
           ...result,
           auditChain: chain,
-          realtime: getRealtimeStats(),
+          realtime: realtimeStats,
           appVersion: getAppVersionInfo(),
           serverTime: new Date().toISOString(),
         },
@@ -1554,18 +1614,26 @@ export async function handleApiRequest(req, res) {
       }
 
       const bestEffortPersistSecurityAudit = async (action, detail, actorEmail) => {
-        appendAuditLog(action, detail, actorEmail, ip);
-        if (!isRemotePersistenceEnabled()) return;
+        if (!isRemotePersistenceEnabled()) {
+          appendAuditLog(action, detail, actorEmail, ip);
+          return;
+        }
         const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 1500 });
-        if (!lock.acquired) return;
+        if (!lock.acquired) {
+          appendAuditLog(action, detail, actorEmail, ip);
+          return;
+        }
         try {
-          const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
+          const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
           if (preSync?.synced) {
             appendAuditLog(action, detail, actorEmail, ip);
             await flushDatabaseToRemote(getDatabase(), {
               expectedRev: String(preSync.rev || ''),
               lockToken: lock.token || '',
+              onLockReleasedAtomically: () => lock.markReleased?.(),
             });
+          } else {
+            appendAuditLog(action, detail, actorEmail, ip);
           }
         } catch {
           // Abaikan kegagalan audit non-kritis agar respon penolakan autentikasi tetap cepat & tepat
@@ -1671,7 +1739,10 @@ export async function handleApiRequest(req, res) {
       const { token, payload } = signAccessToken(refreshedUser);
       await touchRemoteSessionHeartbeat(payload.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
 
+      let localLoginApplied = false;
       const applyLocalLoginState = () => {
+        if (localLoginApplied) return;
+        localLoginApplied = true;
         if (priorClaims?.jti) {
           revokeSessionRecord(priorClaims.jti);
         }
@@ -1684,23 +1755,27 @@ export async function handleApiRequest(req, res) {
           userAgent: userAgentStr,
           expiresAt: payload.exp,
         });
-        appendAuditLog('LOGIN_BERHASIL', `${roleAuditLabel} berhasil masuk pada ${loginIso}`, refreshedUser.email, ip);
+        // Idempotensi login: cegah duplikasi LOGIN_BERHASIL apabila percobaan ulang klien terjadi dalam 4 detik
+        if (!hasRecentDuplicateAudit('LOGIN_BERHASIL', refreshedUser.email, 4000)) {
+          appendAuditLog('LOGIN_BERHASIL', `${roleAuditLabel} berhasil masuk pada ${loginIso}`, refreshedUser.email, ip);
+        }
       };
 
       // Persistensi sesi & audit login ke cloud dengan CAS revision guard agar tidak pernah menimpa transaksi lain
       // sekaligus memastikan timestamp login & LOGIN_BERHASIL konsisten pada rekap Audit Trail.
       let persistedLoginInLock = false;
       if (isRemotePersistenceEnabled()) {
-        const lock = await acquireRemoteWriteLock({ ttlMs: 15000, waitTimeoutMs: 6000 });
+        const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 5000 });
         if (lock.acquired) {
           try {
-            const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
+            const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
             if (preSync?.synced) {
               priorActiveSessions = await listLiveConcurrentSessionsForEmail(refreshedUser.email, payload.jti);
               applyLocalLoginState();
               const flushRes = await flushDatabaseToRemote(getDatabase(), {
                 expectedRev: String(preSync.rev || ''),
                 lockToken: lock.token || '',
+                onLockReleasedAtomically: () => lock.markReleased?.(),
               });
               persistedLoginInLock = Boolean(flushRes?.flushed);
             }
@@ -1711,7 +1786,7 @@ export async function handleApiRequest(req, res) {
           }
         }
       }
-      if (!persistedLoginInLock) {
+      if (!persistedLoginInLock && !localLoginApplied) {
         priorActiveSessions = await listLiveConcurrentSessionsForEmail(refreshedUser.email, payload.jti);
         applyLocalLoginState();
       }
@@ -1763,20 +1838,22 @@ export async function handleApiRequest(req, res) {
         revokeSessionRecord(caller.jti);
         disconnectSseClientByJti(caller.email, caller.jti);
         await deleteRemoteSessionHeartbeat(caller.jti).catch(() => undefined);
-        appendAuditLog('LOGOUT_SESI', `Sesi ditutup oleh ${caller.email}`, caller.email, ip);
         if (isRemotePersistenceEnabled()) {
-          const lock = await acquireRemoteWriteLock({ ttlMs: 12000, waitTimeoutMs: 2500 });
+          const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 2500 });
+          let loggedLogout = false;
           if (lock.acquired) {
             try {
-              const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
+              const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
               // Hanya tulis snapshot ke remote apabila pull awal berhasil agar kontainer hangat basi
               // tidak pernah menimpa perubahan terbaru (misal siaran yang sudah dihentikan).
               if (preSync?.synced) {
                 revokeSessionRecord(caller.jti);
                 appendAuditLog('LOGOUT_SESI', `Sesi ditutup oleh ${caller.email}`, caller.email, ip);
+                loggedLogout = true;
                 await flushDatabaseToRemote(getDatabase(), {
                   expectedRev: String(preSync.rev || ''),
                   lockToken: lock.token || '',
+                  onLockReleasedAtomically: () => lock.markReleased?.(),
                 });
               }
             } catch {
@@ -1785,6 +1862,11 @@ export async function handleApiRequest(req, res) {
               await lock.release();
             }
           }
+          if (!loggedLogout) {
+            appendAuditLog('LOGOUT_SESI', `Sesi ditutup oleh ${caller.email}`, caller.email, ip);
+          }
+        } else {
+          appendAuditLog('LOGOUT_SESI', `Sesi ditutup oleh ${caller.email}`, caller.email, ip);
         }
         const remainingLive = await listLiveConcurrentSessionsForEmail(caller.email, caller.jti);
         notifySessionCountUpdated(
@@ -2198,7 +2280,7 @@ export async function handleApiRequest(req, res) {
           return true;
         }
         try {
-          const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true });
+          const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
           if (!preSync.synced) {
             sendJson(res, 503, { ok: false, error: 'Gagal menyinkronkan outbox email dari penyimpanan pusat.' });
             return true;
@@ -2207,6 +2289,7 @@ export async function handleApiRequest(req, res) {
           const flushRes = await flushDatabaseToRemote(getDatabase(), {
             expectedRev: String(preSync.rev || ''),
             lockToken: emailLock.token || '',
+            onLockReleasedAtomically: () => emailLock.markReleased?.(),
           });
           if (!flushRes.flushed) {
             invalidateRemoteSyncCache();
@@ -3791,10 +3874,61 @@ export async function handleApiRequest(req, res) {
             const previousPeriodsForSync = storeKey === 'prp_periods'
               ? readKvStore('prp_periods', []).value
               : null;
+            const previousSystemConfigForSync = storeKey === 'prp_system_config'
+              ? readKvStore('prp_system_config', {}).value
+              : null;
             const result = writeKvStore(storeKey, valueToPersist, caller.email);
             if (result.changed) {
               updatedKeys.push(storeKey);
-              appendAuditLog('SYNC_CONFIG_PRP', `Pembaruan ${storeKey} (v${result.version})`, caller.email, ip);
+              if (storeKey === 'prp_system_config') {
+                const prevMaint = Boolean(previousSystemConfigForSync?.maintenanceMode);
+                const nextMaint = Boolean(valueToPersist?.maintenanceMode);
+                if (prevMaint !== nextMaint) {
+                  appendAuditLog(
+                    'MAINTENANCE_MODE_DIPERBARUI',
+                    `Mode pemeliharaan diubah menjadi ${nextMaint ? 'AKTIF' : 'NONAKTIF'} oleh ${caller.email}`,
+                    caller.email,
+                    ip,
+                  );
+                } else {
+                  appendAuditLog(
+                    'KONFIGURASI_SISTEM',
+                    `Konfigurasi kebijakan sistem diperbarui (v${result.version})`,
+                    caller.email,
+                    ip,
+                  );
+                }
+              } else if (storeKey === 'prp_periods' && Array.isArray(valueToPersist)) {
+                const prevArr = Array.isArray(previousPeriodsForSync) ? previousPeriodsForSync : [];
+                const prevById = new Map(prevArr.map((p) => [String(p?.id || ''), p]));
+                const nextById = new Map(valueToPersist.map((p) => [String(p?.id || ''), p]));
+                const added = valueToPersist.filter((p) => p?.id && !prevById.has(String(p.id)));
+                const removed = prevArr.filter((p) => p?.id && !nextById.has(String(p.id)));
+                const modified = valueToPersist.filter((p) => {
+                  const prevP = prevById.get(String(p?.id || ''));
+                  return prevP && JSON.stringify(prevP) !== JSON.stringify(p);
+                });
+                const summaryParts = [];
+                if (added.length > 0) {
+                  summaryParts.push(`Tambah: ${added.map((p) => `${p.label || p.id} (${p.status})`).join(', ')}`);
+                }
+                if (modified.length > 0) {
+                  summaryParts.push(`Ubah: ${modified.map((p) => `${p.label || p.id} (${p.status}, Input: ${p.inputOpen ? 'Dibuka' : 'Ditutup'})`).join(', ')}`);
+                }
+                if (removed.length > 0) {
+                  summaryParts.push(`Hapus: ${removed.map((p) => p.label || p.id).join(', ')}`);
+                }
+                appendAuditLog(
+                  'PERIODE_EVALUASI',
+                  summaryParts.length > 0
+                    ? `${summaryParts.join(' | ')} (v${result.version})`
+                    : `Pembaruan daftar periode evaluasi (v${result.version})`,
+                  caller.email,
+                  ip,
+                );
+              } else {
+                appendAuditLog('SYNC_CONFIG_PRP', `Pembaruan ${storeKey} (v${result.version})`, caller.email, ip);
+              }
             }
             // Sinkronkan juga sections di prp_kpi_distribution_v1 apabila prp_kpi_config diperbarui dan tidak disertakan di request yang sama
             if (storeKey === 'prp_kpi_config' && Array.isArray(incomingVal?.sections) && !incomingStores.prp_kpi_distribution_v1) {
@@ -4288,6 +4422,10 @@ export async function handleApiRequest(req, res) {
             at: new Date().toISOString(),
           });
         });
+      }
+
+      if (updatedKeys.length === 0) {
+        req._skipRemoteFlush = true;
       }
 
       const { stores: responseStores, meta: responseMeta } = sanitizeStoresAndMetaForCaller(
@@ -4875,9 +5013,7 @@ export async function handleApiRequest(req, res) {
     try {
       await finalizeDeferredResponse();
     } finally {
-      if (remoteWriteLock) {
-        await remoteWriteLock.release().catch(() => undefined);
-      }
+      await releaseRemoteWriteLockOnce();
       slot.release?.();
     }
   }

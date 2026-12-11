@@ -2184,3 +2184,28 @@ test('Regresi Batch 11 (#5 Draft periode baru, #2 distribusi aktivasi prp_period
     window.removeEventListener('prp-admin-updated', onAdminEvt);
   }
 });
+
+test('Regresi Batch 12 (#2 bebas periodsList crash di SPIAuditWorkspace & #5 periode blank mulai 1 indikator kosong)', async () => {
+  const spiSrc = await readFile(new URL('../src/features/kpi/components/SPIAuditWorkspace.jsx', import.meta.url), 'utf8');
+  assert.equal(/\bperiodsList\b/.test(spiSrc), false, 'SPIAuditWorkspace.jsx tidak boleh merujuk variabel tak terdefinisi periodsList');
+
+  memory.clear();
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin', role: 'superadmin_prp', status: 'Aktif' };
+  const blankForm = store.ensureKpiFormForPeriod(
+    {
+      id: 'PER-BLANK-2027',
+      label: 'Periode Blank 2027',
+      start: '2027-01-01',
+      end: '2027-12-31',
+      status: 'Active',
+      inputOpen: true,
+      tableTemplate: 'blank',
+    },
+    adminUser,
+    KPI_SECTIONS_CONFIG,
+    { useBlankTemplate: true },
+  );
+  assert.ok(blankForm, 'ensureKpiFormForPeriod wajib menghasilkan form baru untuk periode blank');
+  const totalItems = (blankForm.sections || []).reduce((acc, s) => acc + (s.items || []).length, 0);
+  assert.equal(totalItems, 1, 'Periode baru dengan tableTemplate=blank wajib mulai dengan 1 indikator kosong (bukan mewarisi 30 indikator)');
+});

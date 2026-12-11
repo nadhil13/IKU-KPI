@@ -5298,20 +5298,25 @@ test('Regresi Batch 11 (K1 anti-rollback 409 VERSION_CONFLICT, CAS remote persis
         if (op === 'EVAL') {
           const script = String(cmd[1] || '');
           const numKeys = Number(cmd[2] || 0);
-          if (numKeys === 3 && script.includes('REV_MISMATCH')) {
+          if ((numKeys === 3 || numKeys === 4) && script.includes('REV_MISMATCH')) {
             const lockKey = String(cmd[3] || '');
             const revKey = String(cmd[4] || '');
             const stateKey = String(cmd[5] || '');
-            const lockTok = String(cmd[6] || '');
-            const expRev = String(cmd[7] || '');
-            const snapVal = String(cmd[8] || '');
-            const nextRev = String(cmd[9] || '');
+            const auditKey = numKeys === 4 ? String(cmd[6] || '') : '';
+            const argBase = 3 + numKeys;
+            const lockTok = String(cmd[argBase] || '');
+            const expRev = String(cmd[argBase + 1] || '');
+            const snapVal = String(cmd[argBase + 2] || '');
+            const nextRev = String(cmd[argBase + 3] || '');
+            const auditVal = numKeys === 4 ? String(cmd[argBase + 4] || '') : '';
             const curLock = kvStore.get(lockKey) || '';
             if (lockTok && curLock !== lockTok) return 'LOCK_LOST';
             const curRev = kvStore.get(revKey) || '';
             if (expRev && curRev !== expRev) return `REV_MISMATCH:${curRev}`;
             kvStore.set(stateKey, snapVal);
+            if (auditKey && auditVal) kvStore.set(auditKey, auditVal);
             kvStore.set(revKey, nextRev);
+            if (lockTok) kvStore.delete(lockKey);
             return 'OK';
           }
           const targetKey = String(cmd[3] || '');
@@ -5327,14 +5332,18 @@ test('Regresi Batch 11 (K1 anti-rollback 409 VERSION_CONFLICT, CAS remote persis
       try {
         const parsed = JSON.parse(bodyStr);
         if (req.url === '/pipeline' && Array.isArray(parsed)) {
+          const outList = parsed.map((c) => ({ result: runCmd(c) }));
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(parsed.map((c) => ({ result: runCmd(c) }))));
+          res.end(JSON.stringify(outList));
           return;
         }
+        const outVal = runCmd(parsed);
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ result: runCmd(parsed) }));
+        res.end(JSON.stringify({ result: outVal }));
       } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
+        if (!res.headersSent) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+        }
         res.end(JSON.stringify({ error: err.message }));
       }
     });
@@ -5521,6 +5530,231 @@ test('Regresi Batch 11 (K1 anti-rollback 409 VERSION_CONFLICT, CAS remote persis
 
     const syncCheck = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
     assert.equal(syncCheck.synced, true);
+  } finally {
+    if (prevUrl === undefined) delete process.env.KV_REST_API_URL;
+    else process.env.KV_REST_API_URL = prevUrl;
+    if (prevTok === undefined) delete process.env.KV_REST_API_TOKEN;
+    else process.env.KV_REST_API_TOKEN = prevTok;
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(':memory:');
+    await new Promise((resolve) => kvServer.close(resolve));
+    try { fs.rmSync(tmpDirA, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(tmpDirB, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('Regresi Batch 12 (K1 pelepasan lock atomik & split audit, K2 idempotensi login SPI, K3 klien aktif lintas kontainer, K4 filter Hari Ini, fail-fast kuota KV, & template kosong periode baru)', async () => {
+  const { default: http } = await import('node:http');
+  const { resetRemoteSyncCache } = await import('../backend/src/services/remotePersistence.js');
+  const kvStore = new Map();
+  let simulateQuotaError = false;
+  let evalSetCount = 0;
+
+  const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-b12-a-'));
+  const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'performa-b12-b-'));
+
+  const kvServer = http.createServer((req, res) => {
+    let bodyStr = '';
+    req.on('data', (chunk) => { bodyStr += chunk; });
+    req.on('end', () => {
+      const runCmd = (cmd) => {
+        const op = String(cmd[0] || '').toUpperCase();
+        const key = String(cmd[1] || '');
+        if (simulateQuotaError && (op === 'SET' || op === 'EVAL')) {
+          throw new Error('ERR max monthly bandwidth exceeded');
+        }
+        if (op === 'GET') return kvStore.has(key) ? kvStore.get(key) : null;
+        if (op === 'MGET') return cmd.slice(1).map((k) => (kvStore.has(String(k)) ? kvStore.get(String(k)) : null));
+        if (op === 'SET') {
+          const val = String(cmd[2] ?? '');
+          const hasNx = cmd.slice(3).some((arg) => String(arg).toUpperCase() === 'NX');
+          if (hasNx && kvStore.has(key)) return null;
+          kvStore.set(key, val);
+          return 'OK';
+        }
+        if (op === 'DEL') return kvStore.delete(key) ? 1 : 0;
+        if (op === 'EVAL') {
+          const script = String(cmd[1] || '');
+          const numKeys = Number(cmd[2] || 0);
+          if (numKeys === 4 && script.includes('REV_MISMATCH')) {
+            const lockKey = String(cmd[3] || '');
+            const revKey = String(cmd[4] || '');
+            const stateKey = String(cmd[5] || '');
+            const auditKey = String(cmd[6] || '');
+            const lockTok = String(cmd[7] || '');
+            const expRev = String(cmd[8] || '');
+            const snapVal = String(cmd[9] || '');
+            const nextRev = String(cmd[10] || '');
+            const auditVal = String(cmd[11] || '');
+            const curLock = kvStore.get(lockKey) || '';
+            if (lockTok && curLock !== lockTok) return 'LOCK_LOST';
+            const curRev = kvStore.get(revKey) || '';
+            if (expRev && curRev !== expRev) return `REV_MISMATCH:${curRev}`;
+            kvStore.set(stateKey, snapVal);
+            if (auditVal) kvStore.set(auditKey, auditVal);
+            kvStore.set(revKey, nextRev);
+            if (lockTok) kvStore.delete(lockKey);
+            evalSetCount += 1;
+            return 'OK';
+          }
+          const targetKey = String(cmd[3] || '');
+          const expected = String(cmd[4] || '');
+          if (kvStore.get(targetKey) === expected) {
+            kvStore.delete(targetKey);
+            return 1;
+          }
+          return 0;
+        }
+        return 'OK';
+      };
+      try {
+        const parsed = JSON.parse(bodyStr);
+        if (req.url === '/pipeline' && Array.isArray(parsed)) {
+          const outList = parsed.map((c) => ({ result: runCmd(c) }));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(outList));
+          return;
+        }
+        const outVal = runCmd(parsed);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ result: outVal }));
+      } catch (err) {
+        if (!res.headersSent) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+        }
+        res.end(JSON.stringify({ error: err.message }));
+      }
+    });
+  });
+
+  await new Promise((resolve) => kvServer.listen(0, '127.0.0.1', resolve));
+  const kvPort = kvServer.address().port;
+  const prevUrl = process.env.KV_REST_API_URL;
+  const prevTok = process.env.KV_REST_API_TOKEN;
+
+  try {
+    process.env.KV_REST_API_URL = `http://127.0.0.1:${kvPort}`;
+    process.env.KV_REST_API_TOKEN = 'batch12-secret';
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(path.join(tmpDirA, 'a.sqlite'));
+
+    // 1. Login Admin -> buat periode blank QA12, aktifkan, buat akun pimpinan uji, kirim broadcast, toggle maintenance beruntun (0x 503!)
+    const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'admin@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.json.accessToken;
+    assert.equal(kvStore.has('performa:itpln:write_lock:v1'), false, 'write_lock wajib sudah dilepas atomik sebelum respons selesai');
+
+    const boot = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+    assert.equal(boot.status, 200);
+    const verPeriods = Number(boot.json.meta?.prp_periods?.version || 1);
+
+    // 2. Aktifkan periode baru dengan tableTemplate: 'blank' -> harus menghasilkan form 1 perspektif / 1 indikator (BUKAN 30!)
+    const pushBlankPeriod = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        clientId: 'b12-admin',
+        expectedVersions: { prp_periods: verPeriods },
+        stores: {
+          prp_periods: [
+            { id: 'PER-QA12', label: 'Periode Uji QA12', start: '2026-01-01', end: '2027-12-31', status: 'Active', inputOpen: true, tableTemplate: 'blank' },
+            { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Archived', inputOpen: false },
+          ],
+        },
+      },
+    });
+    assert.equal(pushBlankPeriod.status, 200, 'Aktivasi periode baru QA12 tidak boleh gagal 503');
+    assert.equal(kvStore.has('performa:itpln:write_lock:v1'), false, 'write_lock wajib langsung kosong pasca push periode');
+    const qa12Form = (pushBlankPeriod.json.stores?.prp_kpi_distribution_v1?.forms || []).find(
+      (f) => String(f.periodId || f.period) === 'PER-QA12',
+    );
+    assert.ok(qa12Form, 'Periode aktif QA12 wajib memiliki formulir terdistribusi');
+    const qa12ItemCount = (qa12Form.sections || []).reduce((acc, s) => acc + (s.items || []).length, 0);
+    assert.equal(qa12ItemCount, 1, 'Periode baru dengan tableTemplate=blank wajib mulai dengan 1 indikator kosong, bukan mewarisi 30 indikator');
+
+    // 3. Push identik (no-op) wajib melewatkan penulisan ke Redis (evalSetCount tidak bertambah)
+    const evalBeforeNoop = evalSetCount;
+    const noopPush = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        clientId: 'b12-admin',
+        stores: {
+          prp_periods: pushBlankPeriod.json.stores.prp_periods,
+        },
+      },
+    });
+    assert.equal(noopPush.status, 200);
+    assert.equal(noopPush.json.updatedKeys.length, 0);
+    assert.equal(evalSetCount, evalBeforeNoop, 'Push identik tidak boleh menulis ulang snapshot ke Redis');
+
+    // 4. Toggle maintenance ON -> OFF beruntun -> audit mencatat MAINTENANCE_MODE_DIPERBARUI & kunci tidak pernah macet
+    const maintOn = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        clientId: 'b12-admin',
+        stores: { prp_system_config: { maintenanceMode: true, maintenanceMessage: 'Uji QA12' } },
+      },
+    });
+    assert.equal(maintOn.status, 200);
+    assert.equal(kvStore.has('performa:itpln:write_lock:v1'), false);
+
+    const maintOff = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        clientId: 'b12-admin',
+        stores: { prp_system_config: { maintenanceMode: false, maintenanceMessage: 'Normal' } },
+      },
+    });
+    assert.equal(maintOff.status, 200);
+    assert.equal(kvStore.has('performa:itpln:write_lock:v1'), false);
+
+    // 5. Audit split & gzip terverifikasi di Remote KV
+    const rawCoreSnap = kvStore.get('performa:itpln:state_snapshot:v1') || '';
+    const rawAuditSnap = kvStore.get('performa:itpln:audit_logs:v1') || '';
+    assert.ok(rawCoreSnap.startsWith('gz:'), 'Snapshot inti wajib terkompresi gzip untuk menghemat bandwidth Upstash');
+    assert.ok(rawAuditSnap.length > 0, 'Audit log wajib dipisah ke key terpisah performa:itpln:audit_logs:v1');
+
+    // 6. Kontainer B dingin: SPI login 3x berturut-turut dalam <1 detik -> idempotensi mencegah duplikasi LOGIN_BERHASIL
+    resetRemoteSyncCache();
+    closeDatabase();
+    getDatabase(path.join(tmpDirB, 'b.sqlite'));
+    const spi1 = await invokeApi('POST', '/api/v1/auth/login', { body: { email: 'spi@itpln.ac.id', password: 'password' } });
+    const spi2 = await invokeApi('POST', '/api/v1/auth/login', { body: { email: 'spi@itpln.ac.id', password: 'password' } });
+    assert.equal(spi1.status, 200);
+    assert.equal(spi2.status, 200);
+
+    // 7. K3: /api/v1/system/status pada kontainer B melaporkan >= 1 klien aktif lintas kontainer (bukan 0!)
+    const statusRes = await invokeApi('GET', '/api/v1/system/status', { token: adminToken });
+    assert.equal(statusRes.status, 200);
+    assert.ok(statusRes.json.realtime.authenticatedClients >= 1, 'Status sistem tidak boleh menampilkan 0 klien ketika sesi aktif sedang terhubung');
+
+    // 8. K4: Filter Audit "Hari Ini" pada kontainer B mengembalikan seluruh entri hari ini termasuk PERIODE_EVALUASI & MAINTENANCE_MODE_DIPERBARUI
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    const auditToday = await invokeApi('GET', `/api/v1/audit?from=${todayUtc}&to=${todayUtc}&tzOffset=0`, { token: adminToken });
+    assert.equal(auditToday.status, 200);
+    const actionsToday = auditToday.json.entries.map((e) => e.action);
+    assert.ok(actionsToday.includes('PERIODE_EVALUASI'), 'Filter Hari Ini wajib menyertakan PERIODE_EVALUASI yang ter-commit');
+    assert.ok(actionsToday.includes('MAINTENANCE_MODE_DIPERBARUI'), 'Filter Hari Ini wajib menyertakan MAINTENANCE_MODE_DIPERBARUI');
+    const spiLoginCount = auditToday.json.entries.filter((e) => e.action === 'LOGIN_BERHASIL' && e.actor === 'spi@itpln.ac.id').length;
+    assert.equal(spiLoginCount, 1, 'Percobaan login SPI berulang dalam jendela singkat wajib terdeduplikasi (1 entri, bukan 8)');
+
+    // 9. Fail-fast kuota Redis: error kuota Upstash harus gagal cepat (< 2 detik) dengan code REMOTE_STORAGE_ERROR (bukan menyamar sibuk 11 detik)
+    simulateQuotaError = true;
+    const t0 = Date.now();
+    const quotaFailRes = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminToken,
+      body: {
+        clientId: 'b12-quota',
+        stores: { prp_system_config: { maintenanceMode: true } },
+      },
+    });
+    const elapsedMs = Date.now() - t0;
+    assert.equal(quotaFailRes.status, 503);
+    assert.equal(quotaFailRes.json.code, 'REMOTE_STORAGE_ERROR', 'Error kuota storage wajib dilaporkan sebagai REMOTE_STORAGE_ERROR, bukan STORAGE_LOCK_BUSY');
+    assert.ok(elapsedMs < 3500, `Error kuota storage wajib fail-fast (<3.5s), aktual: ${elapsedMs}ms`);
   } finally {
     if (prevUrl === undefined) delete process.env.KV_REST_API_URL;
     else process.env.KV_REST_API_URL = prevUrl;

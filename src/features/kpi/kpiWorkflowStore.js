@@ -9,6 +9,7 @@ import {
   writeScopedRaw,
 } from '../../lib/scopedStorage.js';
 import {
+  buildBlankKpiTableStructure,
   createId,
   normalizeKpiSections,
   normalizeKpiTableConfig,
@@ -1554,7 +1555,7 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
   });
 }
 
-export function ensureKpiFormForPeriod(periodObj, actor = null, fallbackSections = []) {
+export function ensureKpiFormForPeriod(periodObj, actor = null, fallbackSections = [], { useBlankTemplate = false } = {}) {
   if (!periodObj || (!periodObj.id && !periodObj.label)) return null;
   const state = readKpiWorkflow();
   const forms = Array.isArray(state.forms) ? [...state.forms] : [];
@@ -1587,12 +1588,18 @@ export function ensureKpiFormForPeriod(periodObj, actor = null, fallbackSections
     return updated;
   }
 
+  const wantsBlank = Boolean(useBlankTemplate || String(periodObj.tableTemplate || '').toLowerCase() === 'blank');
   const savedCfg = read('prp_kpi_config', null);
-  const templateSections = Array.isArray(savedCfg?.sections) && savedCfg.sections.length > 0
-    ? savedCfg.sections
-    : (forms[forms.length - 1]?.sections?.length > 0
-      ? forms[forms.length - 1].sections
-      : (Array.isArray(fallbackSections) ? fallbackSections : []));
+  const blankInit = wantsBlank ? buildBlankKpiTableStructure() : null;
+  const templateSections = wantsBlank
+    ? (Array.isArray(fallbackSections) && fallbackSections.length > 0 && fallbackSections.length <= 3
+        ? fallbackSections
+        : blankInit.sections)
+    : (Array.isArray(savedCfg?.sections) && savedCfg.sections.length > 0
+        ? savedCfg.sections
+        : (forms[forms.length - 1]?.sections?.length > 0
+          ? forms[forms.length - 1].sections
+          : (Array.isArray(fallbackSections) ? fallbackSections : [])));
   if (templateSections.length === 0) return null;
   const normalizedSections = normalizeKpiSections(clone(templateSections));
   const units = getKpiUnits();
@@ -1607,9 +1614,11 @@ export function ensureKpiFormForPeriod(periodObj, actor = null, fallbackSections
     formId = `${formId}_${Math.random().toString(36).slice(2, 5)}`;
   }
 
-  const templateTableConfig = savedCfg?.tableConfig
-    ? normalizeKpiTableConfig(savedCfg.tableConfig)
-    : (forms[forms.length - 1]?.tableConfig ? normalizeKpiTableConfig(forms[forms.length - 1].tableConfig) : normalizeKpiTableConfig(null));
+  const templateTableConfig = wantsBlank
+    ? normalizeKpiTableConfig(blankInit?.tableConfig || null)
+    : (savedCfg?.tableConfig
+        ? normalizeKpiTableConfig(savedCfg.tableConfig)
+        : (forms[forms.length - 1]?.tableConfig ? normalizeKpiTableConfig(forms[forms.length - 1].tableConfig) : normalizeKpiTableConfig(null)));
   const newForm = {
     id: formId,
     version: 1,

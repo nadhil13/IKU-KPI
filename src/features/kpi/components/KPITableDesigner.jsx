@@ -465,7 +465,8 @@ export default function KPITableDesigner() {
     const matchedForm = targetPeriod ? getFormForPeriod(targetPeriod, undefined, { fallbackToLatest: false }) : null;
     const isExistingActivePeriod = Boolean(selectedPeriodMeta?.isOpenForInput && matchedForm);
     if (!isExistingActivePeriod) return undefined;
-    const timer = window.setTimeout(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
       try {
         const actor = currentUser?.email || 'Superadmin PRP';
         publishKpiSections(normalized, {
@@ -476,13 +477,33 @@ export default function KPITableDesigner() {
           snapshot: false,
         });
         syncActiveKpiFormSections(normalized, { actor, period: targetPeriod, tableConfig });
-        setHasUnsavedChanges(false);
+        if (getAccessToken()) {
+          const pushRes = await flushPendingStorePushNow().catch(() => ({ ok: false }));
+          if (!cancelled && pushRes?.ok) {
+            setHasUnsavedChanges(false);
+          }
+        } else if (!cancelled) {
+          setHasUnsavedChanges(false);
+        }
       } catch {
-        notify('Live sync gagal menyimpan konfigurasi.');
+        if (!cancelled) notify('Live sync gagal menyimpan konfigurasi.');
       }
     }, 900);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [normalized, tableConfig, liveSync, hasBlockingError, notify, currentUser?.email, periodString, selectedPeriodMeta]);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges || typeof window === 'undefined') return undefined;
+    const onBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges]);
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
 
@@ -1246,6 +1267,12 @@ export default function KPITableDesigner() {
       setTableConfig(normalizeKpiTableConfig(periodDraft.tableConfig || null));
       setHasUnsavedChanges(true);
       notify(`Draft rancangan tabel periode ${displayLabel} dimuat ke editor.`);
+    } else if (matchedPeriodMeta?.tableTemplate === 'blank' || matchedPeriodMeta?.status === 'Draft') {
+      const blankInit = buildBlankKpiTableStructure();
+      setSections(blankInit.sections);
+      setTableConfig(blankInit.tableConfig);
+      setHasUnsavedChanges(true);
+      notify(`Periode baru ${displayLabel} dibuka dengan tabel kosong siap susun (1 perspektif, 1 indikator). Tekan "Sinkronkan Master Tabel" atau "Buka & Kirim" setelah selesai.`);
     } else {
       setHasUnsavedChanges(false);
       notify(`Periode ${displayLabel} belum memiliki tabel tersendiri. Anda dapat menyusun tabel khusus periode ${displayLabel} atau gunakan tombol "+ Periode / Tahun Baru".`);
@@ -1838,6 +1865,8 @@ export default function KPITableDesigner() {
                   const defaults = migrate(KPI_SECTIONS_CONFIG);
                   const defaultCfg = normalizeKpiTableConfig(null);
                   recordUndoPoint(sections, tableConfig);
+                  hasUserEditedRef.current = true;
+                  setHasUnsavedChanges(true);
                   setSections(defaults);
                   setTableConfig(defaultCfg);
                   setSimValues({});
@@ -3240,6 +3269,7 @@ export default function KPITableDesigner() {
                           onConfirm: () => {
                             const restored = migrate(clone(snapshot.sections));
                             hasUserEditedRef.current = true;
+                            setHasUnsavedChanges(true);
                             setSections(restored);
                             setSimValues({});
                             pushRealtimeStructureNow(restored, `Snapshot v${snapshot.version} dipulihkan dan disinkronkan ke seluruh unit.`);

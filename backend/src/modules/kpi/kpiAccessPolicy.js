@@ -995,7 +995,35 @@ export function ensureKpiFormsForActivePeriods(
     while (forms.some((f) => String(f?.id) === candidateId)) {
       candidateId = `${candidateId}_${Math.random().toString(36).slice(2, 5)}`;
     }
-    const templateTableConfig = kpiConfig?.tableConfig || forms[forms.length - 1]?.tableConfig || null;
+    const useBlankTemplate = String(periodObj.tableTemplate || '').toLowerCase() === 'blank';
+    const formSectionsForNewPeriod = useBlankTemplate
+      ? normalizeKpiSections([
+          {
+            id: 'SEC_A',
+            code: 'A',
+            title: 'PERSPEKTIF KINERJA UTAMA',
+            weight: 100,
+            isPenaltySection: false,
+            items: [
+              {
+                id: 'A_1',
+                no: '1',
+                indikator: 'Indikator Kinerja 1 (sesuaikan di Desainer Tabel KPI)',
+                pic: 'PRP',
+                bobot: 100,
+                targetNum: 100,
+                targetDisplay: '100',
+                satuan: '%',
+                calcType: 'ratio_direct',
+                rumusan: 'Realisasi / Target x 100%',
+                formulaExpr: '=E3/G3*100',
+                subRows: [{ id: 'A_1_r1', label: 'Realisasi Capaian', unit: '%', defaultVal: '' }],
+              },
+            ],
+          },
+        ])
+      : normalizedSections;
+    const templateTableConfig = useBlankTemplate ? null : (kpiConfig?.tableConfig || forms[forms.length - 1]?.tableConfig || null);
     const newForm = {
       id: candidateId,
       version: 1,
@@ -1004,7 +1032,7 @@ export function ensureKpiFormsForActivePeriods(
       periodLabel: periodObj.label || periodObj.id,
       title: `Lembar Evaluasi KPI ITPLN - ${periodObj.label || periodObj.id}`,
       deadline: periodObj.submissionDeadline || periodObj.end || '',
-      sections: normalizedSections,
+      sections: formSectionsForNewPeriod,
       ...(templateTableConfig ? { tableConfig: JSON.parse(JSON.stringify(templateTableConfig)) } : {}),
       units: kpiUnits,
       structureRevision: 1,

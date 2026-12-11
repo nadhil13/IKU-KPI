@@ -1449,6 +1449,22 @@ export function listActiveSessionsForEmail(email, excludeJti = null, { liveOnly 
   });
 }
 
+export function listAllActiveSessions({ liveTtlSec = LIVE_SESSION_TTL_SECONDS } = {}) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cutoffSec = nowSec - Math.max(15, Number(liveTtlSec) || LIVE_SESSION_TTL_SECONDS);
+  const db = getDatabase();
+  const rows = db
+    .prepare('SELECT jti, email, role, ip, user_agent AS userAgent, created_at AS createdAt, expires_at AS expiresAt, last_seen_at AS lastSeenAt FROM sessions WHERE revoked_at IS NULL AND expires_at >= ? ORDER BY created_at DESC LIMIT 200')
+    .all(nowSec);
+  return rows.filter((row) => {
+    if (Number(row.lastSeenAt) === -1) return false;
+    const lastSeen = Number(row.lastSeenAt) > 0
+      ? Number(row.lastSeenAt)
+      : Math.floor(Date.parse(String(row.createdAt || '')) / 1000);
+    return Number.isFinite(lastSeen) && lastSeen >= cutoffSec;
+  });
+}
+
 export function revokeOtherSessionsForEmail(email, keepJti) {
   if (!email) return 0;
   const cleanEmail = String(email).trim().toLowerCase();
@@ -1671,6 +1687,27 @@ export function deleteSpiAuditRecordForForm(formId, actorEmail = 'admin@itpln.ac
     deletedCount: Number(res?.changes || 0),
     state: fullState,
   };
+}
+
+export function hasRecentDuplicateAudit(action, actor, windowMs = 4000, detailPrefix = '') {
+  if (!action || !actor) return false;
+  try {
+    const db = getDatabase();
+    const row = db
+      .prepare('SELECT at, detail FROM audit_logs WHERE action = ? AND LOWER(actor) = ? ORDER BY seq DESC LIMIT 1')
+      .get(String(action), String(actor).trim().toLowerCase());
+    if (!row?.at) return false;
+    const prevMs = Date.parse(row.at);
+    if (!Number.isFinite(prevMs) || Date.now() - prevMs > Math.max(500, Number(windowMs) || 4000)) {
+      return false;
+    }
+    if (detailPrefix && !String(row.detail || '').startsWith(detailPrefix)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function appendAuditLog(action, detail, actor = 'system', ip = '127.0.0.1') {
