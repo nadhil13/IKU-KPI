@@ -23,6 +23,7 @@ import {
   isUserCoPicOnKpiItem,
   getUserPicCodes,
   normalizePicCodes,
+  resolveItemPicRoles,
   readKpiValidationRules,
 } from './kpiSchema';
 
@@ -1823,7 +1824,7 @@ export function syncPeriodMasterTable(sections, {
       ...prevForm,
       periodId: prevForm.periodId || resolvedPeriodId,
       period: targetPeriod,
-      periodLabel: prevForm.periodLabel || resolvedPeriodLabel,
+      periodLabel: resolvedPeriodLabel || prevForm.periodLabel,
       sections: normalized,
       tableConfig: cleanTableConfig,
       units,
@@ -2153,7 +2154,7 @@ export function distributeKpiForm(sections, {
       version: (Number(prevForm.version) || state.forms.length) + 1,
       periodId: prevForm.periodId || resolvedPeriodId,
       period: cleanPeriod,
-      periodLabel: prevForm.periodLabel || resolvedPeriodLabel,
+      periodLabel: resolvedPeriodLabel || prevForm.periodLabel,
       sections: normalized,
       tableConfig: cleanTableConfig,
       units,
@@ -2801,9 +2802,11 @@ export function clearUnitKpiDraft(formId, user, { clearPendingEvidence = false }
 
   if (previous && ['NEEDS_REVISION', 'REJECTED'].includes(previous.status)) {
     const emptyEditableValues = {};
+    const emptyEditableNotes = {};
     (form.sections || []).forEach((sec) => {
       (sec.items || []).forEach((item) => {
         if (!canUserEditKpiItem(item, user)) return;
+        emptyEditableNotes[item.id] = '';
         (item.subrows || []).forEach((sub) => {
           emptyEditableValues[sub.key] = '';
         });
@@ -2815,7 +2818,7 @@ export function clearUnitKpiDraft(formId, user, { clearPendingEvidence = false }
       unit: user.unit || user.name || user.email,
       picCodes: getUserPicCodes(user),
       values: emptyEditableValues,
-      notes: {},
+      notes: emptyEditableNotes,
       clearedExplicitly: true,
       updatedAt: new Date(nowMs).toISOString(),
     };
@@ -2829,10 +2832,12 @@ export function clearUnitKpiDraft(formId, user, { clearPendingEvidence = false }
 
   const nextEvidence = { ...(state.evidence || {}) };
   let clearedEvidenceKeys = [...(state._clearedEvidenceKeys || [])];
-  if (clearPendingEvidence && Array.isArray(nextEvidence[key])) {
-    const remaining = nextEvidence[key].filter((ev) => ev.status === 'VERIFIED');
+  if (clearPendingEvidence) {
+    const existingList = Array.isArray(nextEvidence[key]) ? nextEvidence[key] : [];
+    const remaining = existingList.filter((ev) => ev?.status === 'VERIFIED');
     if (remaining.length > 0) {
       nextEvidence[key] = remaining;
+      clearedEvidenceKeys = clearedEvidenceKeys.filter((k) => k !== key);
     } else {
       nextEvidence[key] = [];
       clearedEvidenceKeys = [...new Set([...clearedEvidenceKeys, key])];
@@ -3144,11 +3149,19 @@ export function saveUnitKpiDraft(formId, user, { values = {}, notes = {} } = {})
   });
 
   const filteredNotes = {};
-  Object.entries(notes || {}).forEach(([itemId, text]) => {
-    if (editableItemIds.has(itemId)) {
-      filteredNotes[itemId] = String(text ?? '');
-    }
-  });
+  const isRevisionResubmit = Boolean(previous && ['NEEDS_REVISION', 'REJECTED'].includes(previous.status));
+  if (isRevisionResubmit) {
+    // Pastikan setiap indikator editable menyimpan string kosong eksplisit bila catatan dikosongkan agar tidak bangkit dari submission lama
+    editableItemIds.forEach((itemId) => {
+      filteredNotes[itemId] = String(notes?.[itemId] ?? '');
+    });
+  } else {
+    Object.entries(notes || {}).forEach(([itemId, text]) => {
+      if (editableItemIds.has(itemId)) {
+        filteredNotes[itemId] = String(text ?? '');
+      }
+    });
+  }
 
   const existingDraft = state.drafts?.[key];
   if (
@@ -3286,15 +3299,20 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
     }
     if (sub) {
       const canOverlayDraft = draft && ['NEEDS_REVISION', 'REJECTED'].includes(sub.status);
+      const isClearedRevisionDraft = Boolean(canOverlayDraft && draft?.clearedExplicitly);
       candidates.push({
         email: unit.email,
         unit: sub.unit || unit.name,
-        picCodes: sub.picCodes || unit.picCodes || [],
+        picCodes: (Array.isArray(sub.picCodes) && sub.picCodes.length > 0) ? sub.picCodes : (unit.picCodes || []),
         status: sub.status,
         priority: STATUS_PRIORITY[sub.status] ?? 0,
         timestamp: (canOverlayDraft && draft.updatedAt) || sub.reviewedAt || sub.submittedAt || '',
-        values: canOverlayDraft ? { ...(sub.values || {}), ...(draft.values || {}) } : (sub.values || {}),
-        notes: canOverlayDraft ? { ...(sub.notes || {}), ...(draft.notes || {}) } : (sub.notes || {}),
+        values: isClearedRevisionDraft
+          ? (draft.values || {})
+          : (canOverlayDraft ? { ...(sub.values || {}), ...(draft.values || {}) } : (sub.values || {})),
+        notes: isClearedRevisionDraft
+          ? (draft.notes || {})
+          : (canOverlayDraft ? { ...(sub.notes || {}), ...(draft.notes || {}) } : (sub.notes || {})),
         evidence: ev,
       });
     } else if (draft || ev.length > 0) {
@@ -3315,9 +3333,9 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
   candidates.sort((a, b) => (b.priority - a.priority) || String(b.timestamp).localeCompare(String(a.timestamp)));
 
   const mergedValues = confirmedOnly ? {} : { ...(form.sharedValues || {}) };
-  const mergedNotes = {};
+  const mergedNotes = confirmedOnly ? {} : { ...(form.sharedNotes || {}) };
   const evidenceByItem = {};
-  const contributorsByItem = {};
+  const contributorsByItem = confirmedOnly ? {} : { ...(form.sharedContributorsByItem || {}) };
 
   form.sections.forEach((section) => {
     (section.items || []).forEach((item) => {
@@ -3331,18 +3349,32 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
       const permittedCandidates = candidates.filter((cand) => canUserEditKpiItem(item, fakeUserForMatch(cand)));
 
       const allItemEvidence = [];
+      const seenEvIds = new Set();
       permittedCandidates.forEach((cand) => {
         (cand.evidence || [])
-          .filter((ev) => ev.indicatorId === item.id)
+          .filter((ev) => String(ev.indicatorId || ev.itemId || '') === item.id)
           .forEach((ev) => {
+            if (ev?.id && seenEvIds.has(ev.id)) return;
+            if (ev?.id) seenEvIds.add(ev.id);
             allItemEvidence.push({
               ...ev,
+              indicatorId: ev.indicatorId || ev.itemId || item.id,
               submissionStatus: cand.status,
               unitName: cand.unit,
               unitEmail: cand.email,
             });
           });
       });
+      if (!confirmedOnly && Array.isArray(form.sharedEvidenceByItem?.[item.id])) {
+        form.sharedEvidenceByItem[item.id].forEach((ev) => {
+          if (!ev || (ev.id && seenEvIds.has(ev.id))) return;
+          if (ev.id) seenEvIds.add(ev.id);
+          allItemEvidence.push({
+            ...ev,
+            indicatorId: ev.indicatorId || ev.itemId || item.id,
+          });
+        });
+      }
       evidenceByItem[item.id] = allItemEvidence;
 
       const winner = permittedCandidates.find((cand) => (item.subrows || []).some((sub) => String(cand.values?.[sub.key] ?? '').trim() !== ''));
@@ -3937,7 +3969,15 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
   }
 
   const serverSummary = form.renbangValidationSummary || state?.validationByFormId?.[form.id] || null;
-  const rawUnits = Array.isArray(form.units) && form.units.length > 0 ? form.units : getKpiUnits();
+  const rawUnits = (Array.isArray(form.units) && form.units.length > 0 ? form.units : getKpiUnits())
+    .filter((u) => u && u.status !== 'Nonaktif' && !u._deleted && !u.deleted);
+  const allSectionItems = (form.sections || []).flatMap((sec) => sec.items || []);
+  const requiredPrimaryPics = new Set();
+  allSectionItems.forEach((item) => {
+    const { primaryPic } = resolveItemPicRoles(item);
+    if (primaryPic) requiredPrimaryPics.add(String(primaryPic).trim().toUpperCase());
+  });
+
   const scopedUnits = rawUnits.filter((unit) => {
     if (unit?.role === 'pimpinan' || unit?.role === 'superadmin_prp') return false;
     const email = String(unit?.email || '').trim().toLowerCase();
@@ -3956,21 +3996,69 @@ export function evaluateRenbangValidationStatus(formId, state = readKpiWorkflow(
     ? scopedUnits
     : rawUnits.filter((u) => String(u?.email || '').toLowerCase() !== 'spi@itpln.ac.id');
 
-  const unitBreakdown = effectiveUnits.map((unit) => {
+  // Hitung berbasis unit PIC Utama unik (deduplikasi akun pengguna ganda yang berbagi kode PIC Utama yang sama)
+  const rawUnitRows = effectiveUnits.map((unit) => {
     const key = submissionKey(form.id, unit.email);
     const sub = state.submissions?.[key] || null;
     const draft = state.drafts?.[key] || null;
-    const rawStatus = sub?.status || (draft ? 'DRAFT' : 'BELUM_MENGISI');
+    const hasDraftVals = Boolean(
+      draft
+      && (
+        Object.values(draft.values || {}).some((v) => String(v ?? '').trim() !== '')
+        || Object.values(draft.notes || {}).some((v) => String(v ?? '').trim() !== '')
+      ),
+    );
+    const rawStatus = sub?.status || (hasDraftVals ? 'DRAFT' : 'BELUM_MENGISI');
     const isValidated = rawStatus === 'APPROVED' || rawStatus === 'LOCKED';
+    const isSpiUnit = String(unit.email || '').trim().toLowerCase() === 'spi@itpln.ac.id';
+    const picList = normalizePicCodes(unit.picCodes || (isSpiUnit ? ['SPI'] : []));
+    const primaryMatches = requiredPrimaryPics.size > 0
+      ? picList.filter((p) => requiredPrimaryPics.has(String(p).trim().toUpperCase()))
+      : [];
     return {
       email: unit.email,
       name: unit.name,
-      picCodes: unit.picCodes || [],
+      picCodes: picList,
+      primaryMatches,
       status: rawStatus,
+      priority: STATUS_PRIORITY[rawStatus] ?? -1,
       isValidated,
       reviewedAt: sub?.reviewedAt || null,
     };
   });
+
+  let unitBreakdown = [];
+  if (requiredPrimaryPics.size > 0 && rawUnitRows.some((r) => r.primaryMatches.length > 0)) {
+    const byPrimaryPic = new Map();
+    rawUnitRows.forEach((row) => {
+      const bucketKeys = row.primaryMatches.length > 0
+        ? row.primaryMatches.map((p) => String(p).trim().toUpperCase())
+        : [String(row.email || '').trim().toLowerCase()];
+      bucketKeys.forEach((bk) => {
+        const prev = byPrimaryPic.get(bk);
+        if (!prev || row.priority > prev.priority || (row.priority === prev.priority && String(row.reviewedAt || '') > String(prev.reviewedAt || ''))) {
+          byPrimaryPic.set(bk, {
+            email: row.email,
+            name: row.name,
+            picCodes: row.picCodes,
+            status: row.status,
+            isValidated: row.isValidated,
+            reviewedAt: row.reviewedAt,
+          });
+        }
+      });
+    });
+    unitBreakdown = [...byPrimaryPic.values()];
+  } else {
+    unitBreakdown = rawUnitRows.map(({ email, name, picCodes, status, isValidated, reviewedAt }) => ({
+      email,
+      name,
+      picCodes,
+      status,
+      isValidated,
+      reviewedAt,
+    }));
+  }
 
   let totalUnits = unitBreakdown.length;
   let validatedUnits = unitBreakdown.filter((u) => u.isValidated).length;

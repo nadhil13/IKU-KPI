@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Bell, Radio, AlertTriangle, CheckCircle2, X } from 'lucide-react';
 
@@ -16,23 +16,55 @@ const KIND_META = {
   WORKFLOW: { label: 'ALUR KINERJA KPI', accent: '#094E68', bg: '#FFFFFF', border: '#094E68', icon: Bell },
 };
 
+function isPageActivelyViewed() {
+  if (typeof document === 'undefined') return true;
+  if (document.visibilityState === 'hidden') return false;
+  if (typeof document.hasFocus === 'function') return document.hasFocus();
+  return true;
+}
+
 function CornerPopupCard({ item, onDismiss, onOpen, onAcknowledge }) {
   const [exiting, setExiting] = useState(false);
+  const [pageHidden, setPageHidden] = useState(() => !isPageActivelyViewed());
   const durationMs = Math.max(2500, Math.min(8000, Number(item.durationMs) || POPUP_DURATION_MS));
+  const remainingRef = useRef(durationMs);
+  const startedAtRef = useRef(0);
 
   useEffect(() => {
-    const fadeDelay = Math.max(200, durationMs - EXIT_ANIM_MS);
+    if (typeof document === 'undefined' || typeof window === 'undefined') return undefined;
+    const syncActive = () => {
+      setPageHidden(!isPageActivelyViewed());
+    };
+    const onBlur = () => setPageHidden(true);
+    const onFocus = () => setPageHidden(document.visibilityState === 'hidden');
+    document.addEventListener('visibilitychange', syncActive);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', syncActive);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pageHidden) return undefined;
+    const leftMs = Math.max(250, remainingRef.current);
+    startedAtRef.current = Date.now();
+    const fadeDelay = Math.max(120, leftMs - EXIT_ANIM_MS);
     const fadeTimer = window.setTimeout(() => {
       setExiting(true);
     }, fadeDelay);
     const dismissTimer = window.setTimeout(() => {
       onDismiss(item.popupKey);
-    }, durationMs);
+    }, leftMs);
     return () => {
       window.clearTimeout(fadeTimer);
       window.clearTimeout(dismissTimer);
+      const elapsed = Date.now() - startedAtRef.current;
+      remainingRef.current = Math.max(0, remainingRef.current - elapsed);
     };
-  }, [durationMs, item.popupKey, onDismiss]);
+  }, [pageHidden, item.popupKey, onDismiss]);
 
   const kindKey = String(item.kind || 'SYSTEM').toUpperCase();
   const tone = KIND_META[kindKey] || {
@@ -218,6 +250,7 @@ function CornerPopupCard({ item, onDismiss, onOpen, onAcknowledge }) {
             background: tone.accent,
             transformOrigin: 'left center',
             animation: `notifPopupDrain ${durationMs}ms linear forwards`,
+            animationPlayState: pageHidden ? 'paused' : 'running',
           }}
         />
       </div>

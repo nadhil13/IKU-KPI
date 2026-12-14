@@ -66,12 +66,19 @@ export default function Login() {
     const refresh = (event) => {
       if (event?.type === 'storage' && event.key && !['prp_users', 'prp_system_config'].includes(event.key)) return;
       const localCfg = readSystemConfig();
-      setServerMeta((prev) => ({
-        ...prev,
-        institutionName: String(localCfg?.institutionName || prev.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN',
-        maintenanceMode: Boolean(localCfg?.maintenanceMode),
-        maintenanceMessage: String(localCfg?.maintenanceMessage || ''),
-      }));
+      setServerMeta((prev) => {
+        // Saat server terhubung, jangan timpa status maintenance dengan cache localStorage basi;
+        // verifikasi langsung lewat /api/v1/public/meta agar banner selalu akurat.
+        if (prev.connected && event?.key !== 'prp_system_config') {
+          return prev;
+        }
+        return {
+          ...prev,
+          institutionName: String(localCfg?.institutionName || prev.institutionName || 'Institut Teknologi PLN').trim() || 'Institut Teknologi PLN',
+          maintenanceMode: Boolean(localCfg?.maintenanceMode),
+          maintenanceMessage: String(localCfg?.maintenanceMessage || ''),
+        };
+      });
       setUsersRevision((n) => n + 1);
       if (event?.type === 'storage' && event.key === 'prp_system_config') {
         syncPublicMeta();

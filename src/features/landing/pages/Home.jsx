@@ -5,6 +5,7 @@ import { Briefcase, Compass, LogIn, ShieldCheck, TrendingUp, Users } from 'lucid
 import { readMergedUsers } from '../../auth/authAccounts';
 import { readSystemConfig } from '../../internal/adminStore';
 import { fetchPublicPortalMeta } from '../../../lib/realtimeSync';
+import { KPI_SECTIONS_CONFIG } from '../../kpi/kpiTemplateConfig';
 import { smoothScrollTo } from '../../../lib/smoothScroll';
 import {
   ARCH_EASE,
@@ -73,43 +74,62 @@ export default function Home() {
     [accountCount],
   );
 
-  const perspectiveCards = useMemo(
-    () => [
-      {
-        code: 'PERSPEKTIF A',
-        weightLabel: 'Bobot 25%',
-        icon: TrendingUp,
-        title: 'Keberlanjutan & Finansial',
-        summary: 'Pertumbuhan pendapatan institusi, realisasi kerja sama dan riset berbayar, serta efisiensi arus kas operasional unit kerja ITPLN.',
-        focus: 'BKU · BAKT · LPPM · PRP',
-      },
-      {
-        code: 'PERSPEKTIF B',
-        weightLabel: 'Bobot 35%',
-        icon: Users,
-        title: 'Mahasiswa & Pemangku Kepentingan',
-        summary: 'Mutu layanan akademik, kepuasan mahasiswa dan mitra industri ketenagalistrikan, penerimaan mahasiswa baru, serta keterserapan lulusan.',
-        focus: 'BAAK · BPIK · PJM · Kemahasiswaan',
-      },
-      {
-        code: 'PERSPEKTIF C',
-        weightLabel: 'Bobot 40%',
-        icon: Briefcase,
-        title: 'Proses Bisnis Internal & Kapabilitas',
-        summary: 'Kepatuhan kalender akademik, transformasi sistem digital BPTI, publikasi riset bereputasi, sertifikasi kompetensi, dan layanan biro.',
-        focus: 'BPTI · LPPM · SDM · LSP · Perpustakaan',
-      },
-      {
-        code: 'PERSPEKTIF D',
-        weightLabel: 'Kepatuhan (Pengurang)',
-        icon: ShieldCheck,
-        title: 'Kepatuhan, Tata Kelola & Audit SPI',
-        summary: 'Ketepatan pelaporan anggaran dan tata kelola, kepatuhan sistem informasi dan WBS, serta tindak lanjut hasil pemeriksaan SPI (D.6).',
-        focus: 'BAG · BAKT · PRP · BPTI · WBS · SPI',
-      },
-    ],
-    [],
-  );
+  const perspectiveMetrics = useMemo(() => {
+    const byCode = new Map(KPI_SECTIONS_CONFIG.map((sec) => [String(sec.code || '').toUpperCase(), sec]));
+    const positiveSum = KPI_SECTIONS_CONFIG
+      .filter((sec) => !sec.isPenaltySection)
+      .reduce((acc, sec) => acc + (Number(sec.totalWeight) || 0), 0);
+    const penaltySum = KPI_SECTIONS_CONFIG
+      .filter((sec) => sec.isPenaltySection)
+      .reduce((acc, sec) => acc + (Number(sec.totalWeight) || 0), 0);
+    const weightOf = (code, fallback) => {
+      const sec = byCode.get(code);
+      return sec && Number.isFinite(Number(sec.totalWeight)) ? Number(sec.totalWeight) : fallback;
+    };
+    const wA = weightOf('A', 25);
+    const wB = weightOf('B', 26);
+    const wC = weightOf('C', 49);
+    const wD = weightOf('D', -15);
+    return {
+      positiveSum,
+      penaltySum,
+      cards: [
+        {
+          code: 'PERSPEKTIF A',
+          weightLabel: `Bobot ${wA}%`,
+          icon: TrendingUp,
+          title: 'Keberlanjutan & Finansial',
+          summary: 'Pertumbuhan pendapatan institusi, realisasi kerja sama dan riset berbayar, serta efisiensi arus kas operasional unit kerja ITPLN.',
+          focus: 'PPA · BAKT · BKU · LPPM · PRP',
+        },
+        {
+          code: 'PERSPEKTIF B',
+          weightLabel: `Bobot ${wB}%`,
+          icon: Users,
+          title: 'Mahasiswa & Pemangku Kepentingan',
+          summary: 'Mutu layanan akademik, kepuasan mahasiswa dan mitra industri ketenagalistrikan, penerimaan mahasiswa baru, serta keterserapan lulusan.',
+          focus: 'PPA · PJM · BPKA · BKK · BKAI · BPIK',
+        },
+        {
+          code: 'PERSPEKTIF C',
+          weightLabel: `Bobot ${wC}%`,
+          icon: Briefcase,
+          title: 'Proses Bisnis Internal & Kapabilitas',
+          summary: 'Kepatuhan kalender akademik, transformasi sistem digital BPTI, publikasi riset bereputasi, sertifikasi kompetensi, dan layanan biro.',
+          focus: 'FAK · LPPM · SDM · BKAN · BPTI · PJM',
+        },
+        {
+          code: 'PERSPEKTIF D',
+          weightLabel: `Kepatuhan (Pengurang ${wD} Poin)`,
+          icon: ShieldCheck,
+          title: 'Kepatuhan, Tata Kelola & Audit SPI',
+          summary: 'Ketepatan pelaporan anggaran dan tata kelola, kepatuhan sistem informasi dan WBS, serta tindak lanjut hasil pemeriksaan SPI (D.6).',
+          focus: 'BAG · BAKT · PRP · BPTI · WBS · SPI',
+        },
+      ],
+    };
+  }, []);
+  const perspectiveCards = perspectiveMetrics.cards;
 
   const performanceFlowSteps = useMemo(
     () => [
@@ -635,7 +655,7 @@ export default function Home() {
               </h4>
             </div>
             <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.7rem', fontWeight: 700, color: '#334155' }}>
-              Skor Positif A + B + C = 100 Poin · Kepatuhan D = Pengurang
+              Skor Positif A + B + C = {perspectiveMetrics.positiveSum} Poin · Kepatuhan D = Pengurang ({perspectiveMetrics.penaltySum} Poin)
             </span>
           </div>
 

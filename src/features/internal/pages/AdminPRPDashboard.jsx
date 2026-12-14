@@ -263,7 +263,7 @@ export default function AdminPRPDashboard({ executiveOnly = false } = {}) {
 
     const sections = periodForm?.sections?.length
       ? normalizeKpiSections(periodForm.sections)
-      : fallbackSections;
+      : [];
 
     const board = periodForm
       ? readIntegratedKpiBoard(periodForm.id, currentWorkflow, { confirmedOnly: false })
@@ -1457,7 +1457,7 @@ export default function AdminPRPDashboard({ executiveOnly = false } = {}) {
               fontWeight: 700,
             }}
           >
-            Periode historis {selectedPeriodMeta.label} belum memiliki rekaman distribusi formulir KPI aktif. Menampilkan kerangka indikator standar dengan nilai kosong.
+            Arsip periode {selectedPeriodMeta.label} tidak memiliki rekaman struktur tabel maupun distribusi formulir KPI tersimpan. Sistem tidak menampilkan indikator periode berjalan untuk menjaga integritas data historis.
           </div>
         )}
 

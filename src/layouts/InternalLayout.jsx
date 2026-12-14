@@ -124,6 +124,20 @@ export default function InternalLayout() {
   const [telemetryTick, setTelemetryTick] = useState(0);
   const [broadcastTick, setBroadcastTick] = useState(0);
   const [cornerPopups, setCornerPopups] = useState([]);
+  const isTabActivelyViewed = useCallback(() => {
+    if (typeof document === 'undefined') return true;
+    if (document.visibilityState === 'hidden') return false;
+    if (typeof document.hasFocus === 'function') return document.hasFocus();
+    return true;
+  }, []);
+  const [isTabVisible, setIsTabVisible] = useState(() => {
+    if (typeof document === 'undefined') return true;
+    if (document.visibilityState === 'hidden') return false;
+    if (typeof document.hasFocus === 'function') return document.hasFocus();
+    return true;
+  });
+  const [focusTick, setFocusTick] = useState(0);
+  const pendingBroadcastPopupsRef = useRef([]);
   const [notifPopoverLimit, setNotifPopoverLimit] = useState(12);
   const [sessionActionFeedback, setSessionActionFeedback] = useState('');
   const [sessionActionIsError, setSessionActionIsError] = useState(false);
@@ -242,12 +256,37 @@ export default function InternalLayout() {
       syncBcasts();
     };
     window.addEventListener('focus', onFocusOrVis);
-    window.addEventListener('visibilitychange', onFocusOrVis);
+    document.addEventListener('visibilitychange', onFocusOrVis);
     return () => {
       window.removeEventListener('focus', onFocusOrVis);
-      window.removeEventListener('visibilitychange', onFocusOrVis);
+      document.removeEventListener('visibilitychange', onFocusOrVis);
     };
   }, [currentUserEmail]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const syncVis = () => {
+      const active = isTabActivelyViewed();
+      setIsTabVisible(active);
+      if (active) setFocusTick((n) => n + 1);
+    };
+    const onFocus = () => {
+      const visible = document.visibilityState !== 'hidden';
+      setIsTabVisible(visible);
+      if (visible) setFocusTick((n) => n + 1);
+    };
+    const onBlur = () => {
+      setIsTabVisible(false);
+    };
+    document.addEventListener('visibilitychange', syncVis);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVis);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [isTabActivelyViewed]);
 
   // Global Keyboard Shortcut Ctrl+K / Meta+K & Escape untuk semua dialog/drawer
   useEffect(() => {
@@ -433,10 +472,16 @@ export default function InternalLayout() {
         // Abaikan
       }
     };
-    const onIncomingBroadcast = (event) => {
-      const bc = event?.detail;
+    const enqueueOrShowBroadcastPopup = (bc) => {
       if (!bc || !bc.id) return;
       if (String(bc.senderEmail || '').trim().toLowerCase() === emailLower) return;
+      if (!isTabActivelyViewed()) {
+        // Tunda pop-up pojok saat tab/jendela penerima tidak sedang difokuskan atau tersembunyi agar timer 5 detik tidak habis tak terlihat
+        if (!pendingBroadcastPopupsRef.current.some((p) => p?.id === bc.id)) {
+          pendingBroadcastPopupsRef.current = [...pendingBroadcastPopupsRef.current.slice(-4), bc];
+        }
+        return;
+      }
       const seenSet = ensureSeenSet();
       const bcKey = `bc:${bc.id}`;
       const linkedNotifId = `notif_bc_${bc.id}`;
@@ -460,15 +505,27 @@ export default function InternalLayout() {
         return [...prev.slice(-2), entry];
       });
     };
+    const onIncomingBroadcast = (event) => {
+      enqueueOrShowBroadcastPopup(event?.detail);
+    };
+    if (isTabVisible && isTabActivelyViewed() && pendingBroadcastPopupsRef.current.length > 0) {
+      const queued = pendingBroadcastPopupsRef.current.splice(0);
+      queued.forEach((bc) => enqueueOrShowBroadcastPopup(bc));
+    }
     window.addEventListener('prp-broadcast-incoming-toast', onIncomingBroadcast);
     return () => window.removeEventListener('prp-broadcast-incoming-toast', onIncomingBroadcast);
-  }, [currentUser]);
+  }, [currentUser, isTabVisible, focusTick, isTabActivelyViewed]);
 
   // Deteksi notifikasi baru masuk secara real-time (pop-up pojok 5 detik, tetap permanen di bel sampai dibaca)
   useEffect(() => {
     if (!currentUser || currentUser.role === 'pimpinan') {
       seenNotifIdsRef.current = null;
+      pendingBroadcastPopupsRef.current = [];
       setCornerPopups([]);
+      return undefined;
+    }
+    if (!isTabVisible || !isTabActivelyViewed()) {
+      // Jangan tandai notifikasi baru sebagai sudah tampil saat tab tidak sedang dilihat; tampilkan penuh 5 detik saat tab dibuka
       return undefined;
     }
     const currentEmailLower = String(currentUser.email || '').trim().toLowerCase();
@@ -500,9 +557,9 @@ export default function InternalLayout() {
       seenNotifIdsRef.current = readSeenToastSet();
     }
 
-    // Pada mount pertama hanya tampilkan notifikasi yang benar-benar baru (<= 25 detik) agar backlog lama tidak spam;
+    // Pada mount pertama izinkan jendela 25 detik untuk notifikasi umum & 180 detik untuk siaran baru (antisipasi login/reload cepat);
     // pada pembaruan live berikutnya izinkan jendela 5 menit berbasis jam server agar beda jam perangkat tidak menekan pop-up.
-    const maxAgeMs = isInitialMount ? 25000 : 300000;
+    const defaultMaxAgeMs = isInitialMount ? 25000 : 300000;
     const isUnitRole = currentUser.role !== 'superadmin_prp' && currentUser.role !== 'pimpinan';
 
     let liveUnitStatusByFormId = null;
@@ -544,7 +601,10 @@ export default function InternalLayout() {
       if (n.meta?.broadcastId && seenNotifIdsRef.current.has(`bc:${n.meta.broadcastId}`)) return false;
       if (String(n.actorEmail || '').trim().toLowerCase() === currentEmailLower) return false;
       const createdMs = Date.parse(n.createdAt || '');
-      if (Number.isFinite(createdMs) && estNowMs - createdMs > maxAgeMs) return false;
+      const allowedAgeMs = String(n.kind || '').toUpperCase() === 'BROADCAST'
+        ? Math.max(defaultMaxAgeMs, 180000)
+        : defaultMaxAgeMs;
+      if (Number.isFinite(createdMs) && estNowMs - createdMs > allowedAgeMs) return false;
       return isUnitStatusNotificationStillValid(n);
     });
 
@@ -568,7 +628,7 @@ export default function InternalLayout() {
       });
     }
     return undefined;
-  }, [currentUser, userNotifications]);
+  }, [currentUser, userNotifications, isTabVisible, focusTick, isTabActivelyViewed]);
 
   const telemetry = useMemo(() => {
     void telemetryTick;

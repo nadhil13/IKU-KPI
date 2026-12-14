@@ -280,7 +280,12 @@ export default function KPIDataEntrySheet(props) {
     return normalizeKpiTableConfig(null);
   }, [props.tableConfigOverride, activeForm?.tableConfig, activeForm?.period, revision]);
 
-  if (isUnit && !activeForm) {
+  const hasMissingRequestedPeriodTable = Boolean(
+    !activeForm
+    && !props.sectionsOverride
+    && (isUnit || requestedPeriod),
+  );
+  if (hasMissingRequestedPeriodTable) {
     const isArchivedPeriod = periodStatusMeta?.status === 'Archived';
     return (
       <div
@@ -301,15 +306,15 @@ export default function KPIDataEntrySheet(props) {
         <strong style={{ fontSize: '0.92rem' }}>
           {requestedPeriod
             ? (isArchivedPeriod
-                ? `Mode Arsip Terkunci: ${periodStatusMeta.label}`
+                ? `Tidak Ada Tabel Historis (Arsip Terkunci): ${periodStatusMeta.label}`
                 : `Formulir KPI Belum Didistribusikan: ${periodStatusMeta.label}`)
             : 'Formulir KPI Aktif Belum Tersedia'}
         </strong>
-        <span style={{ fontSize: '0.82rem', maxWidth: '580px', textAlign: 'center', lineHeight: 1.55 }}>
+        <span style={{ fontSize: '0.82rem', maxWidth: '600px', textAlign: 'center', lineHeight: 1.55 }}>
           {requestedPeriod
             ? (isArchivedPeriod
-                ? `Periode arsip ${periodStatusMeta.label} belum memiliki rekaman distribusi formulir KPI sehingga lembar input terkunci (hanya lihat). Pilih periode aktif pada pemilih periode di atas untuk mengisi capaian berjalan.`
-                : `Periode ${periodStatusMeta.label} sedang menunggu sinkronisasi formulir KPI dari Admin. Muat ulang halaman atau hubungi Admin untuk memastikan distribusi formulir sudah aktif.`)
+                ? `Arsip periode ${periodStatusMeta.label} tidak memiliki rekaman struktur tabel KPI tersendiri sehingga sistem tidak menampilkan struktur periode aktif. Pilih periode aktif pada pemilih periode untuk melihat atau mengisi capaian berjalan.`
+                : `Periode ${periodStatusMeta.label} belum memiliki rekaman tabel KPI tersinkronisasi dari Admin. Muat ulang halaman atau hubungi Admin untuk memastikan distribusi formulir sudah aktif.`)
             : 'Belum ada formulir KPI aktif untuk akun unit ini. Hubungi Admin untuk mendistribusikan formulir periode berjalan.'}
         </span>
       </div>
@@ -1027,13 +1032,13 @@ function RowEvidenceAndNotesCell({
   const visibleEvidence = useMemo(() => {
     const byId = new Map();
     (ownEvidence || []).forEach((ev) => byId.set(ev.id, { ...ev, isOwn: true }));
-    if (!isUnitMode || canEditRow) {
+    if (!isUnitMode || canEditRow || item?.isCoPicRow) {
       (sharedEvidence || []).forEach((ev) => {
         if (!byId.has(ev.id)) byId.set(ev.id, { ...ev, isOwn: false });
       });
     }
     return [...byId.values()];
-  }, [ownEvidence, sharedEvidence, isUnitMode, canEditRow]);
+  }, [ownEvidence, sharedEvidence, isUnitMode, canEditRow, item?.isCoPicRow]);
 
   const handleFilePick = (event) => {
     const file = event.target.files?.[0];
@@ -1106,7 +1111,7 @@ function RowEvidenceAndNotesCell({
   };
 
   const displayNote = canEditRow
-    ? (isNoteDirty ? (noteValue ?? '') : (noteValue || sharedNoteValue || ''))
+    ? (isUnitMode ? (noteValue ?? '') : (isNoteDirty ? (noteValue ?? '') : (noteValue || sharedNoteValue || '')))
     : (sharedNoteValue || noteValue || '');
 
   useEffect(() => {
@@ -1691,7 +1696,7 @@ function RowEvidenceAndNotesCell({
               rows={2}
               className="clean-row-textarea"
               placeholder={`Catatan realisasi ${sectionCode}.${item.no}...`}
-              value={isNoteDirty ? (noteValue ?? '') : (noteValue || sharedNoteValue || '')}
+              value={isUnitMode ? (noteValue ?? '') : (isNoteDirty ? (noteValue ?? '') : (noteValue || sharedNoteValue || ''))}
               onChange={(e) => onNoteChange(item.id, e.target.value)}
               style={{ marginTop: '0.22rem' }}
             />
@@ -2715,23 +2720,17 @@ function KPIEntryContent({
 
   const isCoPicOnlyUnit = Boolean(
     isUnitMode
-    && !spiSelfInputMode
     && calculated.picTotalIndicators === 0
     && calculated.coPicTotalIndicators > 0,
   );
 
-  const forceSpiScope = Boolean(spiSelfInputMode);
-  // Input Mandiri SPI difokuskan khusus pada indikator PIC Utama SPI (D.6), tanpa tab Co-PIC;
-  // sedangkan unit Co-PIC-only (0 PIC Utama) otomatis dibuka ke tab Info Kolaborasi Co-PIC.
+  // Unit Co-PIC-only (0 PIC Utama) otomatis dibuka ke tab Info Kolaborasi Co-PIC;
+  // SPI tetap bebas beralih antara Tugas PIC Utama (D.6) dan Info Kolaborasi Co-PIC (D.5).
   useEffect(() => {
-    if (forceSpiScope && rowScopeFilter !== 'MY_PIC') {
-      setRowScopeFilter('MY_PIC');
-      return;
-    }
     if (isCoPicOnlyUnit && rowScopeFilter !== 'CO_PIC') {
       setRowScopeFilter('CO_PIC');
     }
-  }, [forceSpiScope, isCoPicOnlyUnit, rowScopeFilter]);
+  }, [isCoPicOnlyUnit, rowScopeFilter]);
 
   const lastMetricsJsonRef = useRef('');
   useEffect(() => {
@@ -3392,7 +3391,7 @@ function KPIEntryContent({
     if (isUnitMode) {
       setActionConfirmDialog({
         title: 'Kosongkan Draf Isian Unit',
-        message: 'Kosongkan seluruh draf angka capaian, keterangan, dan bukti yang belum dikirim pada indikator unit Anda?',
+        message: 'Kosongkan seluruh draf angka capaian, catatan/keterangan unit, dan lampiran bukti yang belum terverifikasi pada indikator unit Anda? (Bukti yang sudah berstatus Terverifikasi oleh Admin tetap dipertahankan.)',
         confirmLabel: 'Ya, Kosongkan Draf',
         danger: true,
         onConfirm: async () => {
@@ -3401,6 +3400,13 @@ function KPIEntryContent({
             clearTimeout(autosaveTimerRef.current);
             autosaveTimerRef.current = null;
           }
+          if (pendingEvidencePushRef.current) {
+            try {
+              await pendingEvidencePushRef.current;
+            } catch {
+              // Lanjutkan pembersihan draf
+            }
+          }
           userDraftDirtyRef.current = false;
           const cleared = { ...values };
           editableSubKeys.forEach((k) => { cleared[k] = ''; });
@@ -3408,8 +3414,13 @@ function KPIEntryContent({
           editableItemIds.forEach((id) => { delete clearedNotes[id]; });
           setValues(cleared);
           setNotes(clearedNotes);
+          setDirtyNoteIds(new Set(editableItemIds));
           if (unitForm && unitUser) {
-            clearUnitKpiDraft(unitForm.id, unitUser, { clearPendingEvidence: true });
+            const latestWorkflow = readKpiWorkflow();
+            const latestFormForUnit = latestWorkflow.forms?.find((f) => f.id === unitForm.id)
+              || getFormForPeriod(unitForm.period || activeForm?.period || '2026', latestWorkflow)
+              || unitForm;
+            clearUnitKpiDraft(latestFormForUnit.id, unitUser, { clearPendingEvidence: true });
           }
           try {
             localStorage.removeItem(valuesKey);
@@ -3428,10 +3439,10 @@ function KPIEntryContent({
             if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
               showToast('Draf dikosongkan lokal, namun sinkronisasi ke server pusat sedang tertunda. Tunggu sejenak lalu muat ulang.');
             } else {
-              showToast('Draf isian, keterangan, dan lampiran belum terkirim telah dikosongkan secara permanen.');
+              showToast('Draf angka capaian, catatan unit, dan bukti belum terverifikasi telah dikosongkan secara permanen.');
             }
           } catch {
-            showToast('Draf isian, keterangan, dan lampiran belum terkirim telah dikosongkan.');
+            showToast('Draf angka capaian, catatan unit, dan bukti belum terverifikasi telah dikosongkan.');
           } finally {
             clearingDraftRef.current = false;
           }
@@ -5024,7 +5035,7 @@ function KPIEntryContent({
                 <span>Semua Indikator ({calculated.totalIndicatorsCount})</span>
               </strong>
             )
-          ) : !spiSelfInputMode && calculated.coPicTotalIndicators > 0 ? (
+          ) : calculated.coPicTotalIndicators > 0 ? (
             isCoPicOnlyUnit ? (
               <span
                 style={{

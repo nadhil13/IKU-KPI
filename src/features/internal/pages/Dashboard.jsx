@@ -585,9 +585,10 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
         const excelCoord = formatItemExcelCoord(rowExcel);
         const picRoles = resolveItemPicRoles(item);
         const rowEv = [
-          ...evidence.filter((e) => e.indicatorId === item.id),
+          ...evidence.filter((e) => String(e.indicatorId || e.itemId || '') === item.id),
           ...((board?.evidenceByItem?.[item.id] || []).filter((e) => !evidence.some((own) => own.id === e.id))),
         ];
+        const contributor = board?.contributorsByItem?.[item.id] || null;
         const revComment = revisions.items?.[item.id]?.comment || '';
 
         if (isPrimary) {
@@ -618,6 +619,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
           weightedScore: isFilled ? (computed.weightedScore || 0) : null,
           achMeta,
           evidences: rowEv,
+          contributor,
           note: mergedNotes[item.id] || '',
           revComment,
         });
@@ -1555,6 +1557,20 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                               Revisi Admin: {row.revComment}
                             </div>
                           )}
+                          {row.isCoPic && row.contributor && (
+                            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: ['APPROVED', 'LOCKED'].includes(row.contributor.status) ? '#166534' : '#094E68', marginBottom: '0.28rem' }}>
+                              PIC Utama ({row.contributor.unit || row.primaryPic}):{' '}
+                              {row.contributor.status === 'LOCKED'
+                                ? 'Dikunci Final'
+                                : row.contributor.status === 'APPROVED'
+                                  ? 'Disahkan Admin'
+                                  : row.contributor.status === 'SUBMITTED'
+                                    ? 'Menunggu Review Admin'
+                                    : row.contributor.status === 'NEEDS_REVISION'
+                                      ? 'Perlu Revisi'
+                                      : 'Draft PIC'}
+                            </div>
+                          )}
                           {row.evidences.length > 0 ? (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
                               {row.evidences.map((ev) => (
@@ -1571,9 +1587,18 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                               ))}
                             </div>
                           ) : (
-                            <span style={{ fontSize: '0.71rem', color: row.isPrimary ? '#B91C1C' : '#64748B', fontWeight: 600 }}>
-                              {row.isPrimary ? 'Belum ada bukti' : 'Menunggu PIC Utama'}
+                            <span style={{ fontSize: '0.71rem', color: row.isPrimary ? '#B91C1C' : (row.contributor && ['APPROVED', 'LOCKED'].includes(row.contributor.status) ? '#166534' : '#64748B'), fontWeight: 600 }}>
+                              {row.isPrimary
+                                ? 'Belum ada bukti'
+                                : (row.contributor && ['APPROVED', 'LOCKED'].includes(row.contributor.status))
+                                  ? `${row.contributor.status === 'LOCKED' ? 'Dikunci Final' : 'Disahkan Admin'} (tanpa berkas lampiran)`
+                                  : (row.ratioPercent !== null ? 'Sudah diisi PIC Utama' : 'Menunggu PIC Utama')}
                             </span>
+                          )}
+                          {row.note && (
+                            <div style={{ fontSize: '0.69rem', color: '#334155', marginTop: '0.28rem', lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>
+                              Catatan: {row.note}
+                            </div>
                           )}
                         </td>
                       </tr>

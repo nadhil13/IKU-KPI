@@ -5,6 +5,7 @@ import { useAuth } from '../../auth/hooks/useAuth';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
 import {
   doesFormMatchPeriod,
+  formatPeriodDisplayName,
   getEditableItemsForUser,
   getFormForPeriod,
   listKpiPeriodsWithStatus,
@@ -68,6 +69,10 @@ function collectRows(selectedPeriod = '') {
   }
 
   const kpiRows = targetForms.flatMap((form) => {
+    const matchedLivePeriod = activePeriods.find(
+      (p) => doesFormMatchPeriod(form, p.id) || doesFormMatchPeriod(form, p.year) || doesFormMatchPeriod(form, p.label),
+    );
+    const livePeriodDisplay = formatPeriodDisplayName(matchedLivePeriod || form);
     const seenEmailsInForm = new Set();
     return (form.units || [])
       .filter((unit) => {
@@ -111,7 +116,7 @@ function collectRows(selectedPeriod = '') {
         picBadge,
         assignedCount,
         email: unit.email,
-        period: `${form.periodLabel || form.period} · v${form.version ?? form.structureRevision ?? 1}`,
+        period: `${livePeriodDisplay} · v${form.version ?? form.structureRevision ?? 1}`,
         status: effectiveStatus,
         updatedAt: record?.history?.at(-1)?.at || record?.submittedAt || draft?.updatedAt || '',
         filled: record

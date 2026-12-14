@@ -537,6 +537,46 @@ function isEvidenceOwnerApprovedForSpi(record) {
   return false;
 }
 
+function isEvidenceReadableByCoPic(record, caller) {
+  if (!record?.ownerEmail || !record?.indicatorId || !caller?.email) return false;
+  const callerPics = new Set(
+    (Array.isArray(caller.picCodes) ? caller.picCodes : [])
+      .map((c) => String(c || '').trim().toUpperCase())
+      .filter(Boolean),
+  );
+  if (callerPics.size === 0) return false;
+  const ownerLower = String(record.ownerEmail).trim().toLowerCase();
+  const wf = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {} }).value || {};
+  const forms = Array.isArray(wf.forms) ? wf.forms : [];
+  const subs = wf.submissions || {};
+  const recPeriod = sanitizeFolderSegment(record.period || '', '', { uppercase: false, maxLen: 24 });
+  for (const [entryKey, subVal] of Object.entries(subs)) {
+    if (!subVal || !['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
+    const idx = entryKey.lastIndexOf(':');
+    if (idx === -1) continue;
+    const formId = entryKey.slice(0, idx);
+    const keyEmail = entryKey.slice(idx + 1).trim().toLowerCase();
+    if (keyEmail !== ownerLower) continue;
+    const matchedForm = forms.find((f) => String(f?.id) === formId);
+    if (!matchedForm || matchedForm.renbangExplicitlyLocked) continue;
+    const formPeriod = sanitizeFolderSegment(matchedForm.period || '', '', { uppercase: false, maxLen: 24 });
+    const recYears = String(record.period || '').match(/\b(20\d{2})\b/g) || [];
+    const formYears = String(matchedForm.period || '').match(/\b(20\d{2})\b/g) || [];
+    const periodYearsOverlap = recYears.length > 0 && formYears.length > 0 && recYears.some((y) => formYears.includes(y));
+    if (recPeriod && formPeriod && formPeriod !== recPeriod && !periodYearsOverlap) continue;
+    const allItems = (matchedForm.sections || []).flatMap((sec) => sec.items || []);
+    const targetItem = allItems.find((it) => String(it?.id || '') === String(record.indicatorId || ''));
+    if (!targetItem) continue;
+    const coPicsList = Array.isArray(targetItem.coPics) && targetItem.coPics.length > 0
+      ? targetItem.coPics
+      : (Array.isArray(targetItem.pics) ? targetItem.pics.slice(1) : []);
+    if (coPicsList.some((p) => callerPics.has(String(p || '').trim().toUpperCase()))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function enforceAndMigrateEvidenceFilesInWorkflow(workflow, caller, ip) {
   if (!workflow || typeof workflow !== 'object' || !workflow.evidence || typeof workflow.evidence !== 'object') {
     return workflow;
@@ -1484,7 +1524,8 @@ export async function handleApiRequest(req, res) {
       || pathname === '/api/v1/system/status';
     const needsFreshExportSync = pathname === '/api/v1/reports/kpi/pdf'
       || pathname === '/api/v1/reports/kpi/excel'
-      || pathname === '/api/v1/evidence/zip';
+      || pathname === '/api/v1/evidence/zip'
+      || pathname === '/api/v1/public/meta';
     await syncFromRemoteIfNeeded(getDatabase(), { force: needsFreshExportSync || needsAuditRead, includeAudit: needsAuditRead });
     req._remotePreSynced = true;
   }
@@ -2866,7 +2907,8 @@ export async function handleApiRequest(req, res) {
         if (caller.role === 'superadmin_prp') {
           authorized = true;
         } else if (caller.role === 'kpi_only' || caller.role === 'dual') {
-          authorized = record.ownerEmail.toLowerCase() === caller.email.toLowerCase();
+          authorized = record.ownerEmail.toLowerCase() === caller.email.toLowerCase()
+            || isEvidenceReadableByCoPic(record, caller);
         } else if (caller.role === 'spi') {
           authorized = record.ownerEmail.toLowerCase() === caller.email.toLowerCase() || isEvidenceOwnerApprovedForSpi(record);
         }
@@ -3030,7 +3072,7 @@ export async function handleApiRequest(req, res) {
 
         for (const ev of evArr) {
           if (!ev) continue;
-          const evIndicatorId = String(ev.indicatorId || '');
+          const evIndicatorId = String(ev.indicatorId || ev.itemId || '');
           const indMeta = indicatorMetaById.get(evIndicatorId) || null;
           if (caller.role === 'spi') {
             if (!indMeta || !canCallerEditKpiRow(indMeta.item, ownerCandidate)) continue;
@@ -3098,7 +3140,18 @@ export async function handleApiRequest(req, res) {
         return true;
       }
 
-      const periodFolder = sanitizeFolderSegment(targetForm.periodLabel || targetForm.period || reqPeriod || '2026');
+      const storedPeriodsForZip = readKvStore('prp_periods', []).value;
+      const matchedLivePeriodForZip = Array.isArray(storedPeriodsForZip)
+        ? storedPeriodsForZip.find((p) => doesServerFormMatchPeriodObj(targetForm, p))
+        : null;
+      const resolvedZipPeriodLabel = String(
+        matchedLivePeriodForZip?.label
+        || targetForm.periodLabel
+        || targetForm.period
+        || reqPeriod
+        || '2026',
+      ).trim();
+      const periodFolder = sanitizeFolderSegment(resolvedZipPeriodLabel || '2026');
       const zipEntries = [];
       const manifestStatusByIdx = new Array(allActiveEvidences.length).fill('');
       const CONCURRENCY = 4;
@@ -3165,21 +3218,81 @@ export async function handleApiRequest(req, res) {
         const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
         return `"${safe.replace(/"/g, '""')}"`;
       };
+      const manifestRows = allActiveEvidences.map((item, idx) => [
+        idx + 1,
+        item.indicatorCode,
+        item.indicatorName,
+        item.unitLabel,
+        item.ownerEmail,
+        item.ev.label || item.ev.fileName || '-',
+        item.ev.fileId || item.ev.dataUrl ? 'Berkas' : 'Tautan',
+        item.ev.status || 'PENDING',
+        item.spiStatus,
+        item.ev.sha256 || '-',
+        item.ev.fileId || item.ev.dataUrl ? (manifestStatusByIdx[idx] || '-') : (item.ev.url || '-'),
+      ]);
+      // Untuk manifest SPI, pastikan indikator tervalidasi/diperiksa SPI tanpa lampiran berkas tetap tercantum agar baris audit tidak hilang.
+      if (
+        caller.role === 'spi'
+        && !targetForm.renbangExplicitlyLocked
+        && (!reqStatus || reqStatus === 'ALL')
+        && (!reqUnitEmail || reqUnitEmail === 'all')
+      ) {
+        const coveredIndicatorIds = new Set(
+          allActiveEvidences.map((item) => String(item.ev?.indicatorId || item.ev?.itemId || '')).filter(Boolean),
+        );
+        for (const [indId, indMeta] of indicatorMetaById.entries()) {
+          if (coveredIndicatorIds.has(indId)) continue;
+          if (reqIndicatorIdSet && !reqIndicatorIdSet.has(indId)) continue;
+          if (reqPicCode && reqPicCode !== 'ALL' && !indMeta.allPics.includes(reqPicCode)) continue;
+          const spiRec = spiItemsMap[indId] || null;
+          const spiCode = String(spiRec?.verificationStatus || 'BELUM_DIPERIKSA');
+          let approvedOwner = null;
+          for (const [entryKey, subRec] of Object.entries(scopedWorkflow.submissions || {})) {
+            if (!entryKey.startsWith(formPrefix) || !subRec || !['APPROVED', 'LOCKED'].includes(subRec.status)) continue;
+            const ownerEmail = entryKey.slice(formPrefix.length).trim().toLowerCase();
+            const unitInfo = unitByEmail.get(ownerEmail);
+            const ownerAccount = findUserByEmail(ownerEmail);
+            const ownerPicCodes = (Array.isArray(subRec?.picCodes) && subRec.picCodes.length > 0)
+              ? subRec.picCodes
+              : ((Array.isArray(unitInfo?.picCodes) && unitInfo.picCodes.length > 0) ? unitInfo.picCodes : (ownerAccount?.picCodes || []));
+            const ownerCand = {
+              role: ownerEmail === 'spi@itpln.ac.id' ? 'spi' : (ownerAccount?.role || 'kpi_only'),
+              status: 'Aktif',
+              email: ownerEmail,
+              unit: subRec?.unit || unitInfo?.name || ownerAccount?.unit || '',
+              picCodes: ownerPicCodes,
+            };
+            if (!canCallerEditKpiRow(indMeta.item, ownerCand)) continue;
+            const subKeys = (indMeta.item?.subrows || []).map((sr) => sr.key);
+            const hasFilledVal = subKeys.some((sk) => String(subRec?.values?.[sk] ?? '').trim() !== '');
+            if (hasFilledVal || spiCode !== 'BELUM_DIPERIKSA') {
+              approvedOwner = {
+                unitLabel: ownerCand.unit || indMeta.primaryPic || '-',
+                ownerEmail,
+              };
+              break;
+            }
+          }
+          if (!approvedOwner && spiCode === 'BELUM_DIPERIKSA') continue;
+          manifestRows.push([
+            manifestRows.length + 1,
+            indMeta.code,
+            indMeta.indikator,
+            approvedOwner?.unitLabel || indMeta.primaryPic || '-',
+            approvedOwner?.ownerEmail || '-',
+            'Tanpa lampiran bukti (disahkan Admin)',
+            'Tanpa Bukti',
+            '-',
+            spiCode,
+            '-',
+            '-',
+          ]);
+        }
+      }
       const manifestLines = [
         ['No', 'Kode Indikator', 'Indikator Kinerja', 'Unit Kerja', 'Email Pengunggah', 'Nama Bukti', 'Jenis', 'Status Admin', 'Status Pemeriksaan SPI', 'SHA-256', 'Lokasi di ZIP / Tautan'].map(csvEsc).join(','),
-        ...allActiveEvidences.map((item, idx) => [
-          idx + 1,
-          item.indicatorCode,
-          item.indicatorName,
-          item.unitLabel,
-          item.ownerEmail,
-          item.ev.label || item.ev.fileName || '-',
-          item.ev.fileId || item.ev.dataUrl ? 'Berkas' : 'Tautan',
-          item.ev.status || 'PENDING',
-          item.spiStatus,
-          item.ev.sha256 || '-',
-          item.ev.fileId || item.ev.dataUrl ? (manifestStatusByIdx[idx] || '-') : (item.ev.url || '-'),
-        ].map(csvEsc).join(',')),
+        ...manifestRows.map((cols) => cols.map(csvEsc).join(',')),
       ];
       zipEntries.unshift({
         name: sanitizeZipEntryPath(`${periodFolder}/MANIFEST_EVIDEN.csv`),
@@ -3193,7 +3306,7 @@ export async function handleApiRequest(req, res) {
       const archiveFilename = `Eviden-KPI-ITPLN-${periodFolder}-${stamp}.zip`;
       appendAuditLog(
         'EVIDENCE_ZIP_DIUNDUH',
-        `Mengunduh arsip ZIP eviden (${zipEntries.length - 1} berkas + manifest, periode ${targetForm.periodLabel || targetForm.period})`,
+        `Mengunduh arsip ZIP eviden (${zipEntries.length - 1} berkas + manifest, periode ${resolvedZipPeriodLabel})`,
         caller.email,
         ip,
       );
@@ -4577,12 +4690,41 @@ export async function handleApiRequest(req, res) {
                 ].filter((k) => k.toLowerCase().endsWith(unitSuffix)));
                 let submissionChanged = false;
                 let evidenceChanged = false;
+                const removedCandidateFileIds = new Set();
                 for (const uk of unitKeysChanged) {
                   if (JSON.stringify(prevSubs[uk] || null) !== JSON.stringify(nextSubs[uk] || null)) {
                     submissionChanged = true;
                   }
                   if (JSON.stringify(prevEv[uk] || []) !== JSON.stringify(nextEv[uk] || [])) {
                     evidenceChanged = true;
+                    const nextIdsForUnit = new Set((Array.isArray(nextEv[uk]) ? nextEv[uk] : []).map((e) => String(e?.fileId || '')).filter(Boolean));
+                    (Array.isArray(prevEv[uk]) ? prevEv[uk] : []).forEach((e) => {
+                      const fid = String(e?.fileId || '').trim();
+                      if (fid && !nextIdsForUnit.has(fid)) removedCandidateFileIds.add(fid);
+                    });
+                  }
+                }
+                if (removedCandidateFileIds.size > 0) {
+                  const stillReferencedFileIds = new Set();
+                  Object.values(nextEv).forEach((evList) => {
+                    if (!Array.isArray(evList)) return;
+                    evList.forEach((e) => {
+                      const fid = String(e?.fileId || '').trim();
+                      if (fid) stillReferencedFileIds.add(fid);
+                    });
+                  });
+                  const orphanFileIds = [...removedCandidateFileIds].filter((fid) => !stillReferencedFileIds.has(fid));
+                  if (orphanFileIds.length > 0) {
+                    const { records: deletedEvRecords } = deleteEvidenceFilesForPeriod({
+                      fileIds: orphanFileIds,
+                      keepFileIds: stillReferencedFileIds,
+                    });
+                    if (deletedEvRecords.length > 0) {
+                      schedulePostCommit(() => {
+                        deleteEvidenceFilesFromDisk(deletedEvRecords);
+                        deleteEvidenceBlobsFromRemote(deletedEvRecords.map((r) => r.fileId)).catch(() => undefined);
+                      });
+                    }
                   }
                 }
                 // Hanya catat audit KPI_UNIT_SYNC untuk aksi bermakna (pengajuan / perubahan bukti), bukan setiap ketikan autosave draf
@@ -4764,7 +4906,7 @@ export async function handleApiRequest(req, res) {
         return true;
       }
       const list = listBroadcastsForUser(caller);
-      sendJson(res, 200, { ok: true, broadcasts: list });
+      sendJson(res, 200, { ok: true, broadcasts: list, serverTime: new Date().toISOString() });
       return true;
     }
 

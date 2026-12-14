@@ -227,8 +227,25 @@ function initialPeriodKey() {
   return '2026';
 }
 
+function isArchivedPeriodWithoutSavedForm(periodKey) {
+  try {
+    const clean = String(periodKey || '').trim();
+    if (!clean) return false;
+    const periodForm = getFormForPeriod(clean, undefined, { fallbackToLatest: false });
+    if (periodForm?.sections?.length) return false;
+    const periods = listKpiPeriodsWithStatus();
+    const meta = periods.find(
+      (p) => String(p.id || '') === clean || String(p.year || '') === clean || String(p.label || '') === clean,
+    );
+    return Boolean(meta && meta.status === 'Archived');
+  } catch {
+    return false;
+  }
+}
+
 function initialSectionsFor(periodKey) {
   try {
+    if (isArchivedPeriodWithoutSavedForm(periodKey)) return [];
     const periodForm = getFormForPeriod(periodKey, undefined, { fallbackToLatest: false });
     const draft = readPeriodDraftPayload(periodKey);
     if (draft?.sections?.length) return migrate(draft.sections);
@@ -297,6 +314,7 @@ export default function KPITableDesigner() {
   const sendingRef = useRef(false);
   const [periodString, setPeriodString] = useState(initialPeriodKey);
   const [sections, setSections] = useState(() => initialSectionsFor(initialPeriodKey()));
+  const [missingArchivedTable, setMissingArchivedTable] = useState(() => isArchivedPeriodWithoutSavedForm(initialPeriodKey()));
   const [tableConfig, setTableConfig] = useState(() => initialTableConfigFor(initialPeriodKey()));
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
@@ -312,8 +330,8 @@ export default function KPITableDesigner() {
   const [newPeriodModal, setNewPeriodModal] = useState(null);
   const [picCatalog, setPicCatalog] = useState(readMasterPicCatalog);
   const [validationRules, setValidationRules] = useState(readKpiValidationRules);
-  // Default aktif (true) agar setiap penambahan/perubahan baris langsung tersinkron ke form seluruh unit
-  const [liveSync, setLiveSync] = useState(() => localStorage.getItem(KPI_LIVE_SYNC_KEY) !== 'false');
+  // Default nonaktif (opt-in) agar edit sel & Undo tetap berada di draf lokal hingga Admin menekan Sinkronkan/Buka & Kirim.
+  const [liveSync, setLiveSync] = useState(() => localStorage.getItem(KPI_LIVE_SYNC_KEY) === 'true');
   const [selectedId, setSelectedId] = useState(null);
   const [activeCellCoord, setActiveCellCoord] = useState('');
   const [pickMode, setPickMode] = useState(false);
@@ -354,7 +372,13 @@ export default function KPITableDesigner() {
   const [confirmState, setConfirmState] = useState(null);
   const [simValues, setSimValues] = useState(() => initialSimValuesFor(initialPeriodKey()));
   const [periodsList, setPeriodsList] = useState(() => listKpiPeriodsWithStatus());
-  const [syncOpenPeriod, setSyncOpenPeriod] = useState(true);
+  const [syncOpenPeriod, setSyncOpenPeriod] = useState(() => {
+    const initKey = String(initialPeriodKey() || '').trim();
+    const initMeta = listKpiPeriodsWithStatus().find(
+      (p) => String(p.id || '') === initKey || String(p.year || '') === initKey || String(p.label || '') === initKey,
+    );
+    return Boolean(initMeta ? initMeta.isOpenForInput : true);
+  });
   const [syncLockPrevious, setSyncLockPrevious] = useState(true);
   const [sending, setSending] = useState(false);
 
@@ -490,6 +514,7 @@ export default function KPITableDesigner() {
   }, []);
 
   useEffect(() => {
+    if (missingArchivedTable || normalized.length === 0) return undefined;
     const timer = window.setTimeout(() => {
       try {
         writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
@@ -498,7 +523,7 @@ export default function KPITableDesigner() {
       }
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [normalized, tableConfig, simValues, periodString, notify]);
+  }, [normalized, tableConfig, simValues, periodString, notify, missingArchivedTable]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -543,10 +568,18 @@ export default function KPITableDesigner() {
         if (getAccessToken()) {
           const pushRes = await flushPendingStorePushNow().catch(() => ({ ok: false }));
           if (!cancelled && pushRes?.ok) {
+            hasUserEditedRef.current = false;
             setHasUnsavedChanges(false);
+            lastCellUndoRef.current = { key: '', at: 0 };
+            setUndoStack([]);
+            setRedoStack([]);
           }
         } else if (!cancelled) {
+          hasUserEditedRef.current = false;
           setHasUnsavedChanges(false);
+          lastCellUndoRef.current = { key: '', at: 0 };
+          setUndoStack([]);
+          setRedoStack([]);
         }
       } catch {
         if (!cancelled) notify('Live sync gagal menyimpan konfigurasi.');
@@ -624,33 +657,13 @@ export default function KPITableDesigner() {
     window.setTimeout(() => el.classList.remove('flash'), 1200);
   };
 
-  const pushRealtimeStructureNow = useCallback((nextSectionsRaw, feedbackMessage, nextTableCfg = tableConfig) => {
-    const clean = normalizeKpiSections(nextSectionsRaw);
-    const check = validateKpiSections(clean);
-    if (check.issues.some((i) => i.level === 'error')) {
-      return;
-    }
-    const actor = currentUser?.email || 'Superadmin PRP';
-    const targetPeriod = String(periodString || '').trim();
-    const matchedForm = targetPeriod ? getFormForPeriod(targetPeriod, undefined, { fallbackToLatest: false }) : null;
-    try {
-      if (matchedForm && (!selectedPeriodMeta || selectedPeriodMeta.isOpenForInput)) {
-        publishKpiSections(clean, {
-          actor,
-          period: targetPeriod || undefined,
-          tableConfig: nextTableCfg,
-          note: feedbackMessage || 'Sinkronisasi baris realtime',
-          snapshot: false,
-        });
-        syncActiveKpiFormSections(clean, { actor, period: targetPeriod || undefined, tableConfig: nextTableCfg });
-      }
-      if (feedbackMessage) notify(feedbackMessage);
-    } catch {
-      notify('Gagal menyinkronkan struktur baris ke penyimpanan lokal.');
-    }
-  }, [currentUser?.email, notify, periodString, selectedPeriodMeta, tableConfig]);
-
   const lastCellUndoRef = useRef({ key: '', at: 0 });
+
+  const clearLocalUndoHistory = useCallback(() => {
+    lastCellUndoRef.current = { key: '', at: 0 };
+    setUndoStack([]);
+    setRedoStack([]);
+  }, []);
 
   const recordUndoPoint = useCallback((prevSectionsSnapshot, prevTableCfgSnapshot, prevSimSnapshot = null) => {
     lastCellUndoRef.current = { key: '', at: 0 };
@@ -700,7 +713,7 @@ export default function KPITableDesigner() {
     if (prev.simValues && typeof prev.simValues === 'object') {
       setSimValues(clone(prev.simValues));
     }
-    notify('Perubahan terakhir dibatalkan (Undo).');
+    notify('Perubahan draf lokal terakhir dibatalkan (Undo).');
   }, [undoStack, sections, tableConfig, simValues, notify]);
 
   const handleRedo = useCallback(() => {
@@ -719,7 +732,7 @@ export default function KPITableDesigner() {
     if (next.simValues && typeof next.simValues === 'object') {
       setSimValues(clone(next.simValues));
     }
-    notify('Perubahan dikembalikan (Redo).');
+    notify('Perubahan draf lokal dikembalikan (Redo).');
   }, [redoStack, sections, tableConfig, simValues, notify]);
 
   useEffect(() => {
@@ -1243,11 +1256,12 @@ export default function KPITableDesigner() {
       setSelectedId(null);
       setSelectedCell(null);
       setRangeEndCell(null);
-      setUndoStack([]);
-      setRedoStack([]);
-      setPeriodsList(listKpiPeriodsWithStatus());
-      setHistory(readKpiHistory());
+      clearLocalUndoHistory();
+      const updatedPeriods = listKpiPeriodsWithStatus();
+      setPeriodsList(updatedPeriods);
       const openedNow = Boolean(newPeriodModal.openImmediately);
+      setSyncOpenPeriod(openedNow);
+      setHistory(readKpiHistory());
       setNewPeriodModal(null);
       notify(
         `Periode baru "${cleanLabel}" (${openedNow ? 'Status: AKTIF - Terbuka' : 'Status: DRAFT - Belum Aktif'}) berhasil dibuat dan tersimpan ke server (${starterSections.reduce((a, s) => a + s.items.length, 0)} indikator). Data periode sebelumnya tetap utuh 100%.`,
@@ -1525,8 +1539,8 @@ export default function KPITableDesigner() {
   };
 
   const performLoadPeriodStructure = (clean, { skipSaveCurrentDraft = false } = {}) => {
-    // Simpan draft periode sebelumnya secara langsung sebelum pindah kecuali pengguna memilih Buang Perubahan
-    if (!skipSaveCurrentDraft) {
+    // Simpan draft periode sebelumnya secara langsung sebelum pindah kecuali pengguna memilih Buang Perubahan atau sedang di arsip kosong
+    if (!skipSaveCurrentDraft && !missingArchivedTable && normalized.length > 0) {
       try {
         if (periodString && String(periodString).trim()) {
           writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
@@ -1539,14 +1553,27 @@ export default function KPITableDesigner() {
     setPeriodString(clean);
     setSelectedCell(null);
     setRangeEndCell(null);
-    setUndoStack([]);
-    setRedoStack([]);
+    clearLocalUndoHistory();
     const matchedPeriodMeta = periodsList.find(
       (p) => String(p.id || '') === clean || String(p.year || '') === clean || String(p.label || '') === clean,
     );
+    setSyncOpenPeriod(Boolean(matchedPeriodMeta?.isOpenForInput));
     const displayLabel = matchedPeriodMeta ? formatPeriodDisplayName(matchedPeriodMeta) : clean;
     const periodForm = getFormForPeriod(clean, undefined, { fallbackToLatest: false });
     const periodDraft = readPeriodDraftPayload(clean);
+    const isArchivedNoForm = Boolean(matchedPeriodMeta?.status === 'Archived' && !periodForm?.sections?.length);
+    if (isArchivedNoForm) {
+      removePeriodDraftPayload(clean);
+      setMissingArchivedTable(true);
+      setSections([]);
+      setTableConfig(normalizeKpiTableConfig(null));
+      setSimValues({});
+      setSelectedId(null);
+      setHasUnsavedChanges(false);
+      notify(`Arsip periode ${displayLabel} tidak memiliki struktur tabel KPI tersimpan. Sistem tidak menampilkan struktur periode berjalan.`);
+      return;
+    }
+    setMissingArchivedTable(false);
     const restoredSimValues = periodDraft?.simValues && typeof periodDraft.simValues === 'object'
       ? { ...periodDraft.simValues }
       : {};
@@ -1592,8 +1619,13 @@ export default function KPITableDesigner() {
       setHasUnsavedChanges(true);
       notify(`Periode baru ${displayLabel} dibuka dengan tabel kosong siap susun (1 perspektif, 1 indikator). Tekan "Sinkronkan Master Tabel" atau "Buka & Kirim" setelah selesai.`);
     } else {
+      setMissingArchivedTable(true);
+      setSections([]);
+      setTableConfig(normalizeKpiTableConfig(null));
+      setSimValues({});
+      setSelectedId(null);
       setHasUnsavedChanges(false);
-      notify(`Periode ${displayLabel} belum memiliki tabel tersendiri. Anda dapat menyusun tabel khusus periode ${displayLabel} atau gunakan tombol "+ Periode / Tahun Baru".`);
+      notify(`Periode ${displayLabel} belum memiliki tabel tersendiri. Buat tabel baru atau gunakan tombol "+ Periode / Tahun Baru".`);
     }
   };
 
@@ -1633,26 +1665,42 @@ export default function KPITableDesigner() {
   };
 
   const handlePeriodInputChange = (rawPeriodValue) => {
-    try {
-      if (periodString && String(periodString).trim()) {
-        writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
+    if (!missingArchivedTable && normalized.length > 0) {
+      try {
+        if (periodString && String(periodString).trim()) {
+          writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
+        }
+      } catch {
+        // Abaikan kuota
       }
-    } catch {
-      // Abaikan kuota
     }
     hasUserEditedRef.current = false;
     setHasUnsavedChanges(false);
+    clearLocalUndoHistory();
     setPeriodString(rawPeriodValue);
     const clean = String(rawPeriodValue || '').trim();
     if (!clean) return;
+    const matchedMetaForInput = periodsList.find(
+      (p) => String(p.id || '') === clean || String(p.year || '') === clean || String(p.label || '') === clean,
+    );
+    if (matchedMetaForInput) {
+      setSyncOpenPeriod(Boolean(matchedMetaForInput.isOpenForInput));
+    }
     const matchedForm = getFormForPeriod(clean, undefined, { fallbackToLatest: false });
     if (matchedForm && doesFormMatchPeriod(matchedForm, clean) && matchedForm.sections?.length) {
+      setMissingArchivedTable(false);
       setSections(migrate(clone(matchedForm.sections)));
       setTableConfig(normalizeKpiTableConfig(matchedForm.tableConfig || null));
+    } else if (isArchivedPeriodWithoutSavedForm(clean)) {
+      setMissingArchivedTable(true);
+      setSections([]);
+      setTableConfig(normalizeKpiTableConfig(null));
+      setSimValues({});
+      setSelectedId(null);
     }
   };
 
-  const handleSyncPeriodMaster = async () => {
+  const executeSyncPeriodMaster = async ({ openPeriodOverride = null } = {}) => {
     if (sendingRef.current) return;
     const clean = String(periodString || '').trim();
     if (!clean || hasBlockingError) {
@@ -1660,6 +1708,17 @@ export default function KPITableDesigner() {
       setShowPanel(true);
       return;
     }
+    const effectiveOpenPeriod = openPeriodOverride !== null ? Boolean(openPeriodOverride) : Boolean(syncOpenPeriod);
+    if (openPeriodOverride !== null && effectiveOpenPeriod !== syncOpenPeriod) {
+      setSyncOpenPeriod(effectiveOpenPeriod);
+    }
+    const priorActivePeriods = effectiveOpenPeriod && syncLockPrevious
+      ? listKpiPeriodsWithStatus().filter(
+        (p) => p.status === 'Active'
+          && String(p.id || '') !== String(selectedPeriodMeta?.id || '')
+          && String(p.year || '') !== clean,
+      )
+      : [];
     sendingRef.current = true;
     setSending(true);
     const snapshot = captureWorkflowMutationSnapshot();
@@ -1669,7 +1728,7 @@ export default function KPITableDesigner() {
         periodId: selectedPeriodMeta?.id || clean,
         periodLabel: selectedPeriodMeta?.label || `Periode Evaluasi KPI ${clean}`,
         actor: currentUser,
-        openPeriod: syncOpenPeriod,
+        openPeriod: effectiveOpenPeriod,
         lockPreviousPeriods: syncLockPrevious,
         tableConfig,
         note: `Sinkronisasi Master Tabel Periode ${selectedPeriodDisplayName}`,
@@ -1689,12 +1748,19 @@ export default function KPITableDesigner() {
       }
       hasUserEditedRef.current = false;
       setHasUnsavedChanges(false);
+      clearLocalUndoHistory();
       writePeriodDraftPayload(clean, normalized, tableConfig, simValues);
       const latestConfig = readPublishedKpiConfig();
       setHistory(readKpiHistory());
       setPeriodsList(listKpiPeriodsWithStatus());
+      const archivedNote = priorActivePeriods.length > 0
+        ? ` Periode aktif sebelumnya (${priorActivePeriods.map(formatPeriodDisplayName).join(', ')}) telah diarsipkan secara utuh.`
+        : ' Data historis periode sebelumnya tetap tersimpan utuh.';
+      const statusSummary = effectiveOpenPeriod
+        ? 'Status periode: AKTIF (Terbuka untuk unit).'
+        : `Status periode dipertahankan sebagai ${selectedPeriodMeta?.status === 'Archived' ? 'Arsip' : 'Draft (Belum Aktif)'}.`;
       notify(
-        `Master Tabel KPI Periode ${selectedPeriodDisplayName} (v${latestConfig?.version || 1}, ${totalRows} baris) berhasil disinkronkan dan tersimpan di server pusat. Data historis periode sebelumnya tetap tersimpan utuh.`,
+        `Master Tabel KPI Periode ${selectedPeriodDisplayName} (v${latestConfig?.version || 1}, ${totalRows} baris) berhasil disinkronkan ke server pusat. ${statusSummary}${archivedNote}`,
       );
     } catch (err) {
       cancelPendingStorePush(['prp_periods', 'prp_kpi_distribution_v1', 'prp_kpi_config', 'prp_notifications_v1']);
@@ -1705,6 +1771,56 @@ export default function KPITableDesigner() {
       sendingRef.current = false;
       setSending(false);
     }
+  };
+
+  const handleSyncPeriodMaster = () => {
+    if (sendingRef.current) return;
+    const clean = String(periodString || '').trim();
+    if (!clean || hasBlockingError) {
+      notify('Perbaiki error validasi wajib dan pastikan tahun periode terisi sebelum menyinkronkan master tabel.');
+      setShowPanel(true);
+      return;
+    }
+    const currentPeriods = listKpiPeriodsWithStatus();
+    const currentMeta = currentPeriods.find(
+      (p) => String(p.id || '') === clean || String(p.year || '') === clean || String(p.label || '') === clean,
+    ) || selectedPeriodMeta;
+    const willActivateNonActive = Boolean(syncOpenPeriod) && (!currentMeta || currentMeta.status !== 'Active');
+    const activePeriodsToArchive = Boolean(syncOpenPeriod) && Boolean(syncLockPrevious)
+      ? currentPeriods.filter(
+        (p) => p.status === 'Active'
+          && String(p.id || '') !== String(currentMeta?.id || '')
+          && String(p.year || '') !== clean,
+      )
+      : [];
+    if (willActivateNonActive || activePeriodsToArchive.length > 0) {
+      const targetName = currentMeta ? formatPeriodDisplayName(currentMeta) : selectedPeriodDisplayName;
+      const archivedNames = activePeriodsToArchive.map(formatPeriodDisplayName).join(', ');
+      const prevStatusLabel = currentMeta?.status === 'Archived' ? 'Arsip' : 'Draft';
+      setConfirmState({
+        title: `Konfirmasi Aktivasi Periode (${targetName})`,
+        message: [
+          `Sinkronisasi dengan opsi "Buka periode saat sync" aktif akan mengubah status periode "${targetName}" menjadi AKTIF (Terbuka untuk pengisian seluruh unit kerja).`,
+          ...(activePeriodsToArchive.length > 0
+            ? ['', `PERHATIAN: Periode aktif saat ini (${archivedNames}) akan otomatis DIARSIPKAN dan DIKUNCI (read-only) agar data historisnya tetap utuh.`]
+            : []),
+          '',
+          `Jika Anda hanya ingin menyimpan rancangan tabel tanpa mengaktifkan periode "${targetName}", pilih "Simpan Struktur Saja (Tetap ${prevStatusLabel})".`,
+        ].join('\n'),
+        confirmLabel: 'Ya, Aktifkan & Sinkronkan',
+        secondaryLabel: `Simpan Struktur Saja (Tetap ${prevStatusLabel})`,
+        secondaryDanger: false,
+        danger: false,
+        onSecondary: () => {
+          executeSyncPeriodMaster({ openPeriodOverride: false });
+        },
+        onConfirm: () => {
+          executeSyncPeriodMaster({ openPeriodOverride: true });
+        },
+      });
+      return;
+    }
+    executeSyncPeriodMaster();
   };
 
   const addSubIndicator = (si, ii) => {
@@ -1962,6 +2078,7 @@ export default function KPITableDesigner() {
       }
       hasUserEditedRef.current = false;
       setHasUnsavedChanges(false);
+      clearLocalUndoHistory();
       writePeriodDraftPayload(targetPeriod || periodString, normalized, tableConfig, simValues);
       setHistory(readKpiHistory());
       notify(
@@ -1977,13 +2094,21 @@ export default function KPITableDesigner() {
     }
   };
 
-  const distribute = async () => {
+  const executeDistribute = async () => {
     if (sendingRef.current) return;
     if (hasBlockingError || !periodString.trim()) {
       notify('Perbaiki error validasi wajib dan isi periode sebelum mendistribusikan ke unit kerja.');
       setShowPanel(true);
       return;
     }
+    const clean = String(periodString || '').trim();
+    const priorActivePeriods = syncLockPrevious
+      ? listKpiPeriodsWithStatus().filter(
+        (p) => p.status === 'Active'
+          && String(p.id || '') !== String(selectedPeriodMeta?.id || '')
+          && String(p.year || '') !== clean,
+      )
+      : [];
     sendingRef.current = true;
     setSending(true);
     const snapshot = captureWorkflowMutationSnapshot();
@@ -2012,10 +2137,15 @@ export default function KPITableDesigner() {
       }
       hasUserEditedRef.current = false;
       setHasUnsavedChanges(false);
+      clearLocalUndoHistory();
+      setSyncOpenPeriod(true);
       writePeriodDraftPayload(periodString, normalized, tableConfig, simValues);
       setHistory(readKpiHistory());
       setPeriodsList(listKpiPeriodsWithStatus());
-      notify(`Formulir KPI v${result.version} terdistribusi secara persisten ke seluruh akun Unit/PIC untuk periode ${selectedPeriodDisplayName}. ID: ${result.id}`);
+      const archivedNote = priorActivePeriods.length > 0
+        ? ` Periode aktif sebelumnya (${priorActivePeriods.map(formatPeriodDisplayName).join(', ')}) telah diarsipkan otomatis.`
+        : '';
+      notify(`Formulir KPI v${result.version} terdistribusi secara persisten ke seluruh akun Unit/PIC untuk periode ${selectedPeriodDisplayName}.${archivedNote} ID: ${result.id}`);
     } catch (error) {
       cancelPendingStorePush(['prp_periods', 'prp_kpi_distribution_v1', 'prp_kpi_config', 'prp_notifications_v1']);
       restoreWorkflowMutationSnapshot(snapshot);
@@ -2025,6 +2155,50 @@ export default function KPITableDesigner() {
       sendingRef.current = false;
       setSending(false);
     }
+  };
+
+  const distribute = () => {
+    if (sendingRef.current) return;
+    const clean = String(periodString || '').trim();
+    if (hasBlockingError || !clean) {
+      notify('Perbaiki error validasi wajib dan isi periode sebelum mendistribusikan ke unit kerja.');
+      setShowPanel(true);
+      return;
+    }
+    const currentPeriods = listKpiPeriodsWithStatus();
+    const currentMeta = currentPeriods.find(
+      (p) => String(p.id || '') === clean || String(p.year || '') === clean || String(p.label || '') === clean,
+    ) || selectedPeriodMeta;
+    const willActivateNonActive = !currentMeta || currentMeta.status !== 'Active';
+    const activePeriodsToArchive = Boolean(syncLockPrevious)
+      ? currentPeriods.filter(
+        (p) => p.status === 'Active'
+          && String(p.id || '') !== String(currentMeta?.id || '')
+          && String(p.year || '') !== clean,
+      )
+      : [];
+    if (willActivateNonActive || activePeriodsToArchive.length > 0) {
+      const targetName = currentMeta ? formatPeriodDisplayName(currentMeta) : selectedPeriodDisplayName;
+      const archivedNames = activePeriodsToArchive.map(formatPeriodDisplayName).join(', ');
+      setConfirmState({
+        title: `Konfirmasi Buka & Distribusikan Periode (${targetName})`,
+        message: [
+          `Aksi "Buka & Kirim" akan mengaktifkan periode "${targetName}" (status menjadi AKTIF - Terbuka) dan mendistribusikan formulir beserta notifikasi ke seluruh akun Unit/PIC.`,
+          ...(activePeriodsToArchive.length > 0
+            ? ['', `PERHATIAN: Periode aktif saat ini (${archivedNames}) akan otomatis DIARSIPKAN dan DIKUNCI (read-only) untuk melindungi data historisnya.`]
+            : []),
+          '',
+          'Lanjutkan aktivasi dan distribusi periode ini?',
+        ].join('\n'),
+        confirmLabel: 'Ya, Aktifkan & Distribusikan',
+        danger: false,
+        onConfirm: () => {
+          executeDistribute();
+        },
+      });
+      return;
+    }
+    executeDistribute();
   };
 
   const filteredPicCatalog = useMemo(() => {
@@ -2156,6 +2330,7 @@ export default function KPITableDesigner() {
                 onConfirm: () => {
                   const blank = buildBlankKpiTableStructure();
                   recordUndoPoint(sections, tableConfig);
+                  setMissingArchivedTable(false);
                   hasUserEditedRef.current = true;
                   setHasUnsavedChanges(true);
                   setSections(blank.sections);
@@ -2190,6 +2365,7 @@ export default function KPITableDesigner() {
                   const defaults = migrate(KPI_SECTIONS_CONFIG);
                   const defaultCfg = normalizeKpiTableConfig(null);
                   recordUndoPoint(sections, tableConfig);
+                  setMissingArchivedTable(false);
                   hasUserEditedRef.current = true;
                   setHasUnsavedChanges(true);
                   setSections(defaults);
@@ -2198,10 +2374,8 @@ export default function KPITableDesigner() {
                   setSelectedId(null);
                   setSelectedCell(null);
                   setRangeEndCell(null);
-                  pushRealtimeStructureNow(
-                    defaults,
-                    `Struktur tabel periode ${selectedPeriodDisplayName} berhasil dikembalikan ke templat default standar ITPLN (Perspektif A-D, 30 indikator, kolom baku A..K).`,
-                    defaultCfg,
+                  notify(
+                    `Struktur tabel periode ${selectedPeriodDisplayName} dikembalikan ke templat default ITPLN di draf lokal (Perspektif A-D, 30 indikator). Tekan "Sinkronkan Master Tabel" atau "Buka & Kirim" untuk menyimpan ke server, atau Undo untuk membatalkan.`,
                   );
                 },
               });
@@ -2211,13 +2385,13 @@ export default function KPITableDesigner() {
           </button>
           <button
             type="button"
-            disabled={sending || hasBlockingError || !periodString.trim()}
+            disabled={sending || hasBlockingError || !periodString.trim() || missingArchivedTable || normalized.length === 0}
             onClick={handleSyncPeriodMaster}
             title="Sinkronkan desain master tabel ke periode terpilih dan simpan struktur historis periode sebelumnya secara utuh"
           >
             <Radio size={15} /> {sending ? 'Menyimpan...' : `Sinkronkan Master Tabel (${selectedPeriodDisplayName})`}
           </button>
-          <button type="button" className="primary" disabled={sending || hasBlockingError || !periodString.trim()} onClick={distribute}>
+          <button type="button" className="primary" disabled={sending || hasBlockingError || !periodString.trim() || missingArchivedTable || normalized.length === 0} onClick={distribute}>
             <Send size={15} /> {sending ? 'Mengirim...' : `Buka & Kirim (${selectedPeriodDisplayName})`}
           </button>
         </div>
@@ -2261,10 +2435,10 @@ export default function KPITableDesigner() {
               onChange={(event) => setSyncLockPrevious(event.target.checked)}
             /> Kunci periode lama (Arsip utuh)
           </label>
-          <button type="button" onClick={handleSyncStructureRealtime} disabled={sending || hasBlockingError}>
+          <button type="button" onClick={handleSyncStructureRealtime} disabled={sending || hasBlockingError || missingArchivedTable || normalized.length === 0}>
             <Radio size={14} /> {sending ? 'Menyimpan...' : 'Sync Baris Aktif'}
           </button>
-          <button type="button" onClick={handleExportDesignerExcel} title="Ekspor struktur tabel desainer dengan pemetaan kolom A-K dan baris Excel 1:1">
+          <button type="button" onClick={handleExportDesignerExcel} disabled={missingArchivedTable || normalized.length === 0} title="Ekspor struktur tabel desainer dengan pemetaan kolom A-K dan baris Excel 1:1">
             <FileSpreadsheet size={14} /> Template Excel (A-K)
           </button>
           <button type="button" onClick={() => setSimValues({})}><RotateCcw size={14} /> Kosongkan simulasi</button>
@@ -2284,7 +2458,7 @@ export default function KPITableDesigner() {
           >
             Geser Kanan <ChevronRight size={14} />
           </button>
-          <button type="button" aria-pressed={showPreview} onClick={() => setShowPreview((value) => !value)}>
+          <button type="button" aria-pressed={showPreview} disabled={!showPreview && (missingArchivedTable || normalized.length === 0)} onClick={() => setShowPreview((value) => !value)}>
             <Eye size={14} /> {showPreview ? 'Kembali ke editor' : 'Preview user'}
           </button>
           <button type="button" aria-pressed={showPanel} onClick={() => setShowPanel((value) => !value)} className={errorCount ? 'has-error' : ''}>
@@ -2313,10 +2487,20 @@ export default function KPITableDesigner() {
         <div className={`designer-layout ${showPanel ? 'with-panel' : ''}`}>
           <div className="sheet-shell">
             <div className="merge-toolbar-bar" role="toolbar" aria-label="Toolbar Spreadsheet, Merge Cell, dan Undo Redo">
-              <button type="button" onClick={handleUndo} disabled={undoStack.length === 0} title="Batalkan perubahan terakhir (Ctrl+Z)">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={undoStack.length === 0}
+                title="Batalkan perubahan draf lokal sebelum disinkronkan (Ctrl+Z). Riwayat Undo lokal otomatis dikosongkan setelah sinkronisasi; gunakan Riwayat Snapshot untuk versi tersinkron."
+              >
                 <Undo2 size={13} /> Undo
               </button>
-              <button type="button" onClick={handleRedo} disabled={redoStack.length === 0} title="Kembalikan perubahan (Ctrl+Y)">
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={redoStack.length === 0}
+                title="Kembalikan perubahan draf lokal sebelum disinkronkan (Ctrl+Y)"
+              >
                 <Redo2 size={13} /> Redo
               </button>
               <button
@@ -2700,6 +2884,64 @@ export default function KPITableDesigner() {
               )}
             </div>
 
+            {missingArchivedTable || normalized.length === 0 ? (
+              <div
+                role="status"
+                data-missing-archive-table="true"
+                style={{
+                  margin: '1.25rem 0',
+                  padding: '2.2rem 1.5rem',
+                  borderRadius: '8px',
+                  background: '#FFFBEB',
+                  border: '1px solid #F59E0B',
+                  color: '#78350F',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  textAlign: 'center',
+                  gap: '0.75rem',
+                }}
+              >
+                <strong style={{ fontSize: '0.98rem', fontFamily: 'Outfit, sans-serif', color: '#78350F' }}>
+                  Tidak Ada Tabel Historis untuk Periode {selectedPeriodDisplayName}
+                </strong>
+                <p style={{ margin: 0, maxWidth: '620px', fontSize: '0.82rem', lineHeight: 1.6, color: '#92400E' }}>
+                  Arsip periode <strong>{selectedPeriodDisplayName}</strong> belum memiliki rekaman struktur tabel KPI tersendiri di basis data.
+                  Demi menjaga keutuhan data historis, Desainer tidak menampilkan struktur tabel periode berjalan sebagai pengganti.
+                </p>
+                <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap', justifyContent: 'center', marginTop: '0.25rem' }}>
+                  {(() => {
+                    const activeChoice = periodsList.find((p) => p.isOpenForInput || p.status === 'Active');
+                    if (!activeChoice) return null;
+                    return (
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => handleLoadPeriodStructure(activeChoice.year || activeChoice.id)}
+                      >
+                        Kembali ke Periode Aktif ({formatPeriodDisplayName(activeChoice)})
+                      </button>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const blank = buildBlankKpiTableStructure();
+                      setMissingArchivedTable(false);
+                      setSections(blank.sections);
+                      setTableConfig(blank.tableConfig);
+                      setSimValues({});
+                      setSelectedId(blank.sections[0]?.items?.[0]?.id || null);
+                      hasUserEditedRef.current = true;
+                      setHasUnsavedChanges(true);
+                      notify(`Tabel kosong dibuat khusus untuk periode ${selectedPeriodDisplayName}. Simpan secara eksplisit bila memang ingin menambahkan struktur historis.`);
+                    }}
+                  >
+                    Buat Tabel Historis Kosong Khusus Periode Ini
+                  </button>
+                </div>
+              </div>
+            ) : (
             <HorizontalTableViewport
               scrollRef={sheetScrollRef}
               dragDisabled
@@ -3467,7 +3709,10 @@ export default function KPITableDesigner() {
                 </tfoot>
               </table>
             </HorizontalTableViewport>
-            <button type="button" className="designer-add" onClick={addSection}><Plus size={15} /> Tambah bagian KPI</button>
+            )}
+            {!(missingArchivedTable || normalized.length === 0) && (
+              <button type="button" className="designer-add" onClick={addSection}><Plus size={15} /> Tambah bagian KPI</button>
+            )}
           </div>
 
           {showPanel && (
@@ -3636,7 +3881,7 @@ export default function KPITableDesigner() {
                             setHasUnsavedChanges(true);
                             setSections(restored);
                             setSimValues({});
-                            pushRealtimeStructureNow(restored, `Snapshot v${snapshot.version} dipulihkan dan disinkronkan ke seluruh unit.`);
+                            notify(`Snapshot v${snapshot.version} dipulihkan ke draf lokal. Tekan "Sinkronkan Master Tabel" atau "Sync Baris Aktif" untuk menerapkan ke server, atau Undo untuk membatalkan.`);
                           },
                         });
                       }}
@@ -3818,7 +4063,7 @@ export default function KPITableDesigner() {
           >
             <div
               style={{
-                width: 'min(440px, 100%)',
+                width: 'min(520px, 100%)',
                 background: '#FFFFFF',
                 borderRadius: '10px',
                 border: '1px solid #D8E4EA',

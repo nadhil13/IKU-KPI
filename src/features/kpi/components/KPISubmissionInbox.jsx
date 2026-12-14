@@ -579,11 +579,21 @@ export default function KPISubmissionInbox({
         picCodes: ev.unitPicCodes || ev.picCodes || [],
         indicatorCode: ev.indicatorLabel?.split(' ')?.[0] || ev.indicatorId,
       }));
+      const matchedLivePeriodForZip = periodsWithStatus.find(
+        (p) => String(p.id || '') === String(selectedPeriod)
+          || String(p.year || '') === String(selectedPeriod)
+          || (latestForm && (String(p.id || '') === String(latestForm.periodId || '') || String(p.year || '') === String(latestForm.period || ''))),
+      );
+      const resolvedZipPeriod = matchedLivePeriodForZip?.label
+        || latestForm?.periodLabel
+        || latestForm?.period
+        || selectedPeriod
+        || '2026';
       const res = await downloadEvidenceBundleAsZip({
         files: normalizedFiles,
         allEvidence: normalizedAll,
         formId: latestForm?.id || '',
-        period: latestForm?.periodLabel || latestForm?.period || selectedPeriod || '2026',
+        period: resolvedZipPeriod,
         scopeLabel: vaultUnitFilter ? vaultUnitFilter.split('@')[0] : 'Gudang-Eviden-Admin',
         filters: {
           unitEmail: vaultUnitFilter || 'ALL',

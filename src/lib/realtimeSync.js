@@ -57,6 +57,7 @@ const knownRemoteNotifIds = new Set();
 const knownRemoteOutboxIds = new Set();
 const recentPushedUnitEvidence = new Map();
 const recentClearedUnitDrafts = new Map();
+const recentClearedUnitEvidence = new Map();
 const lastSeenFormResetAt = new Map();
 let lastRemoteMeta = {};
 let lastDigestHash = '';
@@ -114,6 +115,37 @@ function purgeExpiredRecentClearedDrafts() {
   for (const [k, entry] of recentClearedUnitDrafts.entries()) {
     if (!entry || entry.expiresAt <= now) {
       recentClearedUnitDrafts.delete(k);
+    }
+  }
+}
+
+function recordClearedUnitEvidenceSnapshot(kpiStore, user) {
+  if (!kpiStore || typeof kpiStore !== 'object' || !user || user.role === 'superadmin_prp') return;
+  const userEmail = String(user.email || '').trim().toLowerCase();
+  if (!userEmail) return;
+  const suffix = `:${userEmail}`;
+  const now = Date.now();
+  const expiresAt = now + RECENT_CLEARED_DRAFT_GRACE_MS;
+  const clearedEvKeys = Array.isArray(kpiStore._clearedEvidenceKeys) ? kpiStore._clearedEvidenceKeys : [];
+  clearedEvKeys.forEach((k) => {
+    const keyStr = String(k || '');
+    if (!keyStr.toLowerCase().endsWith(suffix)) return;
+    recentClearedUnitEvidence.set(keyStr, { clearedAt: now, expiresAt });
+    recentPushedUnitEvidence.delete(keyStr);
+  });
+  for (const [k, evList] of Object.entries(kpiStore.evidence || {})) {
+    if (!k.toLowerCase().endsWith(suffix)) continue;
+    if (Array.isArray(evList) && evList.length > 0) {
+      recentClearedUnitEvidence.delete(k);
+    }
+  }
+}
+
+function purgeExpiredRecentClearedEvidence() {
+  const now = Date.now();
+  for (const [k, entry] of recentClearedUnitEvidence.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      recentClearedUnitEvidence.delete(k);
     }
   }
 }
@@ -253,6 +285,8 @@ export function resetRealtimeSessionState() {
   knownRemoteNotifIds.clear();
   knownRemoteOutboxIds.clear();
   recentPushedUnitEvidence.clear();
+  recentClearedUnitDrafts.clear();
+  recentClearedUnitEvidence.clear();
   lastSeenFormResetAt.clear();
   if (activePushAbortController) {
     activePushWasCancelled = true;
@@ -593,6 +627,10 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
         ? localVal._clearedDraftKeys.filter((k) => String(k || '').toLowerCase().endsWith(suffix))
         : [];
       const localClearedSet = new Set(localClearedKeys.map((k) => String(k).toLowerCase()));
+      const localClearedEvKeys = Array.isArray(localVal._clearedEvidenceKeys)
+        ? localVal._clearedEvidenceKeys.filter((k) => String(k || '').toLowerCase().endsWith(suffix))
+        : [];
+      const localClearedEvSet = new Set(localClearedEvKeys.map((k) => String(k).toLowerCase()));
       const localClearedTs = (localVal._clearedDraftTimestamps && typeof localVal._clearedDraftTimestamps === 'object')
         ? localVal._clearedDraftTimestamps
         : {};
@@ -634,6 +672,12 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
           }
         }
 
+        for (const remEvKey of Object.keys(nextEvidence)) {
+          if (localClearedEvSet.has(remEvKey.toLowerCase())) {
+            nextEvidence[remEvKey] = [];
+          }
+        }
+
         for (const [k, locEvList] of Object.entries(localVal.evidence || {})) {
           if (!k.toLowerCase().endsWith(suffix) || !Array.isArray(locEvList)) continue;
           const resetMs = getEntryFormResetMs(k);
@@ -644,6 +688,21 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
           nextEvidence[k] = validLocEv;
         }
       } else {
+        // Jendela pelindung pasca-pengosongan bukti: cegah SSE/bootstrap basi membangkitkan kembali bukti belum terverifikasi yang baru dihapus
+        purgeExpiredRecentClearedEvidence();
+        for (const [k, entry] of recentClearedUnitEvidence.entries()) {
+          if (!k.toLowerCase().endsWith(suffix)) continue;
+          const remEvList = Array.isArray(nextEvidence[k]) ? nextEvidence[k] : [];
+          if (remEvList.length === 0) {
+            recentClearedUnitEvidence.delete(k);
+          } else {
+            nextEvidence[k] = remEvList.filter((ev) => {
+              if (ev?.status === 'VERIFIED') return true;
+              const evTs = Date.parse(ev?.uploadedAt || ev?.createdAt || '') || 0;
+              return evTs > entry.clearedAt;
+            });
+          }
+        }
         // Jendela pelindung pasca-pengosongan draf: cegah SSE/bootstrap basi membangkitkan kembali draf yang baru dikosongkan
         purgeExpiredRecentClearedDrafts();
         for (const [k, entry] of recentClearedUnitDrafts.entries()) {
@@ -688,6 +747,9 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
         evidence: nextEvidence,
         ...(hasPendingOrInFlightKpi && localClearedKeys.length > 0
           ? { _clearedDraftKeys: localClearedKeys, _clearedDraftTimestamps: localClearedTs }
+          : {}),
+        ...(hasPendingOrInFlightKpi && localClearedEvKeys.length > 0
+          ? { _clearedEvidenceKeys: localClearedEvKeys }
           : {}),
       };
     }
@@ -909,21 +971,21 @@ export async function fetchPublicPortalMeta() {
           });
           localStorage.setItem('prp_users', JSON.stringify(authoritativePublicUnits));
         }
-        if (!getAccessToken()) {
-          const prevCfgRaw = localStorage.getItem('prp_system_config');
-          const prevCfg = prevCfgRaw ? JSON.parse(prevCfgRaw) : {};
-          localStorage.setItem(
-            'prp_system_config',
-            JSON.stringify({
-              ...(prevCfg && typeof prevCfg === 'object' ? prevCfg : {}),
-              institutionName: data.institutionName || prevCfg?.institutionName || 'Institut Teknologi PLN',
-              maintenanceMode: Boolean(data.maintenanceMode),
-              maintenanceMessage: data.maintenanceMessage || prevCfg?.maintenanceMessage || '',
-            }),
-          );
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new Event('prp-admin-updated'));
-          }
+        const prevCfgRaw = localStorage.getItem('prp_system_config');
+        const prevCfg = prevCfgRaw ? JSON.parse(prevCfgRaw) : {};
+        localStorage.setItem(
+          'prp_system_config',
+          JSON.stringify({
+            ...(prevCfg && typeof prevCfg === 'object' ? prevCfg : {}),
+            institutionName: data.institutionName || prevCfg?.institutionName || 'Institut Teknologi PLN',
+            maintenanceMode: Boolean(data.maintenanceMode),
+            maintenanceMessage: data.maintenanceMode
+              ? (data.maintenanceMessage || prevCfg?.maintenanceMessage || '')
+              : (data.maintenanceMessage || ''),
+          }),
+        );
+        if (!getAccessToken() && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('prp-admin-updated'));
         }
       } catch {
         // Abaikan jika penyimpanan peramban terbatas
@@ -1460,7 +1522,7 @@ export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } 
         const user = getCurrentUserFromStorage();
         const userEmailLower = String(user?.email || '').trim().toLowerCase();
         const estNowMs = getEstimatedServerNowMs();
-        const newestUnseen = data.broadcasts.find((b) => {
+        const freshUnseenList = data.broadcasts.filter((b) => {
           if (!b?.id || prevIds.has(b.id) || !user) return false;
           if (!doesBroadcastTargetUserClient(b, user)) return false;
           if (String(b.senderEmail || '').trim().toLowerCase() === userEmailLower) return false;
@@ -1470,7 +1532,7 @@ export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } 
           if (Number.isFinite(createdMs) && estNowMs - createdMs > 180000) return false;
           return true;
         });
-        if (newestUnseen) {
+        freshUnseenList.slice(0, 3).forEach((newestUnseen) => {
           window.dispatchEvent(new CustomEvent('prp-broadcast-incoming-toast', { detail: newestUnseen }));
           dispatchOsNotification({
             id: newestUnseen.id,
@@ -1480,7 +1542,7 @@ export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } 
             url: newestUnseen.actionUrl || '/internal',
             actionLabel: newestUnseen.actionLabel || 'Buka Lembar Kerja',
           });
-        }
+        });
       }
       notifyRealtimeStatus({
         connected: true,
@@ -1878,6 +1940,7 @@ async function runSingleFlush({ keepalive = false } = {}) {
       if (storesPayload.prp_kpi_distribution_v1 && user.role !== 'superadmin_prp') {
         recordPushedUnitEvidenceSnapshot(storesPayload.prp_kpi_distribution_v1, user);
         recordClearedUnitDraftSnapshot(storesPayload.prp_kpi_distribution_v1, user);
+        recordClearedUnitEvidenceSnapshot(storesPayload.prp_kpi_distribution_v1, user);
       }
       if (typeof data.digestHash === 'string' && data.digestHash.trim()) {
         lastDigestHash = data.digestHash.trim();
@@ -1906,21 +1969,37 @@ async function runSingleFlush({ keepalive = false } = {}) {
       }
       // Siarkan ke tab lain hanya SETELAH server mengonfirmasi simpan (200 OK) agar tidak terjadi race overwrite
       broadcastStateUpdatedToTabs(data.stores || storesPayload, user);
-      if (
-        broadcastChannel
-        && user.role === 'superadmin_prp'
-        && storesPayload.prp_system_config
-        && storesPayload.prp_system_config.maintenanceMode === true
-      ) {
-        try {
-          broadcastChannel.postMessage({
-            type: 'maintenance:enabled',
-            originClientId: clientId,
-            maintenanceMessage: String(storesPayload.prp_system_config.maintenanceMessage || ''),
-            at: new Date().toISOString(),
-          });
-        } catch {
-          // Abaikan kegagalan BroadcastChannel
+      if (user.role === 'superadmin_prp' && storesPayload.prp_system_config) {
+        const committedCfg = data.stores?.prp_system_config || storesPayload.prp_system_config;
+        // Cerminkan status pemeliharaan terbaru ke localStorage agar tab /login langsung membersihkan banner maintenance basi
+        if (typeof localStorage !== 'undefined') {
+          try {
+            const prevLocalCfgRaw = localStorage.getItem('prp_system_config');
+            const prevLocalCfg = prevLocalCfgRaw ? JSON.parse(prevLocalCfgRaw) : {};
+            localStorage.setItem(
+              'prp_system_config',
+              JSON.stringify({
+                ...(prevLocalCfg && typeof prevLocalCfg === 'object' ? prevLocalCfg : {}),
+                institutionName: committedCfg.institutionName || prevLocalCfg?.institutionName || 'Institut Teknologi PLN',
+                maintenanceMode: Boolean(committedCfg.maintenanceMode),
+                maintenanceMessage: String(committedCfg.maintenanceMessage || ''),
+              }),
+            );
+          } catch {
+            // Abaikan batas storage
+          }
+        }
+        if (broadcastChannel && committedCfg.maintenanceMode === true) {
+          try {
+            broadcastChannel.postMessage({
+              type: 'maintenance:enabled',
+              originClientId: clientId,
+              maintenanceMessage: String(committedCfg.maintenanceMessage || ''),
+              at: new Date().toISOString(),
+            });
+          } catch {
+            // Abaikan kegagalan BroadcastChannel
+          }
         }
       }
       notifyRealtimeStatus({
@@ -2337,6 +2416,7 @@ export async function sendRealtimeBroadcast(payload, senderUser) {
             sourceRole: senderUser.role,
             remoteMeta: data.meta || null,
           });
+          broadcastStateUpdatedToTabs(data.stores, senderUser);
         } else if (Array.isArray(data.audit) && data.audit.length > 0) {
           applyRemoteStoresToLocal({}, null, data.audit);
         }
@@ -2478,13 +2558,14 @@ export async function fetchActiveBroadcastsViaBackend() {
       return readLocalBroadcastsCache();
     }
     if (data?.ok && Array.isArray(data.broadcasts)) {
+      if (data.serverTime) updateServerClockOffset(data.serverTime);
       const prevIds = new Set(readLocalBroadcastsCache().map((b) => b?.id).filter(Boolean));
       saveLocalBroadcastsCache(data.broadcasts, false);
       if (isBootstrapHydratedForCurrentTab()) {
         const user = getCurrentUserFromStorage();
         const userEmailLower = String(user?.email || '').trim().toLowerCase();
         const estNowMs = getEstimatedServerNowMs();
-        const newestUnseen = data.broadcasts.find((b) => {
+        const freshUnseenList = data.broadcasts.filter((b) => {
           if (!b?.id || prevIds.has(b.id) || !user) return false;
           if (!doesBroadcastTargetUserClient(b, user)) return false;
           if (String(b.senderEmail || '').trim().toLowerCase() === userEmailLower) return false;
@@ -2494,9 +2575,9 @@ export async function fetchActiveBroadcastsViaBackend() {
           if (Number.isFinite(createdMs) && estNowMs - createdMs > 180000) return false;
           return true;
         });
-        if (newestUnseen) {
+        freshUnseenList.slice(0, 3).forEach((newestUnseen) => {
           window.dispatchEvent(new CustomEvent('prp-broadcast-incoming-toast', { detail: newestUnseen }));
-        }
+        });
       }
       return filterOutStoppedBroadcasts(data.broadcasts);
     }

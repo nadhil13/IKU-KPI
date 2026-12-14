@@ -1802,7 +1802,8 @@ test('Regresi Batch 8 (#4 U2 progressPercent=0 saat rekap dikunci & SPI self-sub
   const form = store.ensureDefaultKpiDistribution(KPI_SECTIONS_CONFIG, '2026', { silent: true });
 
   // #10: Unit DRAFT (bku) vs unit NEEDS_REVISION (bakt) harus dihitung terpisah
-  store.saveUnitKpiDraft(form.id, bkuUser, { a_5_num: '80', a_5_den: '100' });
+  const bkuFirstSubKey = store.getEditableItemsForUser(form, bkuUser)?.[0]?.item?.subrows?.[0]?.key || 'a_4_num';
+  store.saveUnitKpiDraft(form.id, bkuUser, { values: { [bkuFirstSubKey]: '80' } });
   const baktItems = store.getEditableItemsForUser(form, baktUser);
   const baktVals = {};
   baktItems.forEach(({ item }) => {
@@ -2557,4 +2558,109 @@ test('Regresi Batch 16 (#4 penghitung unit per periode tidak ganda 34/10 & #5 0 
   assert.equal(coPicOnlyUnits.length, 5, 'Satu periode aktif wajib memiliki 5 unit Co-PIC kolaborasi (bukan 10 lintas periode)');
   assert.equal(reportingUnits.length, 0, 'Saat 0 indikator terisi, unit kerja melapor wajib 0 (bukan 5 dari status COPIC_ONLY)');
   assert.equal(board.filledIndicatorCount, 0);
+});
+
+test('Regresi Batch 17 (#1 kosongkan draf catatan+eviden, #3 bobot 25/26/49, #5 dedup unit PIC ganda, #6 Co-PIC status/catatan/bukti, #7 label periode segar)', async () => {
+  memory.clear();
+  const { MOCK_ACCOUNTS: REAL_ACCOUNTS } = await import('../src/features/auth/authAccounts.js');
+  const dupPpa = {
+    id: 'usr-ppa-dup-17',
+    email: 'ppa2@itpln.ac.id',
+    name: 'PPA Staf Tambahan',
+    unit: 'Bagian PPA (Staf)',
+    role: 'kpi_only',
+    status: 'Aktif',
+    picCodes: ['PPA'],
+  };
+  memory.set('prp_users', JSON.stringify([...REAL_ACCOUNTS, dupPpa]));
+  memory.set('prp_periods', JSON.stringify([
+    { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
+    { id: '2024/2025', label: 'Tahun Akademik 2024/2025', start: '2024-08-01', end: '2025-07-31', status: 'Archived', inputOpen: false },
+  ]));
+
+  // #3: Bobot perspektif pada konfigurasi resmi harus A=25, B=26, C=49, D=-15
+  const secWeights = Object.fromEntries(KPI_SECTIONS_CONFIG.map((s) => [s.code, Number(s.totalWeight)]));
+  assert.equal(secWeights.A, 25);
+  assert.equal(secWeights.B, 26);
+  assert.equal(secWeights.C, 49);
+  assert.equal(secWeights.D, -15);
+
+  const adminUser = { email: 'admin@itpln.ac.id', role: 'superadmin_prp', name: 'Admin', unit: 'Admin' };
+  const ppaUser = { email: 'ppa@itpln.ac.id', role: 'kpi_only', name: 'PPA', unit: 'PPA', picCodes: ['PPA'] };
+  const form = store.distributeKpiForm(KPI_SECTIONS_CONFIG, {
+    period: '2026',
+    periodId: '2026',
+    periodLabel: 'Periode Evaluasi Baru (3)',
+    actor: adminUser,
+  });
+
+  // #5: Meski ada 2 akun pengguna dengan kode PIC Utama PPA, total unit PIC Utama di penghitung validasi tetap 17 (bukan 18)
+  const valWithDup = store.evaluateRenbangValidationStatus(form.id);
+  assert.equal(valWithDup.totalUnits, 17, '#5: Akun pengguna PIC duplikat tidak boleh menggelembungkan total unit SPI/Admin menjadi 18');
+
+  // #7: Sinkronisasi dengan nama periode baru harus menimpa periodLabel basi ("Periode Evaluasi Baru (3)")
+  store.syncPeriodMasterTable(KPI_SECTIONS_CONFIG, {
+    period: '2026',
+    periodId: '2026',
+    periodLabel: 'Tahun Akademik 2025/2026',
+    actor: adminUser,
+    openPeriod: true,
+    lockPreviousPeriods: false,
+  });
+  const formAfterRename = store.getFormForPeriod('2026', undefined, { fallbackToLatest: false });
+  assert.equal(formAfterRename.periodLabel, 'Tahun Akademik 2025/2026', '#7: periodLabel basi wajib diperbarui mengikuti nama periode aktif');
+
+  // #1: Isi nilai + catatan + 2 bukti (1 VERIFIED, 1 PENDING) -> revisi -> Kosongkan Draf -> nilai, catatan, dan bukti belum terverifikasi wajib bersih setelah reload
+  const ppaItem = store.getEditableItemsForUser(formAfterRename, ppaUser)[0].item;
+  const subKey0 = ppaItem.subrows[0].key;
+  const subKey1 = ppaItem.subrows[1]?.key;
+  const vals = { [subKey0]: '1500', ...(subKey1 ? { [subKey1]: '2000' } : {}) };
+  const evVerified = store.addUnitEvidence(formAfterRename.id, ppaUser, {
+    indicatorId: ppaItem.id,
+    kind: 'link',
+    label: 'Bukti Terverifikasi',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74B17Ver1/view',
+  });
+  store.addUnitEvidence(formAfterRename.id, ppaUser, {
+    indicatorId: ppaItem.id,
+    kind: 'link',
+    label: 'Bukti Pending Hapus',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74B17Pen1/view',
+  });
+  store.submitUnitKpi(formAfterRename.id, ppaUser, vals, { notes: { [ppaItem.id]: 'Catatan lama PPA sebelum revisi' } });
+  store.reviewUnitEvidence(formAfterRename.id, ppaUser.email, evVerified.id, 'VERIFIED', 'Sah', adminUser);
+  store.reviewUnitKpi(formAfterRename.id, ppaUser.email, 'NEEDS_REVISION', 'Perbaiki angka', adminUser);
+
+  // Kosongkan Draf pada kondisi NEEDS_REVISION
+  store.clearUnitKpiDraft(formAfterRename.id, ppaUser, { clearPendingEvidence: true });
+  const boardAfterClear = store.readIntegratedKpiBoard(formAfterRename.id);
+  assert.equal(boardAfterClear.values[subKey0] ?? '', '', '#1: Nilai isian wajib kosong setelah Kosongkan Draf');
+  assert.equal(boardAfterClear.notes[ppaItem.id] ?? '', '', '#1: Catatan unit wajib kosong setelah Kosongkan Draf (tidak bangkit dari submission lama)');
+  const remainingPpaEv = store.readUnitEvidence(formAfterRename.id, ppaUser.email);
+  assert.equal(remainingPpaEv.length, 1, '#1: Bukti PENDING wajib ikut terhapus saat Kosongkan Draf, bukti VERIFIED tetap aman');
+  assert.equal(remainingPpaEv[0].status, 'VERIFIED');
+
+  // #6: Board Co-PIC wajib menghidrasi sharedNotes, sharedEvidenceByItem, & sharedContributorsByItem dari server
+  const fakeCoPicState = {
+    ...store.readKpiWorkflow(),
+    forms: store.readKpiWorkflow().forms.map((f) => (
+      f.id === formAfterRename.id
+        ? {
+            ...f,
+            sharedValues: { ...(f.sharedValues || {}), a_1b_num: '100', a_1b_den: '100' },
+            sharedNotes: { A_1b: 'Catatan resmi BAKT disahkan' },
+            sharedEvidenceByItem: {
+              A_1b: [{ id: 'ev-shared-1', indicatorId: 'A_1b', kind: 'link', label: 'Bukti Resmi BAKT', url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74B17Co1/view', status: 'VERIFIED' }],
+            },
+            sharedContributorsByItem: {
+              A_1b: { unit: 'BAKT', status: 'APPROVED', timestamp: new Date().toISOString(), picCodes: ['BAKT'] },
+            },
+          }
+        : f
+    )),
+  };
+  const coPicBoard = store.readIntegratedKpiBoard(formAfterRename.id, fakeCoPicState);
+  assert.equal(coPicBoard.notes.A_1b, 'Catatan resmi BAKT disahkan', '#6: Catatan PIC Utama wajib tampil ke Co-PIC');
+  assert.equal(coPicBoard.evidenceByItem.A_1b.length, 1, '#6: Bukti PIC Utama disahkan wajib tampil ke Co-PIC');
+  assert.equal(coPicBoard.contributorsByItem.A_1b.status, 'APPROVED', '#6: Status Co-PIC wajib menampilkan status pengesahan PIC Utama');
 });

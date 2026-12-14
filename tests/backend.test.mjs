@@ -6448,3 +6448,345 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
     try { fs.rmSync(tmpDirB, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
+
+test('Regresi Batch 17 (#1 hapus berkas draf yatim, #5 dedup unit SPI, #6 status/catatan/akses file Co-PIC, #7 label periode & manifest CSV SPI lengkap, #8 public/meta maintenance OFF)', async () => {
+  closeDatabase();
+  getDatabase(':memory:');
+
+  const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'admin@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.json.accessToken;
+
+  const ppaLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'ppa@itpln.ac.id', password: 'password' },
+  });
+  const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+  });
+  const bagLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'bag@itpln.ac.id', password: 'password' },
+  });
+  const wbsLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'wbs@itpln.ac.id', password: 'password' },
+  });
+  const bkuLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'bku@itpln.ac.id', password: 'password' },
+  });
+  const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'spi@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(ppaLogin.status, 200);
+  assert.equal(baktLogin.status, 200);
+  assert.equal(bagLogin.status, 200);
+  assert.equal(wbsLogin.status, 200);
+  assert.equal(bkuLogin.status, 200);
+  assert.equal(spiLogin.status, 200);
+
+  // (#5) Buat akun PIC duplikat untuk PPA -> totalUnits di ringkasan validasi SPI wajib tetap 17 (bukan 18)
+  const createDupPpa = await invokeApi('POST', '/api/v1/users', {
+    token: adminToken,
+    body: {
+      name: 'PPA Staf Duplikat',
+      email: 'ppa-staf-17@itpln.ac.id',
+      unit: 'Bagian PPA (Staf)',
+      role: 'kpi_only',
+      picCodes: ['PPA'],
+      password: 'Password17!',
+    },
+  });
+  assert.equal(createDupPpa.status, 201);
+
+  const bootAdmin = await invokeApi('GET', '/api/v1/bootstrap', { token: adminToken });
+  assert.equal(bootAdmin.status, 200);
+  const wf0 = bootAdmin.json.stores.prp_kpi_distribution_v1;
+  const form0 = wf0.forms[0];
+  assert.ok(form0 && form0.id);
+
+  const spiBootDup = await invokeApi('GET', '/api/v1/bootstrap', { token: spiLogin.json.accessToken });
+  assert.equal(spiBootDup.status, 200);
+  const spiValSummary = spiBootDup.json.stores.prp_kpi_distribution_v1.forms[0].renbangValidationSummary;
+  assert.equal(spiValSummary.totalUnits, 17, '#5: Duplikasi akun PIC tidak boleh menggelembungkan penghitung unit SPI menjadi 18');
+
+  // (#1) PPA unggah berkas PDF lalu Kosongkan Draf (_clearedEvidenceKeys) -> berkas PENDING terhapus dari evidence & tabel evidence_files
+  const minimalPdfB64 = Buffer.from('%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n', 'utf8').toString('base64');
+  const uploadPpa = await invokeApi('POST', '/api/v1/evidence/upload', {
+    token: ppaLogin.json.accessToken,
+    body: {
+      formId: form0.id,
+      period: form0.period || '2026',
+      indicatorId: 'A_1a',
+      fileName: 'draft-ppa-b17.pdf',
+      fileType: 'application/pdf',
+      dataUrl: `data:application/pdf;base64,${minimalPdfB64}`,
+    },
+  });
+  assert.equal(uploadPpa.status, 201);
+  const ppaFileId = uploadPpa.json.file.fileId;
+  const ppaKey = `${form0.id}:ppa@itpln.ac.id`;
+
+  const savePpaDraft = await invokeApi('POST', '/api/v1/sync/push', {
+    token: ppaLogin.json.accessToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          forms: [form0],
+          drafts: {
+            [ppaKey]: {
+              formId: form0.id,
+              email: 'ppa@itpln.ac.id',
+              unit: 'PPA',
+              picCodes: ['PPA'],
+              values: { a_1a_num: '1800', a_1a_den: '2000' },
+              notes: { A_1a: 'Catatan sementara PPA' },
+            },
+          },
+          evidence: {
+            [ppaKey]: [{
+              id: 'ev-ppa-b17-1',
+              indicatorId: 'A_1a',
+              kind: 'file',
+              label: 'Berkas Draf PPA',
+              fileId: ppaFileId,
+              fileName: 'draft-ppa-b17.pdf',
+              fileUrl: `/api/v1/evidence/file/${ppaFileId}`,
+              status: 'PENDING',
+            }],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(savePpaDraft.status, 200);
+
+  const clearPpaDraft = await invokeApi('POST', '/api/v1/sync/push', {
+    token: ppaLogin.json.accessToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          forms: [form0],
+          drafts: {},
+          evidence: {},
+          _clearedDraftKeys: [ppaKey],
+          _clearedEvidenceKeys: [ppaKey],
+        },
+      },
+    },
+  });
+  assert.equal(clearPpaDraft.status, 200);
+  const ppaBootAfterClear = await invokeApi('GET', '/api/v1/bootstrap', { token: ppaLogin.json.accessToken });
+  assert.equal(ppaBootAfterClear.json.stores.prp_kpi_distribution_v1.drafts[ppaKey], undefined, '#1: Draf PPA wajib bersih di server');
+  assert.equal((ppaBootAfterClear.json.stores.prp_kpi_distribution_v1.evidence[ppaKey] || []).length, 0, '#1: Bukti PENDING PPA wajib terhapus');
+  const orphanFileCheck = await invokeApi('GET', `/api/v1/evidence/file/${ppaFileId}`, { token: adminToken });
+  assert.equal(orphanFileCheck.status, 404, '#1: Berkas yatim yang dihapus saat Kosongkan Draf wajib dibersihkan dari server');
+
+  // (#6) BAKT unggah berkas di A_1b (Co-PIC: BAG) & WBS unggah berkas di D_5 (Co-PIC: SPI)
+  const uploadBakt = await invokeApi('POST', '/api/v1/evidence/upload', {
+    token: baktLogin.json.accessToken,
+    body: {
+      formId: form0.id,
+      period: form0.period || '2026',
+      indicatorId: 'A_1b',
+      fileName: 'eviden-bakt-a1b.pdf',
+      fileType: 'application/pdf',
+      dataUrl: `data:application/pdf;base64,${minimalPdfB64}`,
+    },
+  });
+  assert.equal(uploadBakt.status, 201);
+  const baktFileId = uploadBakt.json.file.fileId;
+
+  const uploadWbs = await invokeApi('POST', '/api/v1/evidence/upload', {
+    token: wbsLogin.json.accessToken,
+    body: {
+      formId: form0.id,
+      period: form0.period || '2026',
+      indicatorId: 'D_5',
+      fileName: 'eviden-wbs-d5.pdf',
+      fileType: 'application/pdf',
+      dataUrl: `data:application/pdf;base64,${minimalPdfB64}`,
+    },
+  });
+  assert.equal(uploadWbs.status, 201);
+  const wbsFileId = uploadWbs.json.file.fileId;
+
+  const baktKey = `${form0.id}:bakt@itpln.ac.id`;
+  const wbsKey = `${form0.id}:wbs@itpln.ac.id`;
+  const nowIso = new Date().toISOString();
+
+  // Sebelum BAKT disahkan (masih SUBMITTED), BAG (Co-PIC) tidak boleh mengunduh berkas BAKT
+  const pushPreApprove = await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_kpi_distribution_v1: {
+          ...wf0,
+          forms: [{ ...form0, periodLabel: 'Periode Evaluasi Baru (3)' }],
+          submissions: {
+            [baktKey]: {
+              formId: form0.id,
+              email: 'bakt@itpln.ac.id',
+              unit: 'BAKT',
+              picCodes: ['BAKT'],
+              status: 'SUBMITTED',
+              values: { a_1b_num: '95', a_1b_den: '100' },
+              notes: { A_1b: 'Catatan BAKT belum disahkan' },
+              submittedAt: nowIso,
+            },
+          },
+          evidence: {
+            [baktKey]: [{
+              id: 'ev-bakt-b17',
+              indicatorId: 'A_1b',
+              kind: 'file',
+              label: 'Bukti BAKT A.1b',
+              fileId: baktFileId,
+              fileName: 'eviden-bakt-a1b.pdf',
+              fileUrl: `/api/v1/evidence/file/${baktFileId}`,
+              status: 'PENDING',
+            }],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(pushPreApprove.status, 200);
+  const bagFilePre = await invokeApi('GET', `/api/v1/evidence/file/${baktFileId}`, { token: bagLogin.json.accessToken });
+  assert.equal(bagFilePre.status, 403, '#6: Co-PIC tidak boleh mengunduh berkas sebelum PIC Utama disahkan Admin');
+
+  // Sahkan PPA (A_1a tanpa file), BAKT (A_1b dengan file), dan WBS (D_5 dengan file) + rename periode dari "Periode Evaluasi Baru (3)" ke "Tahun Akademik 2025/2026"
+  const pushApprovedAll = await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: {
+      stores: {
+        prp_periods: [
+          { id: '2026', year: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
+          { id: '2024/2025', year: '2024/2025', label: 'Tahun Akademik 2024/2025', start: '2024-08-01', end: '2025-07-31', status: 'Archived', inputOpen: false },
+        ],
+        prp_kpi_distribution_v1: {
+          ...pushPreApprove.json.stores.prp_kpi_distribution_v1,
+          submissions: {
+            [ppaKey]: {
+              formId: form0.id,
+              email: 'ppa@itpln.ac.id',
+              unit: 'PPA',
+              picCodes: ['PPA'],
+              status: 'APPROVED',
+              values: { a_1a_num: '2000', a_1a_den: '2000' },
+              notes: { A_1a: 'Realisasi PPA 100%' },
+              submittedAt: nowIso,
+              reviewedAt: nowIso,
+            },
+            [baktKey]: {
+              formId: form0.id,
+              email: 'bakt@itpln.ac.id',
+              unit: 'BAKT',
+              picCodes: ['BAKT'],
+              status: 'APPROVED',
+              values: { a_1b_num: '95', a_1b_den: '100' },
+              notes: { A_1b: 'Catatan BAKT disahkan Admin' },
+              submittedAt: nowIso,
+              reviewedAt: nowIso,
+            },
+            [wbsKey]: {
+              formId: form0.id,
+              email: 'wbs@itpln.ac.id',
+              unit: 'WBS',
+              picCodes: ['WBS'],
+              status: 'APPROVED',
+              values: { d_5_unfollowed: '0', d_5_total: '10' },
+              notes: { D_5: 'Seluruh temuan ditindaklanjuti' },
+              submittedAt: nowIso,
+              reviewedAt: nowIso,
+            },
+          },
+          evidence: {
+            [baktKey]: [{
+              id: 'ev-bakt-b17',
+              indicatorId: 'A_1b',
+              kind: 'file',
+              label: 'Bukti BAKT A.1b',
+              fileId: baktFileId,
+              fileName: 'eviden-bakt-a1b.pdf',
+              fileUrl: `/api/v1/evidence/file/${baktFileId}`,
+              status: 'VERIFIED',
+            }],
+            [wbsKey]: [{
+              id: 'ev-wbs-b17',
+              indicatorId: 'D_5',
+              kind: 'file',
+              label: 'Bukti WBS D.5',
+              fileId: wbsFileId,
+              fileName: 'eviden-wbs-d5.pdf',
+              fileUrl: `/api/v1/evidence/file/${wbsFileId}`,
+              status: 'VERIFIED',
+            }],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(pushApprovedAll.status, 200);
+
+  // (#6) Setelah BAKT disahkan, BAG (Co-PIC A_1b) menerima sharedNotes, sharedEvidenceByItem, sharedContributorsByItem, & 200 OK file download; BKU (bukan Co-PIC) tetap 403!
+  const bagBootPost = await invokeApi('GET', '/api/v1/bootstrap', { token: bagLogin.json.accessToken });
+  assert.equal(bagBootPost.status, 200);
+  const bagForm = bagBootPost.json.stores.prp_kpi_distribution_v1.forms[0];
+  assert.equal(bagForm.sharedNotes?.A_1b, 'Catatan BAKT disahkan Admin', '#6: Co-PIC wajib menerima catatan resmi PIC Utama');
+  assert.equal(bagForm.sharedContributorsByItem?.A_1b?.status, 'APPROVED', '#6: Co-PIC wajib menerima status APPROVED PIC Utama');
+  assert.equal((bagForm.sharedEvidenceByItem?.A_1b || []).length, 1, '#6: Co-PIC wajib menerima daftar bukti resmi PIC Utama');
+
+  const bagFilePost = await invokeApi('GET', `/api/v1/evidence/file/${baktFileId}`, { token: bagLogin.json.accessToken });
+  assert.equal(bagFilePost.status, 200, '#6: Co-PIC wajib bisa melihat/mengunduh berkas bukti PIC Utama yang telah disahkan');
+  const bkuFileBlocked = await invokeApi('GET', `/api/v1/evidence/file/${baktFileId}`, { token: bkuLogin.json.accessToken });
+  assert.equal(bkuFileBlocked.status, 403, '#6: Unit non-Co-PIC wajib tetap diblokir 403');
+
+  // (#7) SPI memeriksa A_1a (tanpa file), A_1b, dan D_5 -> arsip ZIP SPI memakai nama periode live (bukan Periode_Evaluasi_Baru_(3)) & MANIFEST_EVIDEN.csv memuat D.5, A.1b, DAN A.1a!
+  const spiInspectA1a = await invokeApi('POST', '/api/v1/spi/inspection', {
+    token: spiLogin.json.accessToken,
+    body: { formId: form0.id, indicatorId: 'A_1a', verificationStatus: 'SESUAI_BUKTI' },
+  });
+  const spiInspectA1b = await invokeApi('POST', '/api/v1/spi/inspection', {
+    token: spiLogin.json.accessToken,
+    body: { formId: form0.id, indicatorId: 'A_1b', verificationStatus: 'SESUAI_BUKTI' },
+  });
+  const spiInspectD5 = await invokeApi('POST', '/api/v1/spi/inspection', {
+    token: spiLogin.json.accessToken,
+    body: { formId: form0.id, indicatorId: 'D_5', verificationStatus: 'SESUAI_BUKTI' },
+  });
+  assert.equal(spiInspectA1a.status, 200);
+  assert.equal(spiInspectA1b.status, 200);
+  assert.equal(spiInspectD5.status, 200);
+
+  const spiZipRes = await invokeApi('GET', `/api/v1/evidence/archive?formId=${encodeURIComponent(form0.id)}`, {
+    token: spiLogin.json.accessToken,
+  });
+  assert.equal(spiZipRes.status, 200);
+  const contentDisp = String(spiZipRes.headers['content-disposition'] || '');
+  assert.ok(!contentDisp.includes('Periode_Evaluasi_Baru'), `#7: Nama ZIP tidak boleh membocorkan nama periode basi (${contentDisp})`);
+  assert.match(contentDisp, /Tahun[-_]Akademik[-_]2025[-_]2026/i, `#7: Nama ZIP wajib memakai nama periode live (${contentDisp})`);
+  const zipText = spiZipRes.buffer.toString('utf8');
+  assert.ok(zipText.includes('MANIFEST_EVIDEN.csv'), '#7: Arsip ZIP SPI wajib menyertakan MANIFEST_EVIDEN.csv');
+  assert.ok(zipText.includes('A.1a'), '#7: MANIFEST_EVIDEN.csv SPI wajib memuat baris A.1a yang divalidasi');
+  assert.ok(zipText.includes('A.1b'), '#7: MANIFEST_EVIDEN.csv SPI wajib memuat baris A.1b yang divalidasi');
+  assert.ok(zipText.includes('D.5'), '#7: MANIFEST_EVIDEN.csv SPI wajib memuat baris D.5 yang divalidasi');
+
+  // (#8) Toggle maintenance ON lalu OFF -> /api/v1/public/meta wajib segera melaporkan maintenanceMode: false
+  const maintOn = await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: { stores: { prp_system_config: { institutionName: 'ITPLN', maintenanceMode: true, maintenanceMessage: 'Uji Maintenance B17' } } },
+  });
+  assert.equal(maintOn.status, 200);
+  const metaOn = await invokeApi('GET', '/api/v1/public/meta');
+  assert.equal(metaOn.status, 200);
+  assert.equal(metaOn.json.maintenanceMode, true);
+
+  const maintOff = await invokeApi('POST', '/api/v1/sync/push', {
+    token: adminToken,
+    body: { stores: { prp_system_config: { institutionName: 'ITPLN', maintenanceMode: false, maintenanceMessage: 'Uji Maintenance B17' } } },
+  });
+  assert.equal(maintOff.status, 200);
+  const metaOff = await invokeApi('GET', '/api/v1/public/meta');
+  assert.equal(metaOff.status, 200);
+  assert.equal(metaOff.json.maintenanceMode, false, '#8: /api/v1/public/meta wajib segera melaporkan maintenanceMode=false');
+});

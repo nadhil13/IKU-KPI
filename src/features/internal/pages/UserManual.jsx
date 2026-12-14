@@ -128,7 +128,7 @@ const ADMIN_MODULE_GUIDES = [
   },
 ];
 
-const UNIT_MODULE_GUIDES = [
+const UNIT_CORE_INPUT_GUIDES = [
   {
     code: 'UNT.01',
     icon: Layers,
@@ -147,7 +147,7 @@ const UNIT_MODULE_GUIDES = [
     route: '/internal/kpi',
     routeLabel: 'Buka Inputan KPI',
     steps: [
-      'Pilih periode evaluasi aktif pada bilah atas. Anda hanya dapat mengisi indikator yang menjadi tanggung jawab PIC Utama unit Anda; indikator Co-PIC bersifat kolaborasi informasional.',
+      'Pilih periode evaluasi aktif pada bilah atas. Anda hanya dapat mengisi indikator yang menjadi tanggung jawab PIC Utama unit Anda; indikator Co-PIC bersifat kolaborasi informasional dan menampilkan capaian serta bukti resmi PIC Utama setelah disahkan Admin.',
       'Isi angka realisasi atau tanggal kepatuhan pada kolom Isian. Nilai draf tersimpan otomatis, dan capaian (%) serta warna status (Hijau >= 100%, Kuning 90-99%, Merah < 90%) terhitung seketika.',
       'Catatan: Kolom Formula Excel hanya ditampilkan pada sisi Admin; unit kerja cukup berfokus mengisi data realisasi yang akurat sesuai rumusan capaian.',
     ],
@@ -164,6 +164,9 @@ const UNIT_MODULE_GUIDES = [
       'Untuk dokumen berukuran lebih dari 2 MB yang tidak memungkinkan dikompres, gunakan opsi Tautan (Link) Dokumen dengan memasukkan alamat HTTPS resmi (misalnya Google Drive, OneDrive, atau SharePoint institusi).',
     ],
   },
+];
+
+const UNIT_WORKFLOW_GUIDES = [
   {
     code: 'UNT.04',
     icon: CheckCircle2,
@@ -173,22 +176,36 @@ const UNIT_MODULE_GUIDES = [
     steps: [
       'Setelah seluruh indikator terisi dan bukti lengkap, tekan Submit ke Sistem Pusat. Status berubah menjadi Menunggu Review dan formulir terkunci sementara.',
       'Apabila Admin mengirimkan catatan revisi, notifikasi muncul secara realtime dan lembar input terbuka kembali agar Anda dapat memperbaiki angka maupun mengganti bukti, lalu kirim ulang.',
-      'Setelah disahkan Admin dan berstatus Dikunci Final, data tersimpan permanen dan dapat diekspor ke PDF atau Excel (.xlsx) untuk arsip unit.',
+      'Setelah disahkan Admin dan berstatus Dikunci Final, data tersimpan permanen dan tidak dapat diubah lagi oleh unit.',
     ],
   },
   {
     code: 'UNT.05',
     icon: Bell,
-    title: 'Notifikasi, Siaran Instruksi, & Profil Unit',
+    title: 'Notifikasi Realtime, Siaran Instruksi, & Profil Unit',
     route: '/internal/profile',
     routeLabel: 'Buka Profil Unit',
     steps: [
-      'Buka ikon lonceng di kanan atas untuk melihat riwayat status pengajuan dan instruksi revisi terbaru.',
-      'Jika terdapat banner siaran instruksi dari Admin di bagian atas layar, baca pesannya dan tekan tombol konfirmasi baca.',
+      'Setiap notifikasi baru (distribusi formulir, siaran instruksi, revisi, maupun pengesahan) tampil sebagai pop-up pojok selama sekitar 5 detik dan tetap tersimpan pada ikon lonceng kanan atas sampai ditandai dibaca.',
+      'Jika terdapat banner siaran instruksi dari Admin di bagian atas layar, baca pesannya dan tekan tombol konfirmasi baca agar tercatat resmi.',
       'Melalui menu Profil Unit, Anda dapat memperbarui nama tampilan dan mengganti kata sandi secara mandiri (wajib mengganti sandi sementara apabila kata sandi baru saja direset Admin).',
     ],
   },
+  {
+    code: 'UNT.06',
+    icon: Lock,
+    title: 'Ekspor Laporan Unit, Kosongkan Draf, & Keamanan Sesi',
+    route: '/internal/profile',
+    routeLabel: 'Kelola Keamanan Sesi',
+    steps: [
+      'Unduh salinan capaian unit dalam format Excel (.xlsx) atau PDF resmi dari lembar Inputan KPI untuk arsip internal unit kerja.',
+      'Tombol Kosongkan Draf membersihkan seluruh angka draf, catatan unit, dan bukti belum terverifikasi pada sesi aktif (bukti yang sudah diverifikasi Admin tetap terlindungi).',
+      'Jika muncul peringatan sesi ganda aktif atau Anda menggunakan perangkat bersama, gunakan tombol Keluar dari Semua Sesi pada menu Profil Unit untuk memutus seluruh sesi lain secara langsung.',
+    ],
+  },
 ];
+
+const UNIT_MODULE_GUIDES = [...UNIT_CORE_INPUT_GUIDES, ...UNIT_WORKFLOW_GUIDES];
 
 const SPI_EXTRA_GUIDES = [
   {
@@ -206,11 +223,12 @@ const SPI_EXTRA_GUIDES = [
   {
     code: 'SPI.02',
     icon: FileText,
-    title: 'Input Mandiri KPI SPI',
+    title: 'Input Mandiri KPI SPI (PIC Utama & Kolaborasi Co-PIC)',
     route: '/internal/spi-kpi',
     routeLabel: 'Buka Input Mandiri SPI',
     steps: [
-      'Isi capaian indikator kinerja milik unit SPI sendiri beserta bukti dukung (maks. 2 MB per berkas atau tautan link dokumen) lalu kirim ke Admin untuk ditinjau dan disahkan.',
+      'Isi capaian indikator kinerja milik unit SPI sendiri (tab Tugas PIC Utama, indikator D.6) beserta bukti dukung (maks. 2 MB per berkas atau tautan link dokumen) lalu kirim ke Admin untuk ditinjau dan disahkan.',
+      'Gunakan tab Info Kolaborasi Co-PIC (indikator D.5) untuk memantau status pengesahan, catatan, dan bukti resmi yang telah disahkan dari unit PIC Utama terkait.',
     ],
   },
 ];
@@ -239,15 +257,18 @@ export default function UserManual() {
     return <Navigate to="/internal/executive" replace />;
   }
 
-  // Modul 1 selalu merupakan Panduan Pengisian KPI (Unit Kerja & SPI) agar tampil pada Unit, SPI, dan Admin.
-  // Modul 2 menyesuaikan peran: Admin melihat Panduan Tata Kelola Admin (Seluruh Menu); SPI melihat Panduan Pemeriksaan & Rekap SPI.
+  // Semua peran non-Pimpinan memiliki 2 modul panduan terstruktur sesuai hak akses masing-masing:
+  // - Admin: Modul 1 (Panduan Pengisian KPI Unit) + Modul 2 (Panduan Tata Kelola Admin).
+  // - SPI: Modul 1 (Panduan Pengisian KPI Unit & SPI) + Modul 2 (Panduan Audit & Rekapitulasi SPI).
+  // - Unit Kerja: Modul 1 (Panduan Pengisian KPI & Eviden) + Modul 2 (Pengajuan, Revisi, Ekspor & Profil Unit).
   const effectiveModule = isAdmin
     ? (activeModule === 'admin' ? 'admin' : 'unit')
     : isSpi
       ? (activeModule === 'spi' ? 'spi' : 'unit')
-      : 'unit';
+      : (activeModule === 'unit_workflow' ? 'unit_workflow' : 'unit');
   const isShowingAdminModule = effectiveModule === 'admin';
   const isShowingSpiModule = effectiveModule === 'spi';
+  const isShowingUnitWorkflowModule = effectiveModule === 'unit_workflow';
   const roleLabel = isAdmin
     ? 'Admin'
     : isSpi
@@ -258,19 +279,27 @@ export default function UserManual() {
     ? ADMIN_MODULE_GUIDES
     : isShowingSpiModule
       ? SPI_EXTRA_GUIDES
-      : UNIT_MODULE_GUIDES;
+      : isShowingUnitWorkflowModule
+        ? UNIT_WORKFLOW_GUIDES
+        : (isAdmin || isSpi ? UNIT_MODULE_GUIDES : UNIT_CORE_INPUT_GUIDES);
 
   const moduleHeading = isShowingAdminModule
     ? 'Modul 2: Panduan Tata Kelola Admin (Seluruh Menu)'
     : isShowingSpiModule
       ? 'Modul 2: Panduan Audit & Rekapitulasi SPI'
-      : 'Modul 1: Panduan Pengisian KPI Unit Kerja';
+      : isShowingUnitWorkflowModule
+        ? 'Modul 2: Pengajuan, Revisi, Ekspor & Keamanan Unit'
+        : (isAdmin || isSpi
+          ? 'Modul 1: Panduan Pengisian KPI Unit Kerja'
+          : 'Modul 1: Panduan Pengisian KPI & Eviden Unit Kerja');
 
   const moduleDescription = isShowingAdminModule
     ? 'Panduan lengkap seluruh menu tata kelola sistem PERFORMA ITPLN bagi Admin, mulai dari Dashboard Eksekutif, Desainer Tabel Dinamis multi-periode, Pusat Review & Pengesahan, Siaran Realtime, Manajemen Pengguna & Superadmin Tunggal, hingga Audit Trail.'
     : isShowingSpiModule
-      ? 'Panduan khusus Auditor SPI untuk meninjau Rekapitulasi Seluruh Unit tervalidasi Admin, mencatat status pemeriksaan per indikator, mengunduh arsip ZIP eviden, serta mengisi Input Mandiri KPI SPI (D.6).'
-      : 'Panduan operasional pengisian KPI untuk Unit Kerja & SPI: memantau Dashboard Unit, mengisi nilai capaian sesuai PIC Utama, melampirkan bukti eviden (maks. 2 MB atau tautan Google Drive), mengirim & merevisi pengajuan, serta mengelola keamanan sesi profil.';
+      ? 'Panduan khusus Auditor SPI untuk meninjau Rekapitulasi Seluruh Unit tervalidasi Admin, mencatat status pemeriksaan per indikator, mengunduh arsip ZIP eviden, serta mengelola Input Mandiri KPI SPI (PIC Utama D.6 & Co-PIC D.5).'
+      : isShowingUnitWorkflowModule
+        ? 'Panduan lanjutan Unit Kerja untuk mengirim pengajuan KPI ke Admin, menindaklanjuti catatan revisi hingga status Dikunci Final, menanggapi notifikasi & siaran realtime, mengekspor arsip laporan unit, serta mengelola keamanan sesi.'
+        : 'Panduan operasional pengisian KPI untuk Unit Kerja: memantau Dashboard Unit, mengisi nilai capaian sesuai PIC Utama & kolaborasi Co-PIC, serta melampirkan bukti eviden (maks. 2 MB atau tautan Google Drive/OneDrive).';
 
   return (
     <div ref={pageRef} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', paddingBottom: '2.5rem', color: '#072534' }}>
@@ -300,7 +329,7 @@ export default function UserManual() {
             }}
           >
             <BookOpen size={14} />
-            <span>{isAdmin || isSpi ? 'PANDUAN PENGGUNAAN (2 MODUL)' : 'PANDUAN PENGGUNAAN UNIT KERJA'} · {roleLabel}</span>
+            <span>PANDUAN PENGGUNAAN (2 MODUL) · {roleLabel}</span>
           </div>
           <h1
             style={{
@@ -382,8 +411,21 @@ export default function UserManual() {
             style={{ minHeight: '44px' }}
           >
             <FileText size={15} />
-            <span>Modul 1: Panduan Pengisian KPI (Unit Kerja)</span>
+            <span>{isAdmin || isSpi ? 'Modul 1: Panduan Pengisian KPI (Unit Kerja)' : 'Modul 1: Panduan Pengisian KPI & Eviden'}</span>
           </button>
+          {!isAdmin && !isSpi && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isShowingUnitWorkflowModule}
+              onClick={() => setActiveModule('unit_workflow')}
+              className={isShowingUnitWorkflowModule ? 'ent-btn ent-btn-primary' : 'ent-btn'}
+              style={{ minHeight: '44px' }}
+            >
+              <CheckCircle2 size={15} />
+              <span>Modul 2: Pengajuan, Revisi, Ekspor &amp; Profil</span>
+            </button>
+          )}
           {isAdmin && (
             <button
               type="button"

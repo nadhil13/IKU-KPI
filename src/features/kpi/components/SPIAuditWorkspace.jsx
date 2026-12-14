@@ -158,10 +158,16 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     : String(periodOverride ?? period ?? '2026');
 
   useEffect(() => {
-    const pub = readPublishedKpiConfig();
-    const canUsePub = pub?.sections?.length && (!pub.period || String(pub.period).trim() === String(localPeriod).trim());
-    const baseSections = canUsePub ? pub.sections : normalizeKpiSections(KPI_SECTIONS_CONFIG);
-    ensureDefaultKpiDistribution(baseSections, String(localPeriod || '2026'), { silent: true });
+    const cleanP = String(localPeriod || '2026').trim();
+    const matchedMeta = listKpiPeriodsWithStatus().find(
+      (p) => String(p.id || '') === cleanP || String(p.year || '') === cleanP || String(p.label || '') === cleanP,
+    );
+    if (!matchedMeta || matchedMeta.status === 'Active') {
+      const pub = readPublishedKpiConfig();
+      const canUsePub = pub?.sections?.length && (!pub.period || String(pub.period).trim() === cleanP);
+      const baseSections = canUsePub ? pub.sections : normalizeKpiSections(KPI_SECTIONS_CONFIG);
+      ensureDefaultKpiDistribution(baseSections, cleanP, { silent: true });
+    }
     const unsubKpi = subscribeKpiWorkflow(() => setTick((t) => t + 1));
     return () => {
       unsubKpi();
@@ -175,23 +181,46 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     return all.filter((p) => String(p.status || '').trim().toLowerCase() !== 'draft');
   }, [tick, currentUser?.role]);
 
+  const selectedPeriodMeta = useMemo(
+    () => periods.find(
+      (p) => String(p.id || '') === String(localPeriod)
+        || String(p.year || '') === String(localPeriod)
+        || String(p.label || '') === String(localPeriod),
+    ) || null,
+    [periods, localPeriod],
+  );
+
   const workflow = useMemo(() => {
     void tick;
     return readKpiWorkflow();
   }, [tick]);
 
-  const periodForm = useMemo(
-    () =>
-      getFormForPeriod(localPeriod, workflow, { fallbackToLatest: false })
-      || getFormForPeriod(localPeriod, workflow, { fallbackToLatest: true })
-      || workflow.forms[workflow.forms.length - 1]
-      || null,
+  const exactPeriodForm = useMemo(
+    () => getFormForPeriod(localPeriod, workflow, { fallbackToLatest: false }),
     [localPeriod, workflow],
   );
 
+  const isArchivedWithoutTable = Boolean(selectedPeriodMeta?.status === 'Archived' && !exactPeriodForm?.sections?.length);
+
+  const periodForm = useMemo(() => {
+    if (exactPeriodForm) return exactPeriodForm;
+    if (isArchivedWithoutTable) return null;
+    return getFormForPeriod(localPeriod, workflow, { fallbackToLatest: true })
+      || workflow.forms[workflow.forms.length - 1]
+      || null;
+  }, [exactPeriodForm, isArchivedWithoutTable, localPeriod, workflow]);
+
   const renbangValidation = useMemo(
-    () => evaluateRenbangValidationStatus(periodForm?.id || localPeriod, workflow),
-    [periodForm?.id, localPeriod, workflow],
+    () => (periodForm
+      ? evaluateRenbangValidationStatus(periodForm.id, workflow)
+      : {
+          validatedUnits: 0,
+          totalUnits: 0,
+          progressPercent: 0,
+          isFullyValidated: false,
+          renbangExplicitlyLocked: false,
+        }),
+    [periodForm, workflow],
   );
 
   // Penyembunyian Data Sebelum Validasi: SPI hanya membaca data yang telah disahkan Admin (confirmedOnly: true).
@@ -217,6 +246,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
   );
 
   const sections = useMemo(() => {
+    if (isArchivedWithoutTable) return [];
     if (periodForm?.sections?.length) {
       return normalizeKpiSections(periodForm.sections);
     }
@@ -225,7 +255,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       return normalizeKpiSections(pub.sections);
     }
     return normalizeKpiSections(KPI_SECTIONS_CONFIG);
-  }, [periodForm, localPeriod]);
+  }, [isArchivedWithoutTable, periodForm, localPeriod]);
 
   const spiAuditRecord = useMemo(
     () => (periodForm ? readSpiAuditForForm(periodForm.id, workflow) : null),
@@ -366,9 +396,8 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       const matchPic =
         picFilter === 'ALL'
         || row.allPics.some((code) => code.toLowerCase() === picFilter.toLowerCase());
-      const rowSpiCode = row.hasApprovedData
-        ? String(row.spiVerificationStatus || 'BELUM_DIPERIKSA').toUpperCase()
-        : 'MENUNGGU_ADMIN';
+      const rowSpiCode = row.spiStatusMeta?.code
+        || (row.isFilled ? 'BELUM_DIPERIKSA' : 'MENUNGGU_ADMIN');
       const matchStatus =
         statusFilter === 'ALL'
         || rowSpiCode === statusFilter;
@@ -403,6 +432,9 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
 
   const handleSelectPeriod = (nextPeriod) => {
     setPeriodOverride(nextPeriod);
+    setPicFilter('ALL');
+    setStatusFilter('ALL');
+    setSearchQuery('');
     if (typeof onPeriodChange === 'function') {
       onPeriodChange(nextPeriod);
     }
@@ -670,28 +702,60 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
         'nama_berkas_atau_url',
         'status_verifikasi_admin',
       ];
-      const kpiEvLines = filteredKpiRows.flatMap((row) =>
-        row.evidences.map((ev) =>
-          [
-            localPeriod,
-            row.code,
-            row.excelCoord,
-            ev.unitName || ev.ownerUnit || row.primaryPic || '-',
-            row.spiStatusMeta?.label || 'Belum Diperiksa',
-            ev.kind || 'link',
-            ev.label || ev.fileName || 'Bukti KPI',
-            ev.kind === 'file' ? ev.fileName || 'berkas-lokal' : ev.url || '-',
-            ev.status || 'VERIFIED',
-          ]
-            .map(escapeCsvCell)
-            .join(','),
-        ),
-      );
+      const matchedSpiCsvPeriod = periods.find(
+        (p) => String(p.id || '') === String(localPeriod)
+          || String(p.year || '') === String(localPeriod)
+          || (periodForm && (String(p.id || '') === String(periodForm.periodId || '') || String(p.year || '') === String(periodForm.period || ''))),
+      ) || periodForm || localPeriod;
+      const spiCsvPeriodLabel = formatPeriodDisplayName(matchedSpiCsvPeriod);
+      const hasExplicitSpiFilter = picFilter !== 'ALL' || statusFilter !== 'ALL' || Boolean(searchQuery.trim());
+      const rowsForCsv = hasExplicitSpiFilter ? filteredKpiRows : kpiRows.rows;
+      const kpiEvLines = rowsForCsv.flatMap((row) => {
+        if (row.evidences.length > 0) {
+          return row.evidences.map((ev) =>
+            [
+              spiCsvPeriodLabel,
+              row.code,
+              row.excelCoord,
+              ev.unitName || ev.ownerUnit || row.primaryPic || '-',
+              row.spiStatusMeta?.label || 'Belum Diperiksa',
+              ev.kind || 'link',
+              ev.label || ev.fileName || 'Bukti KPI',
+              ev.kind === 'file' ? ev.fileName || 'berkas-lokal' : ev.url || '-',
+              ev.status || 'VERIFIED',
+            ]
+              .map(escapeCsvCell)
+              .join(','),
+          );
+        }
+        const hasSpiVerdict = Boolean(
+          row.spiStatusMeta?.code
+          && !['BELUM_DIPERIKSA', 'MENUNGGU_ADMIN'].includes(row.spiStatusMeta.code),
+        );
+        if (row.isFilled || hasSpiVerdict) {
+          return [
+            [
+              spiCsvPeriodLabel,
+              row.code,
+              row.excelCoord,
+              row.primaryPic || '-',
+              row.spiStatusMeta?.label || 'Belum Diperiksa',
+              '-',
+              'Tanpa lampiran bukti (disahkan Admin)',
+              '-',
+              '-',
+            ]
+              .map(escapeCsvCell)
+              .join(','),
+          ];
+        }
+        return [];
+      });
 
       const csvContent = '\ufeff' + [header.join(','), ...kpiEvLines].join('\r\n');
       const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);
-      const safePeriodSlug = String(localPeriod || '2026').replace(/[^a-zA-Z0-9_-]+/g, '-');
+      const safePeriodSlug = String(spiCsvPeriodLabel || localPeriod || '2026').replace(/[^a-zA-Z0-9_-]+/g, '-');
       const a = document.createElement('a');
       a.href = url;
       a.download = `Manifest-Eviden-Tervalidasi-SPI-${safePeriodSlug}.csv`;
@@ -699,10 +763,6 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-      const matchedSpiCsvPeriod = periods.find(
-        (p) => String(p.id || '') === String(localPeriod) || String(p.year || '') === String(localPeriod),
-      ) || periodForm || localPeriod;
-      const spiCsvPeriodLabel = formatPeriodDisplayName(matchedSpiCsvPeriod);
       setActionNotice(
         kpiEvLines.length > 0
           ? `Daftar manifest eviden tervalidasi (${kpiEvLines.length} entri) berhasil diunduh dalam format CSV.`
@@ -727,11 +787,17 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       const activeSearchIndicatorIds = searchQuery.trim()
         ? filteredKpiRows.map((r) => r.id).filter(Boolean)
         : [];
+      const matchedSpiZipPeriod = periods.find(
+        (p) => String(p.id || '') === String(localPeriod)
+          || String(p.year || '') === String(localPeriod)
+          || (periodForm && (String(p.id || '') === String(periodForm.periodId || '') || String(p.year || '') === String(periodForm.period || ''))),
+      ) || periodForm || localPeriod;
+      const resolvedSpiZipPeriod = formatPeriodDisplayName(matchedSpiZipPeriod);
       const res = await downloadEvidenceBundleAsZip({
         files: downloadableFiles,
         allEvidence: filteredBoardEvidence,
         formId: periodForm?.id || '',
-        period: periodForm?.periodLabel || periodForm?.period || localPeriod || '2026',
+        period: resolvedSpiZipPeriod || periodForm?.periodLabel || periodForm?.period || localPeriod || '2026',
         scopeLabel: picFilter !== 'ALL' ? `SPI-Eviden-${picFilter}` : 'SPI-Eviden-Tervalidasi',
         filters: {
           picCode: picFilter || 'ALL',
@@ -845,6 +911,24 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
           </button>
         </div>
       </div>
+
+      {isArchivedWithoutTable && (
+        <div
+          role="status"
+          style={{
+            padding: '0.9rem 1.1rem',
+            borderRadius: '8px',
+            border: '1px solid #FCD34D',
+            background: '#FFFBEB',
+            color: '#92400E',
+            fontSize: '0.82rem',
+            fontWeight: 700,
+            lineHeight: 1.55,
+          }}
+        >
+          Arsip periode {formatPeriodDisplayName(selectedPeriodMeta || localPeriod)} tidak memiliki struktur tabel KPI tersimpan. Sistem tidak menampilkan struktur maupun skor periode berjalan agar data historis tidak tertukar.
+        </div>
+      )}
 
       {actionNotice && (
         <div

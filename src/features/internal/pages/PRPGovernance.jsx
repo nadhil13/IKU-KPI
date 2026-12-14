@@ -992,6 +992,17 @@ export default function PRPGovernance() {
       skipFlush: normalizedRow.status === 'Active',
       targetId: id,
     });
+    if (saved.ok && normalizedRow.status !== 'Active') {
+      // Sinkronkan juga perubahan nama/tenggat periode Draft/Archived pada form KPI eksisting agar nama lama tidak bocor ke Review/ZIP
+      const wfBeforeRename = readKpiWorkflow();
+      const matchedFormForRename = getFormForPeriod(normalizedRow.id || normalizedRow.label, wfBeforeRename, { fallbackToLatest: false });
+      if (matchedFormForRename && normalizedRow.label && matchedFormForRename.periodLabel !== normalizedRow.label) {
+        ensureKpiFormForPeriod(normalizedRow, currentUser, matchedFormForRename.sections || KPI_SECTIONS_CONFIG);
+        if (getAccessToken()) {
+          flushPendingStorePushNow().catch(() => undefined);
+        }
+      }
+    }
     if (saved.ok && normalizedRow.status === 'Active') {
       // Pastikan periode aktif langsung memiliki formulir distribusi KPI (kosong untuk periode blank baru, atau default 30 indikator)
       const useBlank = String(normalizedRow.tableTemplate || '').toLowerCase() === 'blank';

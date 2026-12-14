@@ -9,6 +9,7 @@ import {
   loginViaBackend,
   logoutViaBackend,
   getAccessToken,
+  setAccessToken,
   resetRealtimeSessionState,
   updateOwnProfileViaBackend,
   changeOwnPasswordViaBackend,
@@ -230,6 +231,9 @@ export function AuthProvider({ children }) {
         return;
       }
       resetRealtimeSessionState();
+      // Selalu bersihkan token tab (termasuk saat skipServerLogout: true pasca-eviction maintenance)
+      // agar tidak menyisakan token basi pada /login yang menahan pembaruan metadata publik.
+      setAccessToken('');
       clearTabPresence();
       const otherActiveTabs = countAnyActiveLocalTabs();
       if (otherActiveTabs === 0) {
