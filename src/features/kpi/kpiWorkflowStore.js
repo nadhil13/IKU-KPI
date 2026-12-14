@@ -1,6 +1,7 @@
 /** Snapshot formulir KPI terdistribusi, pembatasan hak input PIC, bukti per baris, dan papan integrasi terpusat. */
 import { MOCK_ACCOUNTS } from '../auth/authAccounts';
 import { apiUrl } from '../../lib/apiConfig';
+import { verifyEvidenceLinkLocally } from '../../lib/reportClient';
 import {
   readScopedJson,
   readScopedRaw,
@@ -19,6 +20,7 @@ import {
   clampInstitutionTotalScore,
   publishKpiSections,
   canUserEditKpiItem,
+  isUserCoPicOnKpiItem,
   getUserPicCodes,
   normalizePicCodes,
   readKpiValidationRules,
@@ -670,15 +672,11 @@ function buildValidatedEvidenceEntry(form, ownerUser, metadata, { bypassPicCheck
     };
   }
 
-  let url;
-  try {
-    url = new URL(metadata.url);
-  } catch {
-    throw new Error('URL bukti tidak valid.');
+  const linkValidation = verifyEvidenceLinkLocally(metadata.url, 'link');
+  if (!linkValidation.valid) {
+    throw new Error(linkValidation.reason || 'URL bukti tidak valid. Gunakan tautan HTTPS resmi yang lengkap.');
   }
-  if (url.protocol !== 'https:' || url.username || url.password) {
-    throw new Error('Gunakan URL HTTPS tanpa kredensial.');
-  }
+  const url = new URL(linkValidation.normalizedUrl || metadata.url);
 
   return {
     id: createId('evidence'),
@@ -1521,6 +1519,7 @@ export function listKpiPeriodsWithStatus(state = readKpiWorkflow()) {
       submissionDeadline: periodObj.submissionDeadline || '',
       start: periodObj.start || null,
       end: periodObj.end || null,
+      tableTemplate: periodObj.tableTemplate || '',
     };
   };
 
@@ -1770,12 +1769,15 @@ export function syncPeriodMasterTable(sections, {
   lockPreviousPeriods = false,
   note = '',
   tableConfig = null,
+  tableTemplate = '',
+  skipNotification = false,
+  allowIncompleteDraft = false,
 } = {}) {
   maintenance();
   reviewer(actor);
   const normalized = normalizeKpiSections(sections);
   const cleanTableConfig = normalizeKpiTableConfig(tableConfig);
-  if (validateKpiSections(normalized).issues.some((issue) => issue.level === 'error')) {
+  if ((!allowIncompleteDraft || openPeriod) && validateKpiSections(normalized).issues.some((issue) => issue.level === 'error')) {
     throw new Error('Perbaiki rumus atau pelanggaran aturan struktur wajib sebelum menyinkronkan periode.');
   }
   const state = readKpiWorkflow();
@@ -1859,6 +1861,9 @@ export function syncPeriodMasterTable(sections, {
     );
     // Periode baru buatan Desainer dengan openPeriod=false selalu mulai sebagai Draft (bukan Archived)
     resolvedNextStatus = openPeriod ? 'Active' : (periodIdx >= 0 ? (list[periodIdx].status || 'Draft') : 'Draft');
+    const resolvedTemplate = tableTemplate
+      || (periodIdx >= 0 ? list[periodIdx]?.tableTemplate : '')
+      || '';
     const nextPeriodRecord = {
       id: periodIdx >= 0 ? list[periodIdx].id : resolvedPeriodId,
       label: periodIdx >= 0 ? list[periodIdx].label : resolvedPeriodLabel,
@@ -1866,6 +1871,7 @@ export function syncPeriodMasterTable(sections, {
       end: periodIdx >= 0 && list[periodIdx].end ? list[periodIdx].end : `${targetYear}-12-31`,
       status: resolvedNextStatus,
       inputOpen: Boolean(openPeriod),
+      ...(resolvedTemplate ? { tableTemplate: resolvedTemplate } : {}),
       syncedAt: new Date().toISOString(),
       structureRevision: syncedForm.structureRevision,
     };
@@ -1911,17 +1917,31 @@ export function syncPeriodMasterTable(sections, {
     });
   }
 
-  dispatchWorkflowNotification({
-    kind: 'STRUCTURE_SYNC',
-    title: `Master Tabel KPI Periode ${syncDisplayLabel} Disinkronkan`,
-    message: note
-      || `Admin PRP telah menyinkronkan struktur Master Tabel KPI untuk periode ${syncDisplayLabel} (${openPeriod ? 'Status: AKTIF / Terbuka untuk Diisi' : resolvedNextStatus === 'Draft' ? 'Status: DRAFT (Belum Diaktifkan)' : 'Status: TERKUNCI / Arsip'}). Data historis periode sebelumnya tetap tersimpan utuh.`,
-    targetType: 'ALL',
-    actionUrl: `/internal/kpi?period=${encodeURIComponent(targetYear)}`,
-    actionLabel: `Buka Tabel Periode ${syncDisplayLabel}`,
-    meta: { formId: syncedForm.id, period: targetPeriod, periodLabel: syncDisplayLabel, openPeriod, status: resolvedNextStatus },
-    actor,
-  });
+  if (openPeriod && !skipNotification) {
+    const syncPeriodNorm = String(targetPeriod || '').trim().toLowerCase();
+    dispatchWorkflowNotification({
+      kind: 'STRUCTURE_SYNC',
+      title: `Master Tabel KPI Periode ${syncDisplayLabel} Disinkronkan`,
+      message: note
+        || `Admin PRP telah menyinkronkan struktur Master Tabel KPI untuk periode ${syncDisplayLabel} (Status: AKTIF / Terbuka untuk Diisi). Data historis periode sebelumnya tetap tersimpan utuh.`,
+      targetType: 'ALL',
+      actionUrl: `/internal/kpi?period=${encodeURIComponent(targetYear)}`,
+      actionLabel: `Buka Tabel Periode ${syncDisplayLabel}`,
+      meta: {
+        formId: syncedForm.id,
+        period: targetPeriod,
+        periodLabel: syncDisplayLabel,
+        openPeriod,
+        status: resolvedNextStatus,
+        dedupeKey: `structure-sync:${syncPeriodNorm}`,
+      },
+      supersedePredicate: (existing) => (
+        existing?.kind === 'STRUCTURE_SYNC'
+        && String(existing?.meta?.period || '').trim().toLowerCase() === syncPeriodNorm
+      ),
+      actor,
+    });
+  }
 
   return syncedForm;
 }
@@ -2223,6 +2243,7 @@ export function distributeKpiForm(sections, {
     tableConfig: cleanTableConfig,
     note: `Distribusi periode ${distPeriodDisplay} (${form.id})`,
   });
+  const distPeriodNorm = String(cleanPeriod || '').trim().toLowerCase();
   dispatchWorkflowNotification({
     kind: 'STRUCTURE_SYNC',
     title: `Formulir Evaluasi KPI Periode ${distPeriodDisplay} Didistribusikan`,
@@ -2230,7 +2251,16 @@ export function distributeKpiForm(sections, {
     targetType: 'ALL',
     actionUrl: `/internal/kpi?period=${encodeURIComponent(cleanPeriod)}`,
     actionLabel: 'Buka Lembar Kerja KPI',
-    meta: { formId: form.id, period: cleanPeriod, periodLabel: distPeriodDisplay },
+    meta: {
+      formId: form.id,
+      period: cleanPeriod,
+      periodLabel: distPeriodDisplay,
+      dedupeKey: `distribute-form:${distPeriodNorm}`,
+    },
+    supersedePredicate: (existing) => (
+      existing?.kind === 'STRUCTURE_SYNC'
+      && String(existing?.meta?.period || '').trim().toLowerCase() === distPeriodNorm
+    ),
     actor,
   });
   return form;
@@ -2765,7 +2795,38 @@ export function clearUnitKpiDraft(formId, user, { clearPendingEvidence = false }
   const previous = state.submissions[key];
   if (previous && !['NEEDS_REVISION', 'REJECTED'].includes(previous.status)) return;
   const nextDrafts = { ...(state.drafts || {}) };
-  delete nextDrafts[key];
+  const nextClearedTs = { ...(state._clearedDraftTimestamps || {}) };
+  const nowMs = Date.now();
+  let nextClearedDraftKeys = [...(state._clearedDraftKeys || [])];
+
+  if (previous && ['NEEDS_REVISION', 'REJECTED'].includes(previous.status)) {
+    const emptyEditableValues = {};
+    (form.sections || []).forEach((sec) => {
+      (sec.items || []).forEach((item) => {
+        if (!canUserEditKpiItem(item, user)) return;
+        (item.subrows || []).forEach((sub) => {
+          emptyEditableValues[sub.key] = '';
+        });
+      });
+    });
+    nextDrafts[key] = {
+      formId,
+      email: user.email.toLowerCase(),
+      unit: user.unit || user.name || user.email,
+      picCodes: getUserPicCodes(user),
+      values: emptyEditableValues,
+      notes: {},
+      clearedExplicitly: true,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    nextClearedDraftKeys = nextClearedDraftKeys.filter((k) => k !== key);
+    delete nextClearedTs[key];
+  } else {
+    delete nextDrafts[key];
+    nextClearedDraftKeys = [...new Set([...nextClearedDraftKeys, key])];
+    nextClearedTs[key] = nowMs;
+  }
+
   const nextEvidence = { ...(state.evidence || {}) };
   let clearedEvidenceKeys = [...(state._clearedEvidenceKeys || [])];
   if (clearPendingEvidence && Array.isArray(nextEvidence[key])) {
@@ -2777,12 +2838,14 @@ export function clearUnitKpiDraft(formId, user, { clearPendingEvidence = false }
       clearedEvidenceKeys = [...new Set([...clearedEvidenceKeys, key])];
     }
   }
+  clearLocalEntryCacheForForm(formId, user.email);
   write(
     {
       ...state,
       drafts: nextDrafts,
       evidence: nextEvidence,
-      _clearedDraftKeys: [...new Set([...(state._clearedDraftKeys || []), key])],
+      _clearedDraftKeys: nextClearedDraftKeys,
+      _clearedDraftTimestamps: nextClearedTs,
       _clearedEvidenceKeys: clearedEvidenceKeys,
     },
     { skipAudit: true },
@@ -3106,6 +3169,9 @@ export function saveUnitKpiDraft(formId, user, { values = {}, notes = {} } = {})
     updatedAt: new Date().toISOString(),
   };
 
+  const nextClearedTs = { ...(state._clearedDraftTimestamps || {}) };
+  delete nextClearedTs[key];
+
   write(
     {
       ...state,
@@ -3114,6 +3180,7 @@ export function saveUnitKpiDraft(formId, user, { values = {}, notes = {} } = {})
         [key]: draft,
       },
       _clearedDraftKeys: (state._clearedDraftKeys || []).filter((k) => k !== key),
+      _clearedDraftTimestamps: nextClearedTs,
     },
     { skipAudit: true, skipAdminEvent: true },
   );
@@ -3350,13 +3417,19 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
     const draft = state.drafts?.[key] || null;
     const ev = state.evidence?.[key] || [];
     const isSpiUnit = unit.email?.toLowerCase() === 'spi@itpln.ac.id';
-    const assignedCount = getEditableItemsForUser(form, { role: isSpiUnit ? 'spi' : 'kpi_only', status: 'Aktif', email: unit.email, picCodes: unit.picCodes, unit: unit.name }).length;
+    const unitProxy = { role: isSpiUnit ? 'spi' : 'kpi_only', status: 'Aktif', email: unit.email, picCodes: unit.picCodes, unit: unit.name };
+    const assignedCount = getEditableItemsForUser(form, unitProxy).length;
+    const coPicCount = (form.sections || []).reduce((acc, sec) => (
+      acc + (sec.items || []).filter((item) => !canUserEditKpiItem(item, unitProxy) && isUserCoPicOnKpiItem(item, unitProxy)).length
+    ), 0);
+    const isCoPicOnly = assignedCount === 0 && coPicCount > 0;
     return {
       email: unit.email,
       name: unit.name,
       picCodes: unit.picCodes || [],
       assignedCount,
-      status: sub?.status || (draft ? 'DRAFT' : 'BELUM_MENGISI'),
+      coPicCount,
+      status: sub?.status || (draft ? 'DRAFT' : (isCoPicOnly ? 'COPIC_ONLY' : 'BELUM_MENGISI')),
       submittedAt: sub?.submittedAt || draft?.updatedAt || null,
       evidenceCount: ev.length,
       verifiedEvidenceCount: ev.filter((e) => e.status === 'VERIFIED').length,

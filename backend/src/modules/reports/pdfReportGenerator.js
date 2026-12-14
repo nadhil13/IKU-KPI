@@ -202,11 +202,76 @@ export function classifyEvidenceLink(rawUrl = '', kind = 'link', fileName = '') 
       reason: 'Hanya tautan HTTPS resmi tanpa kredensial yang diizinkan.',
     };
   }
+
+  const isExactOrSubdomain = (hostname, domain) => hostname === domain || hostname.endsWith(`.${domain}`);
+  const isGoogleDriveHost = host === 'drive.google.com' || host === 'drive.usercontent.google.com';
+  const isGoogleDocsHost = host === 'docs.google.com' || host === 'sheets.google.com' || host === 'slides.google.com';
+
+  if (isGoogleDriveHost || isGoogleDocsHost) {
+    const pathname = parsed.pathname || '';
+    const pathIdMatch = pathname.match(
+      /^\/(?:file|document|spreadsheets|presentation|forms)\/d\/([^/]+)/i,
+    ) || pathname.match(
+      /^\/drive\/(?:u\/\d+\/)?folders\/([^/]+)/i,
+    ) || pathname.match(
+      /^\/folders\/([^/]+)/i,
+    );
+    const queryId = (pathname === '/open' || pathname === '/uc' || pathname === '/file')
+      ? String(parsed.searchParams.get('id') || '').trim()
+      : '';
+    const driveId = String(pathIdMatch?.[1] || queryId || '').trim();
+    const uniqueChars = new Set(driveId.toLowerCase().replace(/[^a-z0-9]/g, '')).size;
+    const isObviousFakeId = /(fake|dummy|contoh|placeholder|invalid|palsu|testid|1234567890|abcdefg|qwerty)/i.test(driveId);
+    const hasValidDriveIdShape = Boolean(
+      driveId
+      && /^[A-Za-z0-9_-]{25,120}$/.test(driveId)
+      && uniqueChars >= 6
+      && !isObviousFakeId,
+    );
+    if (!hasValidDriveIdShape) {
+      const reason = !driveId
+        ? 'Tautan Google Drive/Docs tidak memiliki ID berkas atau folder yang valid. Salin tautan berbagi lengkap (contoh: https://drive.google.com/file/d/<ID_BERKAS>/view).'
+        : 'Format ID Google Drive tidak valid atau terindikasi ID contoh/palsu (ID resmi Google Drive minimal 25 karakter acak). Salin tautan berbagi asli dari Google Drive.';
+      return {
+        valid: false,
+        https: true,
+        category: 'Google Drive / Docs',
+        provider: 'Google Drive / Docs',
+        domain: host,
+        driveId,
+        driveIdValid: false,
+        statusLabel: 'ID Google Drive Tidak Valid',
+        reachable: false,
+        probeNote: reason,
+        normalizedUrl: '',
+        canOpenDirectly: false,
+        reason,
+      };
+    }
+    return {
+      valid: true,
+      https: true,
+      category: 'Google Drive / Docs',
+      provider: 'Google Drive / Docs',
+      domain: host,
+      driveId,
+      driveIdValid: true,
+      statusLabel: 'Format ID Google Drive Valid',
+      reachable: null,
+      probeNote: 'Format tautan & ID Google Drive valid. Pastikan izin berbagi dokumen disetel "Siapa saja yang memiliki link dapat melihat" agar dapat diperiksa Admin/SPI.',
+      normalizedUrl: parsed.toString(),
+      canOpenDirectly: true,
+    };
+  }
+
   let provider = 'Tautan Web Eksternal';
-  if (host.includes('drive.google.com') || host.includes('docs.google.com')) provider = 'Google Drive / Docs';
-  else if (host.includes('sharepoint.com') || host.includes('onedrive.live.com') || host.includes('1drv.ms')) provider = 'Microsoft OneDrive / SharePoint';
-  else if (host.includes('dropbox.com')) provider = 'Dropbox Cloud';
-  else if (host.endsWith('itpln.ac.id')) provider = 'Repositori Resmi ITPLN';
+  if (isExactOrSubdomain(host, 'sharepoint.com') || isExactOrSubdomain(host, 'onedrive.live.com') || host === '1drv.ms') {
+    provider = 'Microsoft OneDrive / SharePoint';
+  } else if (isExactOrSubdomain(host, 'dropbox.com')) {
+    provider = 'Dropbox Cloud';
+  } else if (isExactOrSubdomain(host, 'itpln.ac.id')) {
+    provider = 'Repositori Resmi ITPLN';
+  }
 
   return {
     valid: true,
@@ -214,9 +279,9 @@ export function classifyEvidenceLink(rawUrl = '', kind = 'link', fileName = '') 
     category: provider,
     provider,
     domain: host,
-    statusLabel: 'HTTPS Terverifikasi',
-    reachable: true,
-    probeNote: `Tautan aman HTTPS tervalidasi (${provider}).`,
+    statusLabel: 'Format HTTPS Valid',
+    reachable: null,
+    probeNote: `Format tautan HTTPS tervalidasi (${provider}). Pastikan tautan dapat diakses oleh peninjau Admin dan SPI.`,
     normalizedUrl: parsed.toString(),
     canOpenDirectly: true,
   };

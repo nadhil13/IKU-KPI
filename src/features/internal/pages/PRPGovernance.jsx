@@ -18,6 +18,7 @@ import {
   removeKpiFormsForDeletedPeriod,
   resetAllFormKpiData,
   restoreWorkflowMutationSnapshot,
+  syncPeriodMasterTable,
 } from '../../kpi/kpiWorkflowStore';
 import { KPI_SECTIONS_CONFIG } from '../../kpi/kpiTemplateConfig';
 import {
@@ -1110,6 +1111,7 @@ export default function PRPGovernance() {
     const defaultEndIso = todayIso >= `${currentYear}-10-01`
       ? `${currentYear + 1}-12-31`
       : (`${currentYear}-12-31` >= todayIso ? `${currentYear}-12-31` : todayIso);
+    const selectedTpl = newPeriodTemplate === 'default' ? 'default' : 'blank';
     const newEntry = {
       id: newId,
       label: `Periode Evaluasi Baru (${periods.length + 1})`,
@@ -1118,15 +1120,31 @@ export default function PRPGovernance() {
       status: 'Draft',
       inputOpen: false,
       submissionDeadline: '',
-      tableTemplate: newPeriodTemplate === 'default' ? 'default' : 'blank',
+      tableTemplate: selectedTpl,
     };
+    const starterStruct = selectedTpl === 'default'
+      ? { sections: JSON.parse(JSON.stringify(KPI_SECTIONS_CONFIG)), tableConfig: null }
+      : buildBlankKpiTableStructure();
+    syncPeriodMasterTable(starterStruct.sections, {
+      period: newId,
+      periodId: newId,
+      periodLabel: newEntry.label,
+      actor: currentUser,
+      openPeriod: false,
+      lockPreviousPeriods: false,
+      tableConfig: starterStruct.tableConfig,
+      tableTemplate: selectedTpl,
+      skipNotification: true,
+      allowIncompleteDraft: true,
+      note: `Inisialisasi periode draft baru ${newEntry.label} (${selectedTpl === 'default' ? 'Template Default 30 Indikator' : 'Tabel Kosong 1 Indikator'})`,
+    });
     await savePeriods(
       [...periods, newEntry],
       `Periode draft baru "${newEntry.label}" (${newId}) ditambahkan`,
       {
         notify: false,
         targetId: newId,
-        successMessage: `Periode draft baru "${newEntry.label}" (${newEntry.tableTemplate === 'blank' ? 'Tabel Kosong 1 Indikator' : 'Template Default 30 Indikator'}) berhasil ditambahkan. Sesuaikan nama/tanggal/status lalu klik Simpan Perubahan pada baris tersebut.`,
+        successMessage: `Periode draft baru "${newEntry.label}" (${selectedTpl === 'blank' ? 'Tabel Kosong 1 Indikator' : 'Template Default 30 Indikator'}) berhasil ditambahkan. Sesuaikan nama/tanggal/status lalu klik Simpan Perubahan pada baris tersebut.`,
       },
     );
   };

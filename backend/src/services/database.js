@@ -2042,6 +2042,21 @@ export function deleteBroadcast(broadcastId, actorEmail = 'admin@itpln.ac.id', i
   return true;
 }
 
+export function deactivateAllBroadcasts(actorEmail = 'admin@itpln.ac.id', ip = '127.0.0.1') {
+  const db = getDatabase();
+  const activeRows = db.prepare('SELECT id, title FROM broadcasts WHERE active = 1').all();
+  if (!activeRows.length) return { count: 0, ids: [] };
+  db.prepare('UPDATE broadcasts SET active = 0 WHERE active = 1').run();
+  const ids = activeRows.map((r) => String(r.id));
+  appendAuditLog(
+    'BROADCAST_DIARSIPKAN',
+    `Seluruh ${activeRows.length} siaran aktif dihentikan serentak oleh Admin`,
+    actorEmail,
+    ip,
+  );
+  return { count: activeRows.length, ids };
+}
+
 const SERVER_BOOT_ID = `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
 export const INTERNAL_KV_KEYS = new Set([

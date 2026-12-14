@@ -4,6 +4,7 @@
  * serta menyinkronkan penambahan/perubahan baris indikator ke formulir aktif seluruh unit secara realtime.
  */
 import { appendAuditLog } from '../../services/database.js';
+import { classifyEvidenceLink } from '../reports/pdfReportGenerator.js';
 import {
   clampInstitutionTotalScore,
   computeKpiItem,
@@ -224,7 +225,27 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
 
     const unitKey = `${form.id}:${callerEmail}`;
     const incomingForms = Array.isArray(incoming.forms) ? incoming.forms : [];
-    const clearedDraftKeys = new Set(Array.isArray(incoming._clearedDraftKeys) ? incoming._clearedDraftKeys.map((k) => String(k)) : []);
+    const clearedDraftKeysLower = new Set(
+      Array.isArray(incoming._clearedDraftKeys)
+        ? incoming._clearedDraftKeys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+        : [],
+    );
+    const matchesClearedDraftForForm = () => {
+      if (clearedDraftKeysLower.has(unitKey.toLowerCase())) return true;
+      const formPeriodNorm = String(form.period || '').trim().toLowerCase();
+      for (const incForm of incomingForms) {
+        if (!incForm?.id) continue;
+        if (String(incForm.period || '').trim().toLowerCase() === formPeriodNorm) {
+          if (clearedDraftKeysLower.has(`${incForm.id}:${callerEmail}`.toLowerCase())) return true;
+        }
+      }
+      if (forms.length === 1 && incomingForms.length <= 1) {
+        for (const ck of clearedDraftKeysLower) {
+          if (ck.endsWith(`:${callerEmail.toLowerCase()}`)) return true;
+        }
+      }
+      return false;
+    };
     const clearedEvidenceKeys = new Set(Array.isArray(incoming._clearedEvidenceKeys) ? incoming._clearedEvidenceKeys.map((k) => String(k)) : []);
     const draftLookup = findUnitEntryWithFormFallback(incoming.drafts, form, callerEmail, incomingForms, forms.length);
 
@@ -260,13 +281,14 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           picCodes: callerUser.picCodes || [],
           values: cleanValues,
           notes: cleanNotes,
+          ...(rawDraft.clearedExplicitly ? { clearedExplicitly: true } : {}),
           updatedAt: new Date().toISOString(),
         };
       }
     } else {
       const incomingSubStatus = findUnitEntryWithFormFallback(incoming.submissions, form, callerEmail, incomingForms, forms.length).value?.status;
       if (
-        clearedDraftKeys.has(unitKey)
+        matchesClearedDraftForForm()
         || ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(incomingSubStatus)
       ) {
         delete nextDrafts[unitKey];
@@ -302,6 +324,15 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           const evId = String(ev.id || `${ev.indicatorId}_${cleanEvList.length + 1}`);
           if (seenEvIds.has(evId)) continue;
           seenEvIds.add(evId);
+          if (ev.kind === 'link' || (!ev.fileId && !ev.dataUrl && ev.url)) {
+            const linkCheck = classifyEvidenceLink(ev.url || '', 'link', ev.fileName || '');
+            if (!linkCheck.valid) {
+              throw Object.assign(
+                new Error(linkCheck.reason || 'Tautan bukti capaian tidak valid.'),
+                { status: 400 },
+              );
+            }
+          }
           const prevEv = prevEvById.get(evId);
           const isUnchangedEvidence = Boolean(prevEv)
             && prevEv.indicatorId === ev.indicatorId
@@ -515,7 +546,7 @@ export function evaluateRenbangValidationForForm(form, workflow) {
  * - Auditor SPI (spi) HANYA dapat memantau data KPI pada formulir yang sudah tervalidasi final 100% oleh Renbang.
  *   Selama validasi Renbang belum 100%, data unit yang baru terisi sebagian disembunyikan ("Akses masih tertutup").
  */
-export function filterKpiWorkflowForCaller(workflow, callerUser) {
+export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = null) {
   if (!workflow || typeof workflow !== 'object') return workflow;
   if (!callerUser) {
     return {
@@ -533,7 +564,27 @@ export function filterKpiWorkflowForCaller(workflow, callerUser) {
   if (callerUser.role === 'pimpinan') {
     // Akun Pimpinan (Rektor, WR 1-4): hanya menerima ringkasan eksekutif (skor institusi, progres capaian,
     // serta status indikator merah/kuning/hijau) tanpa detail angka realisasi mentah, draf, catatan, maupun berkas eviden.
-    const forms = Array.isArray(workflow.forms) ? workflow.forms : [];
+    // Periode berstatus Draft tidak pernah dibocorkan ke Pimpinan.
+    const draftPeriodTokens = new Set();
+    if (Array.isArray(periodsList)) {
+      periodsList.forEach((p) => {
+        if (!p || String(p.status || '').trim().toLowerCase() !== 'draft') return;
+        [p.id, p.year, p.label, p.name].forEach((tok) => {
+          const clean = String(tok || '').trim().toLowerCase();
+          if (clean) draftPeriodTokens.add(clean);
+        });
+      });
+    }
+    const isDraftForm = (form) => {
+      if (!form) return true;
+      if (String(form.status || '').trim().toLowerCase() === 'draft') return true;
+      if (draftPeriodTokens.size === 0) return false;
+      return [form.periodId, form.period, form.periodLabel].some((tok) => {
+        const clean = String(tok || '').trim().toLowerCase();
+        return Boolean(clean && draftPeriodTokens.has(clean));
+      });
+    };
+    const forms = (Array.isArray(workflow.forms) ? workflow.forms : []).filter((f) => !isDraftForm(f));
     const executiveForms = forms.map((form) => {
       const sections = normalizeKpiSections(Array.isArray(form?.sections) ? form.sections : []);
       const prefix = `${form.id}:`;
@@ -999,25 +1050,28 @@ export function ensureKpiFormsForActivePeriods(
     const formSectionsForNewPeriod = useBlankTemplate
       ? normalizeKpiSections([
           {
-            id: 'SEC_A',
             code: 'A',
             title: 'PERSPEKTIF KINERJA UTAMA',
-            weight: 100,
+            totalWeight: 100,
             isPenaltySection: false,
             items: [
               {
                 id: 'A_1',
                 no: '1',
+                excelNo: '1',
                 indikator: 'Indikator Kinerja 1 (sesuaikan di Desainer Tabel KPI)',
-                pic: 'PRP',
+                primaryPic: 'PRP',
+                coPics: [],
+                pics: ['PRP'],
+                picDisplay: 'PRP',
                 bobot: 100,
                 targetNum: 100,
                 targetDisplay: '100',
                 satuan: '%',
-                calcType: 'ratio_direct',
-                rumusan: 'Realisasi / Target x 100%',
-                formulaExpr: '=E3/G3*100',
-                subRows: [{ id: 'A_1_r1', label: 'Realisasi Capaian', unit: '%', defaultVal: '' }],
+                calcType: 'single_target',
+                formula: 'Realisasi / Target x 100%',
+                formulaExpr: '',
+                subrows: [{ key: 'A_1_r1', label: 'Realisasi Capaian', placeholder: '0' }],
               },
             ],
           },

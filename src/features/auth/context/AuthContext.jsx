@@ -28,7 +28,9 @@ import {
   emitConcurrentSessionAlert,
   subscribeConcurrentSessionAlert,
   subscribeSessionRevoked,
+  fetchActiveSessionsList,
   revokeOtherConcurrentSessions,
+  revokeAllActiveSessions,
   summarizeUserAgent,
 } from '../../../lib/sessionIsolation';
 import { unsubscribeWebPushOnLogout } from '../../../lib/pwaNotifications';
@@ -595,7 +597,15 @@ export function AuthProvider({ children }) {
     portalsForRole,
     concurrentSessionAlert,
     dismissConcurrentAlert: () => clearConcurrentSessionAlert({ persistDismiss: true }),
+    fetchActiveSessions: fetchActiveSessionsList,
     revokeOtherSessions: revokeOtherConcurrentSessions,
+    revokeAllSessions: async () => {
+      const res = await revokeAllActiveSessions();
+      if (res?.ok) {
+        await logout({ skipServerLogout: true });
+      }
+      return res;
+    },
     revokedNotice,
     clearRevokedNotice: () => setRevokedNotice(''),
   };

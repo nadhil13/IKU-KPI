@@ -299,6 +299,11 @@ export function publishRealtimeEvent(eventName, payload, filterFn = null) {
             });
           }
           if (client.user?.role === 'pimpinan') {
+            if (Array.isArray(nextStores.prp_periods)) {
+              nextStores.prp_periods = nextStores.prp_periods.filter(
+                (p) => p && String(p.status || '').trim().toLowerCase() !== 'draft',
+              );
+            }
             delete nextStores.prp_users;
             delete nextStores.prp_notifications_v1;
             delete nextStores.prp_email_outbox_v1;

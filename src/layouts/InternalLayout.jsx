@@ -34,6 +34,7 @@ import { readKpiWorkflow } from '../features/kpi/kpiWorkflowStore';
 import { readAudit } from '../features/internal/adminStore';
 import { mountSmoothScroll, getLenis } from '../lib/smoothScroll';
 import { ActiveBroadcastBanner, BroadcastComposerModal } from '../features/internal/components/BroadcastCenter';
+import NotificationCornerPopups from '../shared/components/NotificationCornerPopups';
 import ErrorBoundary from '../shared/components/ErrorBoundary';
 import {
   getNotificationsForUser,
@@ -116,7 +117,8 @@ export default function InternalLayout() {
   const [pwaState, setPwaState] = useState(() => getPwaAndNotificationState());
   const [rtStatus, setRtStatus] = useState(() => getRealtimeStatus());
   const [telemetryTick, setTelemetryTick] = useState(0);
-  const [liveWorkflowToast, setLiveWorkflowToast] = useState(null);
+  const [cornerPopups, setCornerPopups] = useState([]);
+  const [notifPopoverLimit, setNotifPopoverLimit] = useState(12);
   const [sessionActionFeedback, setSessionActionFeedback] = useState('');
   const [sessionActionIsError, setSessionActionIsError] = useState(false);
   const [revokingOtherSessions, setRevokingOtherSessions] = useState(false);
@@ -339,7 +341,54 @@ export default function InternalLayout() {
     [userNotifications],
   );
 
-  // Deteksi notifikasi baru masuk secara real-time (dengan gerbang pasca-bootstrap & batas kesegaran 90 detik)
+  const dismissCornerPopup = useCallback((popupKey) => {
+    // Hanya menyembunyikan pop-up pojok sementara; notifikasi tetap tersimpan permanen (belum dibaca) di bel notifikasi
+    setCornerPopups((prev) => prev.filter((item) => item.popupKey !== popupKey));
+  }, []);
+
+  const handleOpenCornerPopup = useCallback((item) => {
+    setCornerPopups((prev) => prev.filter((entry) => entry.popupKey !== item.popupKey));
+    const rawUrl = item?.actionUrl || '/internal';
+    const [pathnamePart, hashPart] = rawUrl.split('#');
+    navigate(pathnamePart || '/internal');
+    if (hashPart) {
+      window.setTimeout(() => {
+        const targetEl = document.getElementById(hashPart);
+        if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 220);
+    }
+  }, [navigate]);
+
+  // Dengarkan event siaran masuk secara real-time agar muncul juga sebagai pop-up pojok 5 detik tanpa duplikasi
+  useEffect(() => {
+    if (typeof window === 'undefined' || !currentUser || currentUser.role === 'pimpinan') return undefined;
+    const onIncomingBroadcast = (event) => {
+      const bc = event?.detail;
+      if (!bc || !bc.id) return;
+      const bcKey = `bc:${bc.id}`;
+      if (seenNotifIdsRef.current?.has(bcKey)) return;
+      seenNotifIdsRef.current?.add(bcKey);
+      setCornerPopups((prev) => {
+        if (prev.some((p) => p.popupKey === bcKey || p.meta?.broadcastId === bc.id)) return prev;
+        const entry = {
+          popupKey: bcKey,
+          id: bc.id,
+          kind: 'BROADCAST',
+          title: bc.title || 'Siaran Instruksi Admin',
+          message: bc.message || '',
+          actionUrl: bc.actionUrl || '/internal/kpi',
+          actionLabel: bc.actionLabel || 'Buka Instruksi',
+          meta: { broadcastId: bc.id },
+          durationMs: 5000,
+        };
+        return [...prev.slice(-2), entry];
+      });
+    };
+    window.addEventListener('prp-broadcast-incoming-toast', onIncomingBroadcast);
+    return () => window.removeEventListener('prp-broadcast-incoming-toast', onIncomingBroadcast);
+  }, [currentUser]);
+
+  // Deteksi notifikasi baru masuk secara real-time (pop-up pojok 5 detik, tetap permanen di bel sampai dibaca)
   useEffect(() => {
     const SEEN_TOAST_SESSION_KEY = 'performa_seen_toast_ids_v1';
     const readSeenToastSet = () => {
@@ -353,7 +402,7 @@ export default function InternalLayout() {
     };
     const persistSeenToastSet = (setObj) => {
       try {
-        sessionStorage.setItem(SEEN_TOAST_SESSION_KEY, JSON.stringify([...setObj].slice(-120)));
+        sessionStorage.setItem(SEEN_TOAST_SESSION_KEY, JSON.stringify([...setObj].slice(-180)));
       } catch {
         // Abaikan
       }
@@ -361,7 +410,7 @@ export default function InternalLayout() {
 
     if (!currentUser) {
       seenNotifIdsRef.current = null;
-      setLiveWorkflowToast(null);
+      setCornerPopups([]);
       return undefined;
     }
     if (!isBootstrapHydratedForCurrentTab()) {
@@ -369,7 +418,10 @@ export default function InternalLayout() {
     }
     if (seenNotifIdsRef.current === null) {
       const persistedSeen = readSeenToastSet();
-      userNotifications.forEach((n) => { if (n?.id) persistedSeen.add(n.id); });
+      userNotifications.forEach((n) => {
+        if (n?.id) persistedSeen.add(n.id);
+        if (n?.meta?.broadcastId) persistedSeen.add(`bc:${n.meta.broadcastId}`);
+      });
       seenNotifIdsRef.current = persistedSeen;
       persistSeenToastSet(persistedSeen);
       return undefined;
@@ -414,30 +466,36 @@ export default function InternalLayout() {
       return true;
     };
 
-    const freshUnread = userNotifications.find((n) => {
+    const freshUnreadList = userNotifications.filter((n) => {
       if (!n?.id || n.isRead || seenNotifIdsRef.current.has(n.id)) return false;
+      if (n.meta?.broadcastId && seenNotifIdsRef.current.has(`bc:${n.meta.broadcastId}`)) return false;
       if (String(n.actorEmail || '').trim().toLowerCase() === currentEmailLower) return false;
-      // Siaran sudah memiliki ActiveBroadcastBanner tersendiri; jangan gandakan sebagai toast workflow
-      if (String(n.kind || '').toUpperCase() === 'BROADCAST') return false;
       const createdMs = Date.parse(n.createdAt || '');
       if (!Number.isFinite(createdMs) || nowMs - createdMs > RECENT_TOAST_WINDOW_MS) return false;
       return isUnitStatusNotificationStillValid(n);
     });
 
-    userNotifications.forEach((n) => { if (n?.id) seenNotifIdsRef.current.add(n.id); });
+    userNotifications.forEach((n) => {
+      if (n?.id) seenNotifIdsRef.current.add(n.id);
+      if (n?.meta?.broadcastId) seenNotifIdsRef.current.add(`bc:${n.meta.broadcastId}`);
+    });
     persistSeenToastSet(seenNotifIdsRef.current);
 
-    if (freshUnread) {
-      setLiveWorkflowToast(freshUnread);
+    if (freshUnreadList.length > 0) {
+      const additions = freshUnreadList.slice(0, 3).map((n) => ({
+        ...n,
+        popupKey: `notif:${n.id}`,
+        durationMs: 5000,
+      }));
+      setCornerPopups((prev) => {
+        const existingKeys = new Set(prev.map((p) => p.popupKey));
+        const dedupedNew = additions.filter((a) => !existingKeys.has(a.popupKey));
+        if (dedupedNew.length === 0) return prev;
+        return [...prev, ...dedupedNew].slice(-3);
+      });
     }
     return undefined;
   }, [currentUser, userNotifications]);
-
-  useEffect(() => {
-    if (!liveWorkflowToast) return undefined;
-    const t = window.setTimeout(() => setLiveWorkflowToast(null), 7000);
-    return () => window.clearTimeout(t);
-  }, [liveWorkflowToast]);
 
   const telemetry = useMemo(() => {
     void telemetryTick;
@@ -1844,7 +1902,8 @@ export default function InternalLayout() {
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '0.75rem' }}>
                     {userNotifications.length > 0 ? (
-                      userNotifications.slice(0, 12).map((notif) => {
+                      <>
+                      {userNotifications.slice(0, notifPopoverLimit).map((notif) => {
                         const kindLabel = {
                           REVISION: 'CATATAN REVISI EVIDEN',
                           BROADCAST: 'SIARAN ADMIN',
@@ -1945,7 +2004,28 @@ export default function InternalLayout() {
                             </div>
                           </button>
                         );
-                      })
+                      })}
+                      {userNotifications.length > notifPopoverLimit && (
+                        <button
+                          type="button"
+                          onClick={() => setNotifPopoverLimit((prev) => prev + 25)}
+                          style={{
+                            width: '100%',
+                            minHeight: '40px',
+                            padding: '0.45rem 0.7rem',
+                            borderRadius: '6px',
+                            border: '1px solid #B8CAD4',
+                            background: '#F7FAFB',
+                            color: '#094E68',
+                            fontSize: '0.73rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Tampilkan Lebih Banyak ({userNotifications.length - notifPopoverLimit} notifikasi lainnya)
+                        </button>
+                      )}
+                      </>
                     ) : (
                       <div style={{ padding: '0.75rem 0.25rem', color: '#475569', fontSize: '0.75rem', textAlign: 'center', background: '#F7FAFB', borderRadius: '6px', border: '1px dashed #CBD5E1' }}>
                         Belum ada notifikasi pembaruan atau revisi untuk akun Anda.
@@ -2353,71 +2433,6 @@ export default function InternalLayout() {
               </div>
             )}
 
-            {liveWorkflowToast && (
-              <div
-                role="status"
-                aria-live="polite"
-                style={{
-                  marginBottom: '0.85rem',
-                  padding: '0.8rem 1rem',
-                  borderRadius: '8px',
-                  background: liveWorkflowToast.kind === 'REVISION' ? '#FFFBEB' : '#EDF3F6',
-                  border: `1px solid ${liveWorkflowToast.kind === 'REVISION' ? '#D97706' : '#094E68'}`,
-                  borderLeft: `4px solid ${liveWorkflowToast.kind === 'REVISION' ? '#B45309' : '#094E68'}`,
-                  color: '#072534',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '0.75rem',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div style={{ minWidth: 0, flex: '1 1 240px' }}>
-                  <strong style={{ display: 'block', fontSize: '0.8rem', fontFamily: 'Outfit, sans-serif', color: liveWorkflowToast.kind === 'REVISION' ? '#92400E' : '#094E68' }}>
-                    {liveWorkflowToast.title}
-                  </strong>
-                  <span style={{ fontSize: '0.74rem', color: '#334155', lineHeight: 1.45 }}>
-                    {liveWorkflowToast.message}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      markNotificationRead(liveWorkflowToast.id, currentUser?.email);
-                      const rawUrl = liveWorkflowToast.actionUrl || '/internal';
-                      setLiveWorkflowToast(null);
-                      const [pathnamePart, hashPart] = rawUrl.split('#');
-                      navigate(pathnamePart || '/internal');
-                      if (hashPart) {
-                        window.setTimeout(() => {
-                          const targetEl = document.getElementById(hashPart);
-                          if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        }, 220);
-                      }
-                    }}
-                    className="ent-btn ent-btn-primary"
-                    style={{ minHeight: '44px' }}
-                  >
-                    <span>{liveWorkflowToast.actionLabel || 'Buka Sekarang'}</span>
-                    <ArrowUpRight size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      markNotificationRead(liveWorkflowToast.id, currentUser?.email);
-                      setLiveWorkflowToast(null);
-                    }}
-                    className="ent-btn"
-                    style={{ minHeight: '44px' }}
-                  >
-                    <X size={14} />
-                    <span>Tutup</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
             <ActiveBroadcastBanner onOpenManager={() => setBroadcastModalOpen(true)} />
             <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
               <Outlet />
@@ -2425,6 +2440,12 @@ export default function InternalLayout() {
           </div>
         </div>
       </main>
+
+      <NotificationCornerPopups
+        items={cornerPopups}
+        onDismiss={dismissCornerPopup}
+        onOpen={handleOpenCornerPopup}
+      />
 
       <BroadcastComposerModal open={broadcastModalOpen} onClose={handleCloseBroadcastModal} />
 

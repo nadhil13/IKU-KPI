@@ -11,8 +11,11 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  Layers,
   PenLine,
   Printer,
+  RotateCcw,
+  Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -387,6 +390,7 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
 
 const STATUS_LABELS = {
   EMPTY: 'Belum Mengirim',
+  COPIC_ONLY: 'Unit Co-PIC (Kolaborasi)',
   DRAFT: 'Sedang Dikerjakan (Draft)',
   SUBMITTED: 'Menunggu Review Admin',
   NEEDS_REVISION: 'Perlu Revisi',
@@ -402,12 +406,19 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
   const [tick, setTick] = useState(0);
   const [previewEv, setPreviewEv] = useState(null);
   const [exportStatus, setExportStatus] = useState(null);
+  const [unitSearch, setUnitSearch] = useState('');
+  const [unitPerspectiveFilter, setUnitPerspectiveFilter] = useState('ALL');
+  const [unitStatusFilter, setUnitStatusFilter] = useState('ALL');
+  const [unitRoleFilter, setUnitRoleFilter] = useState('ALL');
+  const [unitViewMode, setUnitViewMode] = useState('detail');
   const dashRef = useRef(null);
 
   const periods = useMemo(() => {
     void tick;
-    return listKpiPeriodsWithStatus();
-  }, [tick]);
+    const all = listKpiPeriodsWithStatus();
+    if (currentUser?.role === 'superadmin_prp') return all;
+    return all.filter((p) => p.status !== 'Draft');
+  }, [tick, currentUser?.role]);
 
   const activePeriod = useMemo(
     () =>
@@ -626,12 +637,15 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
     });
 
     const primaryRows = assignedRows.filter((r) => r.isPrimary);
+    const coPicRows = assignedRows.filter((r) => !r.isPrimary);
+    const isCoPicOnlyUnit = primaryRows.length === 0 && coPicRows.length > 0;
     const filledPrimary = primaryRows.filter((r) => r.ratioPercent !== null);
     const onTargetCount = filledPrimary.filter((r) => r.ratioPercent >= 100).length;
     const needsEvalCount = filledPrimary.filter((r) => r.ratioPercent < 100).length;
     const isPenaltyOnlyUnit = primaryRows.length > 0 && primaryRows.every((r) => r.isPenaltySection);
     const totalScore = primaryRows.reduce((sum, r) => sum + (r.weightedScore || 0), 0);
-    const effectiveStatus = sub?.status || (draft || evidence.length > 0 ? 'DRAFT' : 'EMPTY');
+    const effectiveStatus = sub?.status
+      || (draft || evidence.length > 0 ? 'DRAFT' : (isCoPicOnlyUnit ? 'COPIC_ONLY' : 'EMPTY'));
     const activeRevisions = assignedRows.filter((r) => r.revComment);
 
     return {
@@ -646,6 +660,8 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
       activeRevisions,
       assignedRows,
       primaryRows,
+      coPicRows,
+      isCoPicOnlyUnit,
       filledCount: filledPrimary.length,
       onTargetCount,
       needsEvalCount,
@@ -654,6 +670,37 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
       sectionSummary,
     };
   }, [currentUser, effectiveYear, resolvedMode, tick]);
+
+  const filteredUnitRows = useMemo(() => {
+    if (!unitAnalytics) return [];
+    const q = unitSearch.trim().toLowerCase();
+    return unitAnalytics.assignedRows.filter((row) => {
+      if (unitPerspectiveFilter !== 'ALL' && String(row.sectionCode || '').toUpperCase() !== unitPerspectiveFilter) {
+        return false;
+      }
+      if (unitRoleFilter === 'PRIMARY' && !row.isPrimary) return false;
+      if (unitRoleFilter === 'COPIC' && row.isPrimary) return false;
+      if (unitStatusFilter !== 'ALL') {
+        if (unitStatusFilter === 'EMPTY' && row.ratioPercent !== null) return false;
+        if (unitStatusFilter === 'GREEN' && (row.ratioPercent === null || row.ratioPercent < 100)) return false;
+        if (unitStatusFilter === 'YELLOW' && (row.ratioPercent === null || row.ratioPercent < 90 || row.ratioPercent >= 100)) return false;
+        if (unitStatusFilter === 'RED' && (row.ratioPercent === null || row.ratioPercent >= 90)) return false;
+        if (unitStatusFilter === 'REVISION' && !row.revComment) return false;
+      }
+      if (q) {
+        const hay = `${row.code} ${row.excelCoord} ${row.indikator} ${row.primaryPic} ${row.note || ''} ${row.revComment || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [unitAnalytics, unitSearch, unitPerspectiveFilter, unitStatusFilter, unitRoleFilter]);
+
+  const hasActiveUnitFilter = Boolean(
+    unitSearch.trim()
+    || unitPerspectiveFilter !== 'ALL'
+    || unitStatusFilter !== 'ALL'
+    || unitRoleFilter !== 'ALL',
+  );
 
   const hasUnitAnalytics = Boolean(unitAnalytics);
   useEffect(() => {
@@ -1063,13 +1110,19 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                 {STATUS_LABELS[unitAnalytics.effectiveStatus] || unitAnalytics.effectiveStatus}
               </div>
               <div style={{ fontSize: '0.73rem', color: '#475569', marginTop: '0.2rem' }}>
-                {`${unitAnalytics.evidence.length} berkas/tautan eviden dilampirkan`}
+                {unitAnalytics.isCoPicOnlyUnit
+                  ? `Unit pendukung kolaborasi pada ${unitAnalytics.coPicRows.length} indikator (pengajuan resmi oleh PIC Utama)`
+                  : `${unitAnalytics.evidence.length} berkas/tautan eviden dilampirkan`}
               </div>
             </div>
 
             <div className="dash-anim-card" style={{ padding: '1.1rem 1.2rem', borderRight: '1px solid #D8E4EA' }}>
               <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.63rem', fontWeight: 700, color: unitAnalytics.isPenaltyOnlyUnit ? '#92400E' : '#0E7480' }}>
-                {unitAnalytics.isPenaltyOnlyUnit ? 'PENALTI KEPATUHAN UNIT (D)' : 'SKOR CAPAIAN INTERNAL UNIT'}
+                {unitAnalytics.isCoPicOnlyUnit
+                  ? 'PERAN KOLABORASI CO-PIC'
+                  : unitAnalytics.isPenaltyOnlyUnit
+                    ? 'PENALTI KEPATUHAN UNIT (D)'
+                    : 'SKOR CAPAIAN INTERNAL UNIT'}
               </span>
               <div
                 className="dash-unit-odometer"
@@ -1084,14 +1137,16 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                {formatIndonesianNumber(unitAnalytics.totalScore, 2)}
+                {unitAnalytics.isCoPicOnlyUnit ? `${unitAnalytics.coPicRows.length} Ind.` : formatIndonesianNumber(unitAnalytics.totalScore, 2)}
               </div>
               <div style={{ fontSize: '0.73rem', color: '#475569' }}>
-                {unitAnalytics.isPenaltyOnlyUnit
-                  ? (unitAnalytics.filledCount > 0 && unitAnalytics.totalScore === 0
-                      ? `Patuh penuh tanpa potongan · ${unitAnalytics.filledCount}/${unitAnalytics.primaryRows.length} indikator`
-                      : `Terisi ${unitAnalytics.filledCount}/${unitAnalytics.primaryRows.length} indikator kepatuhan`)
-                  : `Terisi ${unitAnalytics.filledCount}/${unitAnalytics.primaryRows.length} indikator PIC Utama`}
+                {unitAnalytics.isCoPicOnlyUnit
+                  ? 'Tidak memiliki beban pengisian mandiri PIC Utama'
+                  : unitAnalytics.isPenaltyOnlyUnit
+                    ? (unitAnalytics.filledCount > 0 && unitAnalytics.totalScore === 0
+                        ? `Patuh penuh tanpa potongan · ${unitAnalytics.filledCount}/${unitAnalytics.primaryRows.length} indikator`
+                        : `Terisi ${unitAnalytics.filledCount}/${unitAnalytics.primaryRows.length} indikator kepatuhan`)
+                    : `Terisi ${unitAnalytics.filledCount}/${unitAnalytics.primaryRows.length} indikator PIC Utama`}
               </div>
             </div>
 
@@ -1216,6 +1271,218 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
               </div>
             </div>
 
+            <div
+              style={{
+                padding: '0.85rem 1.15rem',
+                background: '#F7FAFB',
+                borderBottom: '1px solid #D8E4EA',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.65rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0 }}>
+                <Search
+                  size={15}
+                  color="#475569"
+                  style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
+                />
+                <input
+                  type="search"
+                  name="unit_dashboard_search"
+                  className="ent-input"
+                  aria-label="Cari indikator KPI unit"
+                  placeholder="Cari kode indikator, sel Excel, atau nama indikator..."
+                  value={unitSearch}
+                  onChange={(e) => setUnitSearch(e.target.value)}
+                  style={{ paddingLeft: '2.2rem', minHeight: '44px' }}
+                />
+              </div>
+
+              <select
+                name="unit_dashboard_perspective"
+                aria-label="Filter perspektif KPI"
+                className="ent-select"
+                value={unitPerspectiveFilter}
+                onChange={(e) => setUnitPerspectiveFilter(e.target.value)}
+                style={{ minHeight: '44px', minWidth: '160px', fontWeight: 700 }}
+              >
+                <option value="ALL">Semua Perspektif</option>
+                {unitAnalytics.sectionSummary.map((sec) => (
+                  <option key={sec.code} value={sec.code}>
+                    Bagian {sec.code} ({sec.total})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                name="unit_dashboard_status"
+                aria-label="Filter status capaian indikator"
+                className="ent-select"
+                value={unitStatusFilter}
+                onChange={(e) => setUnitStatusFilter(e.target.value)}
+                style={{ minHeight: '44px', minWidth: '175px', fontWeight: 700 }}
+              >
+                <option value="ALL">Semua Status Capaian</option>
+                <option value="GREEN">Hijau (Tercapai &gt;=100%)</option>
+                <option value="YELLOW">Kuning (Perhatian 90-99%)</option>
+                <option value="RED">Merah (Di Bawah 90%)</option>
+                <option value="EMPTY">Belum Diisi</option>
+                <option value="REVISION">Ada Catatan Revisi</option>
+              </select>
+
+              {unitAnalytics.primaryRows.length > 0 && unitAnalytics.coPicRows.length > 0 && (
+                <select
+                  name="unit_dashboard_role"
+                  aria-label="Filter peran PIC unit"
+                  className="ent-select"
+                  value={unitRoleFilter}
+                  onChange={(e) => setUnitRoleFilter(e.target.value)}
+                  style={{ minHeight: '44px', minWidth: '150px', fontWeight: 700 }}
+                >
+                  <option value="ALL">Semua Peran PIC</option>
+                  <option value="PRIMARY">PIC Utama ({unitAnalytics.primaryRows.length})</option>
+                  <option value="COPIC">Co-PIC ({unitAnalytics.coPicRows.length})</option>
+                </select>
+              )}
+
+              <div
+                role="group"
+                aria-label="Mode tampilan dashboard unit"
+                style={{
+                  display: 'inline-flex',
+                  background: '#EDF3F6',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '6px',
+                  padding: '2px',
+                  gap: '2px',
+                }}
+              >
+                <button
+                  type="button"
+                  aria-pressed={unitViewMode === 'detail'}
+                  onClick={() => setUnitViewMode('detail')}
+                  style={{
+                    minHeight: '38px',
+                    padding: '0.3rem 0.65rem',
+                    borderRadius: '4px',
+                    border: 'none',
+                    background: unitViewMode === 'detail' ? '#FFFFFF' : 'transparent',
+                    color: unitViewMode === 'detail' ? '#094E68' : '#475569',
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Tabel Detail
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={unitViewMode === 'summary'}
+                  onClick={() => setUnitViewMode('summary')}
+                  style={{
+                    minHeight: '38px',
+                    padding: '0.3rem 0.65rem',
+                    borderRadius: '4px',
+                    border: 'none',
+                    background: unitViewMode === 'summary' ? '#FFFFFF' : 'transparent',
+                    color: unitViewMode === 'summary' ? '#094E68' : '#475569',
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <Layers size={13} />
+                  <span>Ringkas Perspektif</span>
+                </button>
+              </div>
+
+              {hasActiveUnitFilter && (
+                <button
+                  type="button"
+                  className="ent-btn"
+                  style={{ minHeight: '44px' }}
+                  onClick={() => {
+                    setUnitSearch('');
+                    setUnitPerspectiveFilter('ALL');
+                    setUnitStatusFilter('ALL');
+                    setUnitRoleFilter('ALL');
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Reset Filter</span>
+                </button>
+              )}
+            </div>
+
+            {unitViewMode === 'summary' ? (
+              <div
+                style={{
+                  padding: '1.15rem',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
+                  gap: '0.85rem',
+                }}
+              >
+                {unitAnalytics.sectionSummary.length === 0 ? (
+                  <div style={{ padding: '1.5rem', textAlign: 'center', color: '#475569', fontSize: '0.8rem' }}>
+                    Belum ada ringkasan perspektif pada periode {effectiveYear}.
+                  </div>
+                ) : (
+                  unitAnalytics.sectionSummary
+                    .filter((sec) => unitPerspectiveFilter === 'ALL' || sec.code === unitPerspectiveFilter)
+                    .map((sec) => (
+                      <div
+                        key={sec.code}
+                        style={{
+                          padding: '1rem 1.1rem',
+                          borderRadius: '8px',
+                          border: '1px solid #D8E4EA',
+                          background: '#FFFFFF',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.5rem',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                          <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 800, color: '#0E7480' }}>
+                            BAGIAN {sec.code}
+                          </span>
+                          <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 700, color: '#475569' }}>
+                            Terisi {sec.filled}/{sec.total}
+                          </span>
+                        </div>
+                        <strong style={{ fontFamily: 'Outfit, sans-serif', fontSize: '0.95rem', color: '#072534' }}>
+                          {sec.title}
+                        </strong>
+                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginTop: '0.25rem' }}>
+                          <span style={{ fontFamily: 'Outfit, sans-serif', fontSize: '1.45rem', fontWeight: 800, color: sec.score < 0 ? '#B91C1C' : '#094E68', fontVariantNumeric: 'tabular-nums' }}>
+                            {formatIndonesianNumber(sec.score, 2)}
+                          </span>
+                          <span style={{ fontSize: '0.72rem', color: '#475569' }}>
+                            {sec.isPenaltySection ? `Maks. penalti ${formatIndonesianNumber(sec.weight, 2)}` : `dari bobot ${formatIndonesianNumber(sec.weight, 2)}`}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="ent-btn"
+                          style={{ minHeight: '38px', marginTop: '0.25rem', justifyContent: 'center' }}
+                          onClick={() => {
+                            setUnitPerspectiveFilter(sec.code);
+                            setUnitViewMode('detail');
+                          }}
+                        >
+                          Lihat Rincian Bagian {sec.code}
+                        </button>
+                      </div>
+                    ))
+                )}
+              </div>
+            ) : (
             <HorizontalTableViewport panLabel="Geser matriks pemantauan KPI unit">
               <table style={{ width: '100%', minWidth: '880px', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
                 <thead>
@@ -1231,14 +1498,16 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {unitAnalytics.assignedRows.length === 0 ? (
+                  {filteredUnitRows.length === 0 ? (
                     <tr>
                       <td colSpan={8} style={{ padding: '2rem 1rem', textAlign: 'center', color: '#475569' }}>
-                        Belum ada indikator KPI yang ditugaskan ke kode PIC unit ini pada periode {effectiveYear}.
+                        {hasActiveUnitFilter
+                          ? 'Tidak ada indikator unit yang cocok dengan pencarian atau filter aktif.'
+                          : `Belum ada indikator KPI yang ditugaskan ke kode PIC unit ini pada periode ${effectiveYear}.`}
                       </td>
                     </tr>
                   ) : (
-                    unitAnalytics.assignedRows.map((row) => (
+                    filteredUnitRows.map((row) => (
                       <tr key={row.id} style={{ borderTop: '1px solid #D8E4EA', background: row.revComment ? '#FFFBEB' : '#FFFFFF' }}>
                         <td style={{ padding: '0.7rem 0.8rem', fontFamily: 'var(--ent-mono)', whiteSpace: 'nowrap' }}>
                           <strong style={{ color: '#094E68', display: 'block' }}>{row.code}</strong>
@@ -1313,6 +1582,7 @@ export default function Dashboard({ mode = 'unit-dashboard' }) {
                 </tbody>
               </table>
             </HorizontalTableViewport>
+            )}
           </section>
         </div>
       ) : null}

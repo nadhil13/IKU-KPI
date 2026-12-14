@@ -1946,7 +1946,7 @@ test('Regresi Putaran 1 & 2 (B1-B8, Temuan 1-6): Multi-unit bukti PNG/PDF/Drive,
                   indicatorId: 'A_1a',
                   kind: 'link',
                   label: 'Tautan Drive PMB PPA',
-                  url: 'https://drive.google.com/file/d/ppa-pmb-2026/view',
+                  url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74PpaPmb26/view',
                   status: 'PENDING',
                 },
               ],
@@ -2065,7 +2065,7 @@ test('Regresi Putaran 1 & 2 (B1-B8, Temuan 1-6): Multi-unit bukti PNG/PDF/Drive,
                   indicatorId: 'D_6',
                   kind: 'link',
                   label: 'PKPT SPI 2026',
-                  url: 'https://drive.google.com/file/d/spi-pkpt-2026/view',
+                  url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74SpiPkpt2/view',
                   status: 'PENDING',
                 },
               ],
@@ -5002,7 +5002,7 @@ test('Persyaratan #1-#6 End-to-End: Akun Pimpinan (Rektor & WR1-4), Aturan 1 Sup
         indicatorId: it.id,
         kind: 'link',
         label: `Bukti ${it.id}`,
-        url: `https://drive.google.com/file/d/${it.id}`,
+        url: `https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74${String(it.id).replace(/[^A-Za-z0-9]/g, '')}/view`,
       });
     }
     const baktPush = await invokeApi('POST', '/api/v1/sync/push', {
@@ -6253,6 +6253,87 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
     assert.equal(spiServerPdfRes.status, 200);
     const spiPdfStr = spiServerPdfRes.buffer.toString('latin1');
     assert.ok(spiPdfStr.includes('SPI: Sesuai Bukti'), 'PDF SPI wajib membaca form terbaru dan menampilkan SPI: Sesuai Bukti');
+
+    // === REGRESI BATCH 15 ===
+    // (15.1) POST /api/v1/sync/push mengembalikan digestHash dan Maintenance ON -> OFF menempel pada push pertama
+    const maintOn15 = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        stores: {
+          prp_system_config: { institutionName: 'ITPLN', maintenanceMode: true, maintenanceMessage: 'Uji QA15', minimumPasswordLength: 8 },
+        },
+      },
+    });
+    assert.equal(maintOn15.status, 200);
+    assert.ok(typeof maintOn15.json.digestHash === 'string' && maintOn15.json.digestHash.length > 0, 'sync/push wajib mengembalikan digestHash');
+    const maintOff15 = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        stores: {
+          prp_system_config: { institutionName: 'ITPLN', maintenanceMode: false, maintenanceMessage: 'Uji QA15', minimumPasswordLength: 8 },
+        },
+      },
+    });
+    assert.equal(maintOff15.status, 200);
+    assert.equal(maintOff15.json.stores.prp_system_config.maintenanceMode, false, 'Simpan Maintenance OFF pertama wajib langsung menempel');
+
+    // (15.2) Periode Draft tidak boleh bocor ke akun Pimpinan di /api/v1/bootstrap
+    const pushDraftPeriod15 = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        stores: {
+          prp_periods: [
+            { id: 'PER-2026', label: 'Tahun Akademik 2025/2026', status: 'Active', inputOpen: true },
+            { id: 'PER-QA15-DRAFT', label: 'Periode Draft Rahasia QA15', status: 'Draft', inputOpen: false, tableTemplate: 'default' },
+          ],
+        },
+      },
+    });
+    assert.equal(pushDraftPeriod15.status, 200);
+    const rektorLogin15 = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'rektor@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(rektorLogin15.status, 200);
+    const rektorBoot15 = await invokeApi('GET', '/api/v1/bootstrap', { token: rektorLogin15.json.accessToken });
+    assert.equal(rektorBoot15.status, 200);
+    const rektorPeriods = rektorBoot15.json.stores?.prp_periods || [];
+    assert.equal(
+      rektorPeriods.some((p) => String(p.status || '').toLowerCase() === 'draft' || p.id === 'PER-QA15-DRAFT'),
+      false,
+      'Filter periode Pimpinan tidak boleh membocorkan periode Draft',
+    );
+
+    // (15.3) POST /api/v1/broadcasts/deactivate-all menghentikan seluruh siaran aktif dalam satu aksi
+    const bc15 = await invokeApi('POST', '/api/v1/broadcasts', {
+      token: adminLoginB.json.accessToken,
+      body: { title: 'Siaran Uji QA15', message: 'Uji hentikan semua', priority: 'INFO', targetType: 'ALL' },
+    });
+    assert.equal(bc15.status, 201);
+    const stopAll15 = await invokeApi('POST', '/api/v1/broadcasts/deactivate-all', {
+      token: adminLoginB.json.accessToken,
+    });
+    assert.equal(stopAll15.status, 200);
+    assert.ok(stopAll15.json.stoppedCount >= 1);
+    assert.equal((stopAll15.json.broadcasts || []).length, 0);
+
+    // (15.4) POST /api/v1/evidence/verify-link menolak ID Google Drive palsu/pendek
+    const fakeDriveRes = await invokeApi('POST', '/api/v1/evidence/verify-link', {
+      token: adminLoginB.json.accessToken,
+      body: { kind: 'link', url: 'https://drive.google.com/file/d/fake123/view' },
+    });
+    assert.equal(fakeDriveRes.status, 400);
+    assert.equal(fakeDriveRes.json.valid, false);
+
+    // (15.5) POST /api/v1/auth/sessions/revoke-all memutus semua sesi termasuk sesi saat ini
+    const revokeAllRes = await invokeApi('POST', '/api/v1/auth/sessions/revoke-all', {
+      token: rektorLogin15.json.accessToken,
+    });
+    assert.equal(revokeAllRes.status, 200);
+    assert.equal(revokeAllRes.json.liveCount, 0);
+    const meAfterRevokeAll = await invokeApi('GET', '/api/v1/auth/me', {
+      token: rektorLogin15.json.accessToken,
+    });
+    assert.equal(meAfterRevokeAll.status, 401, 'Token sesi saat ini wajib langsung tidak berlaku setelah Keluar dari Semua Sesi');
   } finally {
     if (prevKvUrl === undefined) delete process.env.KV_REST_API_URL; else process.env.KV_REST_API_URL = prevKvUrl;
     if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = prevKvTok;

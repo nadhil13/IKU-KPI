@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion, useScroll, useSpring, useTransform } from 'framer-motion';
-import { Compass, LogIn } from 'lucide-react';
+import { Briefcase, Compass, LogIn, ShieldCheck, TrendingUp, Users } from 'lucide-react';
 import { readMergedUsers } from '../../auth/authAccounts';
 import { readSystemConfig } from '../../internal/adminStore';
 import { fetchPublicPortalMeta } from '../../../lib/realtimeSync';
@@ -67,10 +67,82 @@ export default function Home() {
     () => [
       { idx: '01', target: 4, suffix: '', pad: true, label: 'Perspektif KPI Unit', sub: 'Keberlanjutan · Mahasiswa · Bisnis Internal · Kepatuhan' },
       { idx: '02', target: 100, suffix: '%', pad: false, label: 'Standar Target Capaian', sub: 'Capaian di bawah 100% ditandai otomatis untuk evaluasi' },
-      { idx: '03', target: 3, suffix: '', pad: true, label: 'Entitas Otoritas Sistem', sub: 'Admin Terpusat · Unit Kerja (Termasuk PRP) · Unit SPI' },
+      { idx: '03', target: 4, suffix: '', pad: true, label: 'Peran Otoritas Sistem', sub: 'Admin Terpusat · Unit Kerja PIC · Audit SPI · Pimpinan Rektorat' },
       { idx: '04', target: accountCount, suffix: '', pad: true, label: 'Akun KPI Terdaftar', sub: 'Isolasi sesi multi-tab mandiri & rantai audit SHA-256' },
     ],
     [accountCount],
+  );
+
+  const perspectiveCards = useMemo(
+    () => [
+      {
+        code: 'PERSPEKTIF A',
+        weightLabel: 'Bobot 25%',
+        icon: TrendingUp,
+        title: 'Keberlanjutan & Finansial',
+        summary: 'Pertumbuhan pendapatan institusi, realisasi kerja sama dan riset berbayar, serta efisiensi arus kas operasional unit kerja ITPLN.',
+        focus: 'BKU · BAKT · LPPM · PRP',
+      },
+      {
+        code: 'PERSPEKTIF B',
+        weightLabel: 'Bobot 35%',
+        icon: Users,
+        title: 'Mahasiswa & Pemangku Kepentingan',
+        summary: 'Mutu layanan akademik, kepuasan mahasiswa dan mitra industri ketenagalistrikan, penerimaan mahasiswa baru, serta keterserapan lulusan.',
+        focus: 'BAAK · BPIK · PJM · Kemahasiswaan',
+      },
+      {
+        code: 'PERSPEKTIF C',
+        weightLabel: 'Bobot 40%',
+        icon: Briefcase,
+        title: 'Proses Bisnis Internal & Kapabilitas',
+        summary: 'Kepatuhan kalender akademik, transformasi sistem digital BPTI, publikasi riset bereputasi, sertifikasi kompetensi, dan layanan biro.',
+        focus: 'BPTI · LPPM · SDM · LSP · Perpustakaan',
+      },
+      {
+        code: 'PERSPEKTIF D',
+        weightLabel: 'Kepatuhan (Pengurang)',
+        icon: ShieldCheck,
+        title: 'Kepatuhan, Tata Kelola & Audit SPI',
+        summary: 'Ketepatan pelaporan anggaran dan tata kelola, kepatuhan sistem informasi dan WBS, serta tindak lanjut hasil pemeriksaan SPI (D.6).',
+        focus: 'BAG · BAKT · PRP · BPTI · WBS · SPI',
+      },
+    ],
+    [],
+  );
+
+  const performanceFlowSteps = useMemo(
+    () => [
+      {
+        step: '01',
+        phase: 'PLAN',
+        actor: 'Admin PRP',
+        title: 'Penetapan Struktur & Distribusi Periode',
+        detail: 'Admin menyusun indikator Perspektif A sampai D, bobot poin, rumus otomatis, dan penugasan PIC Utama/Co-PIC lalu mendistribusikan formulir periode aktif.',
+      },
+      {
+        step: '02',
+        phase: 'DO',
+        actor: 'Unit Kerja & SPI',
+        title: 'Pengisian Realisasi & Lampiran Eviden',
+        detail: 'Unit PIC Utama mengisi angka capaian per baris dan melampirkan bukti dokumen (maks. 2 MB) atau tautan Google Drive terverifikasi, lalu mengirim pengajuan.',
+      },
+      {
+        step: '03',
+        phase: 'CHECK',
+        actor: 'Admin Verifikator',
+        title: 'Review Per Baris, Revisi & Pengesahan',
+        detail: 'Admin memverifikasi bukti dukung, mengirim catatan revisi bila dokumen perlu dilengkapi, mengesahkan capaian unit, dan melakukan penguncian final.',
+      },
+      {
+        step: '04',
+        phase: 'ACT',
+        actor: 'Audit SPI & Pimpinan',
+        title: 'Audit Tervalidasi & Evaluasi Eksekutif',
+        detail: 'SPI memeriksa capaian dan mengunduh arsip eviden tervalidasi, sementara Rektor dan Wakil Rektor memantau skor institusi serta indikator merah/hijau.',
+      },
+    ],
+    [],
   );
 
   const handleScrollToArsitektur = (event) => {
@@ -104,6 +176,93 @@ export default function Home() {
         }
         .corp-pillar-cell:hover {
           background: #F7FAFB;
+        }
+        .home-persp-grid {
+          max-width: 1400px;
+          margin: 3.25rem auto 0;
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          border: 1px solid #BFD2DC;
+          border-radius: 8px;
+          background: #FFFFFF;
+          overflow: hidden;
+        }
+        .home-persp-card {
+          padding: 1.75rem 1.85rem;
+          border-right: 1px solid #D8E4EA;
+          border-bottom: 1px solid #D8E4EA;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          gap: 0.9rem;
+          background: #FFFFFF;
+          transition: background-color 0.2s ease;
+        }
+        .home-persp-card:nth-child(2n) {
+          border-right: none;
+        }
+        .home-persp-card:nth-last-child(-n + 2) {
+          border-bottom: none;
+        }
+        .home-persp-card:hover {
+          background: #F7FAFB;
+        }
+        .home-flow-band {
+          background: #FFFFFF;
+          border-bottom: 1px solid #D8E4EA;
+          padding: clamp(3.5rem, 6vw, 5.25rem) clamp(1.25rem, 4vw, 3.5rem);
+        }
+        .home-flow-list {
+          max-width: 1400px;
+          margin: 2.25rem auto 0;
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 0;
+          border-top: 2px solid #094E68;
+          border-bottom: 1px solid #D8E4EA;
+        }
+        .home-flow-step {
+          padding: 1.6rem 1.4rem;
+          border-right: 1px solid #D8E4EA;
+          display: flex;
+          flex-direction: column;
+          gap: 0.65rem;
+        }
+        .home-flow-step:last-child {
+          border-right: none;
+        }
+        @media (max-width: 960px) {
+          .home-persp-grid {
+            grid-template-columns: 1fr;
+          }
+          .home-persp-card {
+            border-right: none;
+            border-bottom: 1px solid #D8E4EA !important;
+          }
+          .home-persp-card:last-child {
+            border-bottom: none !important;
+          }
+          .home-flow-list {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+          .home-flow-step:nth-child(2n) {
+            border-right: none;
+          }
+          .home-flow-step:nth-child(-n + 2) {
+            border-bottom: 1px solid #D8E4EA;
+          }
+        }
+        @media (max-width: 600px) {
+          .home-flow-list {
+            grid-template-columns: 1fr;
+          }
+          .home-flow-step {
+            border-right: none;
+            border-bottom: 1px solid #D8E4EA;
+          }
+          .home-flow-step:last-child {
+            border-bottom: none;
+          }
         }
         .arch-inline-cta {
           display: inline-flex;
@@ -463,6 +622,106 @@ export default function Home() {
               </Link>
             </ScrollReveal>
           </div>
+        </div>
+
+        <div id="perspektif" style={{ maxWidth: '1400px', margin: '3.25rem auto 0', scrollMarginTop: '92px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+            <div>
+              <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.12em', color: '#094E68', textTransform: 'uppercase' }}>
+                KERANGKA INDIKATOR PERSPEKTIF A - D
+              </div>
+              <h4 style={{ margin: '0.35rem 0 0', fontFamily: 'Outfit, sans-serif', fontSize: 'clamp(1.35rem, 2.3vw, 1.8rem)', fontWeight: 800, color: '#072534', letterSpacing: '-0.025em' }}>
+                Empat Perspektif Pengukuran Kinerja Institusi
+              </h4>
+            </div>
+            <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.7rem', fontWeight: 700, color: '#334155' }}>
+              Skor Positif A + B + C = 100 Poin · Kepatuhan D = Pengurang
+            </span>
+          </div>
+
+          <div className="home-persp-grid" style={{ marginTop: 0 }}>
+            {perspectiveCards.map((card, idx) => {
+              const IconComp = card.icon;
+              return (
+                <ScrollReveal key={card.code} delay={idx * 0.06} y={18} className="home-persp-card">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+                    <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 800, color: '#0E7480', letterSpacing: '0.08em' }}>
+                      {card.code}
+                    </span>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.4rem',
+                        fontFamily: 'var(--ent-mono)',
+                        fontSize: '0.68rem',
+                        fontWeight: 700,
+                        color: '#072534',
+                        background: '#EDF3F6',
+                        padding: '0.25rem 0.6rem',
+                        borderRadius: '4px',
+                      }}
+                    >
+                      <IconComp size={13} color="#094E68" aria-hidden="true" />
+                      <span>{card.weightLabel}</span>
+                    </span>
+                  </div>
+                  <div>
+                    <h5 style={{ margin: '0 0 0.45rem', fontFamily: 'Outfit, sans-serif', fontSize: '1.08rem', fontWeight: 800, color: '#072534' }}>
+                      {card.title}
+                    </h5>
+                    <p style={{ margin: 0, fontSize: '0.84rem', color: '#334155', lineHeight: 1.65 }}>
+                      {card.summary}
+                    </p>
+                  </div>
+                  <div style={{ paddingTop: '0.65rem', borderTop: '1px solid #E2ECF1', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 700, color: '#475569' }}>
+                    Unit Terkait: {card.focus}
+                  </div>
+                </ScrollReveal>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      <section id="alur-kinerja" className="home-flow-band" style={{ scrollMarginTop: '92px' }}>
+        <div style={{ maxWidth: '1400px', margin: '0 auto' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '1rem' }}>
+            <div>
+              <div style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.12em', color: '#0E7480', textTransform: 'uppercase' }}>
+                ALUR KINERJA INSTITUSI (SIKLUS PDCA)
+              </div>
+              <h3 style={{ margin: '0.35rem 0 0', fontFamily: 'Outfit, sans-serif', fontSize: 'clamp(1.6rem, 2.8vw, 2.3rem)', fontWeight: 800, color: '#072534', letterSpacing: '-0.03em' }}>
+                Alur Evaluasi, Verifikasi &amp; Pengesahan KPI
+              </h3>
+            </div>
+            <p style={{ margin: 0, fontSize: '0.84rem', color: '#334155', maxWidth: '460px', lineHeight: 1.6 }}>
+              Setiap angka capaian dan bukti dukung melewati empat tahap tata kelola teraudit agar hasil konsolidasi pimpinan dapat dipertanggungjawabkan.
+            </p>
+          </div>
+
+          <ol className="home-flow-list" style={{ listStyle: 'none', padding: 0 }}>
+            {performanceFlowSteps.map((item, idx) => (
+              <li key={item.step} className="home-flow-step">
+                <ScrollReveal delay={idx * 0.06} y={16}>
+                  <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.65rem' }}>
+                    <span style={{ fontFamily: 'Outfit, sans-serif', fontSize: '1.85rem', fontWeight: 800, color: '#094E68', lineHeight: 1 }}>
+                      {item.step}
+                    </span>
+                    <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 800, color: '#0E7480', letterSpacing: '0.08em' }}>
+                      {item.phase} · {item.actor}
+                    </span>
+                  </div>
+                  <h4 style={{ margin: '0 0 0.45rem', fontFamily: 'Outfit, sans-serif', fontSize: '1rem', fontWeight: 800, color: '#072534', lineHeight: 1.3 }}>
+                    {item.title}
+                  </h4>
+                  <p style={{ margin: 0, fontSize: '0.82rem', color: '#334155', lineHeight: 1.65 }}>
+                    {item.detail}
+                  </p>
+                </ScrollReveal>
+              </li>
+            ))}
+          </ol>
         </div>
       </section>
 

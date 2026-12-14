@@ -162,7 +162,35 @@ export default function TeamPIC() {
 
   const rows = useMemo(() => flatten(organization), [organization]);
   const parentOf = (item) => rows.find((candidate) => keyOf(candidate) === item.parentId);
-  const picOf = (item) => accounts.find((account) => account.email === item.picEmail);
+  const picOf = (item) => {
+    if (!item) return null;
+    const itemEmailLower = String(item.picEmail || '').trim().toLowerCase();
+    if (itemEmailLower) {
+      const byEmail = accounts.find((account) => String(account?.email || '').trim().toLowerCase() === itemEmailLower);
+      if (byEmail) return byEmail;
+    }
+    const itemCodeLower = String(item.code || '').trim().toLowerCase();
+    if (itemCodeLower) {
+      const byCode = accounts.find(
+        (account) => account?.role !== 'pimpinan'
+          && Array.isArray(account?.picCodes)
+          && account.picCodes.some((c) => String(c || '').trim().toLowerCase() === itemCodeLower),
+      );
+      if (byCode) return byCode;
+    }
+    const itemNameLower = String(item.name || '').trim().toLowerCase();
+    if (itemNameLower) {
+      const byUnit = accounts.find(
+        (account) => account?.role !== 'pimpinan'
+          && (
+            String(account?.unit || '').trim().toLowerCase() === itemNameLower
+            || String(account?.name || '').trim().toLowerCase() === itemNameLower
+          ),
+      );
+      if (byUnit) return byUnit;
+    }
+    return null;
+  };
   const editingKey = editor?.id == null ? null : keyOf(editor);
 
   const isDescendant = (candidate, target, list = rows) => {
@@ -248,7 +276,7 @@ export default function TeamPIC() {
     setMessage(
       addedCount > 0
         ? `${addedCount} master unit & kode PIC resmi ITPLN berhasil disinkronkan ke direktori.`
-        : 'Seluruh 22 master unit & kode PIC resmi ITPLN sudah terdaftar dalam direktori.',
+        : `Seluruh ${MASTER_KPI_PICS.length} master unit & kode PIC resmi ITPLN sudah terdaftar dalam direktori.`,
     );
   };
 
@@ -358,7 +386,7 @@ export default function TeamPIC() {
         {canEdit && (
           <div className="tp-anim-head" style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
             <button type="button" className="tp-secondary" onClick={handleSeedMasterPics}>
-              <Database size={15} /> Muat 22 Master PIC ITPLN
+              <Database size={15} /> Sinkronkan {MASTER_KPI_PICS.length} Master PIC Baku
             </button>
             <button type="button" className="tp-primary" onClick={() => openEditor()}>
               <Plus size={16} /> Tambah Entitas / PIC
@@ -559,10 +587,10 @@ export default function TeamPIC() {
                     </td>
                     <td style={{ color: '#334155' }}>{parentOf(item)?.name || 'Tingkat Utama'}</td>
                     <td>
-                      {item.picEmail ? (
+                      {item.picEmail || pic?.email ? (
                         <div className="tp-pic">
                           <strong>{pic?.name || 'Akun terdaftar'}</strong>
-                          <small>{item.picEmail}</small>
+                          <small>{pic?.email || item.picEmail}</small>
                         </div>
                       ) : (
                         <span className="tp-unassigned"><Users size={14} /> Belum ditugaskan</span>

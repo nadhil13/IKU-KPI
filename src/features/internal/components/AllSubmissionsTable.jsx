@@ -349,7 +349,13 @@ export default function AllSubmissionsTable({
                           onClick={() => onReviewKpi?.({ formId: row.formId, email: row.email })}
                         >
                           <PenLine size={13} />
-                          <span>{row.status === 'EMPTY' || row.status === 'DRAFT' ? 'Kelola Unit' : 'Tinjau & Revisi'}</span>
+                          <span>
+                            {row.status === 'COPIC_ONLY'
+                              ? 'Lihat Info Co-PIC'
+                              : row.status === 'EMPTY' || row.status === 'DRAFT'
+                                ? 'Kelola Unit'
+                                : 'Tinjau & Revisi'}
+                          </span>
                         </button>
                       </div>
                     </td>

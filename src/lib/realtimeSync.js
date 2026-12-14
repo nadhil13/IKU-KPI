@@ -56,10 +56,12 @@ const inFlightPushKeys = new Set();
 const knownRemoteNotifIds = new Set();
 const knownRemoteOutboxIds = new Set();
 const recentPushedUnitEvidence = new Map();
+const recentClearedUnitDrafts = new Map();
 const lastSeenFormResetAt = new Map();
 let lastRemoteMeta = {};
 let lastDigestHash = '';
 const RECENT_EVIDENCE_GRACE_MS = 20000;
+const RECENT_CLEARED_DRAFT_GRACE_MS = 25000;
 const LOCAL_KPI_ENTRY_CACHE_PREFIXES = [
   'performa_kpi_bagian_abcd_v5:',
   'performa_kpi_notes_v1:',
@@ -83,6 +85,36 @@ export function clearLocalKpiEntryCachesForForm(formId = '') {
     }
   } catch {
     // Abaikan batas akses storage
+  }
+}
+
+function recordClearedUnitDraftSnapshot(kpiStore, user) {
+  if (!kpiStore || typeof kpiStore !== 'object' || !user || user.role === 'superadmin_prp') return;
+  const userEmail = String(user.email || '').trim().toLowerCase();
+  if (!userEmail) return;
+  const suffix = `:${userEmail}`;
+  const now = Date.now();
+  const expiresAt = now + RECENT_CLEARED_DRAFT_GRACE_MS;
+  const clearedKeys = Array.isArray(kpiStore._clearedDraftKeys) ? kpiStore._clearedDraftKeys : [];
+  clearedKeys.forEach((k) => {
+    const keyStr = String(k || '');
+    if (!keyStr.toLowerCase().endsWith(suffix)) return;
+    recentClearedUnitDrafts.set(keyStr, { clearedAt: now, expiresAt });
+  });
+  for (const [k, d] of Object.entries(kpiStore.drafts || {})) {
+    if (!k.toLowerCase().endsWith(suffix)) continue;
+    if (d && !d.clearedExplicitly) {
+      recentClearedUnitDrafts.delete(k);
+    }
+  }
+}
+
+function purgeExpiredRecentClearedDrafts() {
+  const now = Date.now();
+  for (const [k, entry] of recentClearedUnitDrafts.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      recentClearedUnitDrafts.delete(k);
+    }
   }
 }
 
@@ -544,6 +576,13 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
       };
 
       const hasPendingOrInFlightKpi = pendingStoreKeys.has('prp_kpi_distribution_v1') || inFlightPushKeys.has('prp_kpi_distribution_v1');
+      const localClearedKeys = Array.isArray(localVal._clearedDraftKeys)
+        ? localVal._clearedDraftKeys.filter((k) => String(k || '').toLowerCase().endsWith(suffix))
+        : [];
+      const localClearedSet = new Set(localClearedKeys.map((k) => String(k).toLowerCase()));
+      const localClearedTs = (localVal._clearedDraftTimestamps && typeof localVal._clearedDraftTimestamps === 'object')
+        ? localVal._clearedDraftTimestamps
+        : {};
       if (hasPendingOrInFlightKpi) {
         for (const [k, locSub] of Object.entries(localVal.submissions || {})) {
           if (!k.toLowerCase().endsWith(suffix) || !locSub) continue;
@@ -557,8 +596,19 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
           }
         }
 
+        // Hapus draf remote yang sudah dikosongkan di lokal selama push belum selesai
+        for (const remKey of Object.keys(nextDrafts)) {
+          if (!localClearedSet.has(remKey.toLowerCase())) continue;
+          const remDraftTime = Date.parse(nextDrafts[remKey]?.updatedAt || '') || 0;
+          const clearedAt = Number(localClearedTs[remKey]) || Date.now();
+          if (clearedAt >= remDraftTime) {
+            delete nextDrafts[remKey];
+          }
+        }
+
         for (const [k, locDraft] of Object.entries(localVal.drafts || {})) {
           if (!k.toLowerCase().endsWith(suffix) || !locDraft) continue;
+          if (localClearedSet.has(k.toLowerCase())) continue;
           const resetMs = getEntryFormResetMs(k);
           const locTime = Date.parse(locDraft.updatedAt || '') || 0;
           if (resetMs > 0 && locTime <= resetMs) continue;
@@ -581,6 +631,22 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
           nextEvidence[k] = validLocEv;
         }
       } else {
+        // Jendela pelindung pasca-pengosongan draf: cegah SSE/bootstrap basi membangkitkan kembali draf yang baru dikosongkan
+        purgeExpiredRecentClearedDrafts();
+        for (const [k, entry] of recentClearedUnitDrafts.entries()) {
+          if (!k.toLowerCase().endsWith(suffix)) continue;
+          const remDraft = nextDrafts[k];
+          if (!remDraft) {
+            recentClearedUnitDrafts.delete(k);
+          } else {
+            const remDraftTime = Date.parse(remDraft.updatedAt || '') || 0;
+            if (entry.clearedAt >= remDraftTime) {
+              delete nextDrafts[k];
+            } else {
+              recentClearedUnitDrafts.delete(k);
+            }
+          }
+        }
         // Jendela pelindung pasca-push bukti: cegah SSE/bootstrap lama dari /evidence/upload menimpa kartu bukti yang baru saja didorong
         purgeExpiredRecentEvidence();
         for (const [k, entry] of recentPushedUnitEvidence.entries()) {
@@ -607,6 +673,9 @@ function mergeRemoteStoreWithLocal(key, remoteVal, { sourceRole = '' } = {}) {
         drafts: nextDrafts,
         submissions: nextSubmissions,
         evidence: nextEvidence,
+        ...(hasPendingOrInFlightKpi && localClearedKeys.length > 0
+          ? { _clearedDraftKeys: localClearedKeys, _clearedDraftTimestamps: localClearedTs }
+          : {}),
       };
     }
   } catch {
@@ -641,8 +710,7 @@ function applyRemoteStoresToLocal(
       const incomingVersion = Number(remoteMeta?.[key]?.version);
       const knownVersion = Number(lastRemoteMeta?.[key]?.version);
       if (
-        !isFullBootstrap
-        && Number.isFinite(incomingVersion)
+        Number.isFinite(incomingVersion)
         && incomingVersion > 0
         && Number.isFinite(knownVersion)
         && knownVersion > 0
@@ -1284,9 +1352,10 @@ export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } 
         );
         for (const [mk, mv] of Object.entries(incomingMeta)) {
           if (mk === 'prp_kpi_distribution_v1' && adminDeferringKpi) continue;
+          if (pendingStoreKeys.has(mk) || inFlightPushKeys.has(mk)) continue;
           const prevV = Number(mergedMeta[mk]?.version) || 0;
           const nextV = Number(mv?.version) || 0;
-          if (force || nextV >= prevV) {
+          if (nextV >= prevV) {
             mergedMeta[mk] = mv;
           }
         }
@@ -1740,9 +1809,19 @@ async function runSingleFlush({ keepalive = false } = {}) {
       }
       if (storesPayload.prp_kpi_distribution_v1 && user.role !== 'superadmin_prp') {
         recordPushedUnitEvidenceSnapshot(storesPayload.prp_kpi_distribution_v1, user);
+        recordClearedUnitDraftSnapshot(storesPayload.prp_kpi_distribution_v1, user);
+      }
+      if (typeof data.digestHash === 'string' && data.digestHash.trim()) {
+        lastDigestHash = data.digestHash.trim();
       }
       if (data.meta && typeof data.meta === 'object') {
-        lastRemoteMeta = { ...lastRemoteMeta, ...data.meta };
+        const mergedAfterPush = { ...lastRemoteMeta };
+        for (const [mk, mv] of Object.entries(data.meta)) {
+          const prevV = Number(mergedAfterPush[mk]?.version) || 0;
+          const nextV = Number(mv?.version) || 0;
+          if (nextV >= prevV) mergedAfterPush[mk] = mv;
+        }
+        lastRemoteMeta = mergedAfterPush;
       }
       for (const pushedKey of Object.keys(storesPayload)) {
         const curRaw = readStoreRaw(pushedKey);
@@ -2046,8 +2125,8 @@ export function doesBroadcastTargetUserClient(broadcast, user) {
   const senderEmail = String(broadcast.senderEmail || '').trim().toLowerCase();
   if (broadcast.targetType === 'ALL') {
     // Banner siaran "Semua Akun" ditujukan untuk penerima (Unit Kerja & SPI),
-    // bukan menampilkan banner peringatan kepada Admin pengirim.
-    return user.role !== 'superadmin_prp' && (!senderEmail || userEmail !== senderEmail);
+    // bukan menampilkan banner peringatan kepada Admin pengirim atau Pimpinan view-only.
+    return user.role !== 'superadmin_prp' && user.role !== 'pimpinan' && (!senderEmail || userEmail !== senderEmail);
   }
   if (broadcast.targetType === 'ROLE') {
     const tRole = String(broadcast.targetValue || '').trim().toLowerCase();
@@ -2287,6 +2366,43 @@ export async function fetchActiveBroadcastsViaBackend() {
     // Fallback cache lokal
   }
   return readLocalBroadcastsCache();
+}
+
+export async function stopAllRealtimeBroadcasts(user) {
+  if (!user || user.role !== 'superadmin_prp') {
+    throw new Error('Hanya Admin yang dapat menghentikan semua siaran aktif.');
+  }
+  broadcastFetchSeq += 1;
+  const token = getAccessToken();
+  const currentLocal = readLocalBroadcastsCache();
+  if (token && typeof fetch === 'function') {
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(15000)
+      : undefined;
+    const res = await fetch(apiUrl('/api/v1/broadcasts/deactivate-all'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Tab-Isolated': '1',
+      },
+      ...(signal ? { signal } : {}),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : {};
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || `Gagal menghentikan semua siaran di server pusat (HTTP ${res.status}).`);
+    }
+    const stoppedIds = Array.isArray(data.stoppedIds) ? data.stoppedIds : [];
+    stoppedIds.forEach((id) => recordStoppedBroadcastId(id));
+    if (Array.isArray(data.audit) && data.audit.length > 0) {
+      applyRemoteStoresToLocal({}, null, data.audit);
+    }
+    saveLocalBroadcastsCache([], true);
+    return { count: Number(data.stoppedCount || stoppedIds.length) };
+  }
+  currentLocal.forEach((b) => { if (b?.id) recordStoppedBroadcastId(b.id); });
+  saveLocalBroadcastsCache([], true);
+  return { count: currentLocal.length };
 }
 
 export async function stopRealtimeBroadcast(broadcastId, user) {

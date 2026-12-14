@@ -121,6 +121,8 @@ export default function Login() {
   );
 
   const [email, setEmail] = useState(() => defaultAccount?.email || 'admin@itpln.ac.id');
+  const [emailSyncNonce, setEmailSyncNonce] = useState(0);
+  const [manualEmailEditable, setManualEmailEditable] = useState(false);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -136,6 +138,8 @@ export default function Login() {
   const passwordInputRef = useRef(null);
   const errorAlertRef = useRef(null);
   const isInitialUnitSwitchRef = useRef(true);
+  const lastSelectedUnitEmailRef = useRef(defaultAccount?.email || 'admin@itpln.ac.id');
+  const userEditingEmailRef = useRef(false);
 
   const matchedByEmail = unitAccounts.find(
     (acc) => acc.email.toLowerCase() === email.trim().toLowerCase(),
@@ -144,9 +148,31 @@ export default function Login() {
   const selectedUnitKey = matchedByEmail?.email || '__custom__';
 
   const handleSelectUnitWorkAccount = (targetEmail) => {
+    if (targetEmail === '__custom__') {
+      lastSelectedUnitEmailRef.current = '';
+      userEditingEmailRef.current = true;
+      setManualEmailEditable(true);
+      setEmail('');
+      setEmailSyncNonce((n) => n + 1);
+      setErrorMessage('');
+      setLoginToast(null);
+      setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
+      clearRevokedNotice?.();
+      window.setTimeout(() => {
+        emailInputRef.current?.focus();
+      }, 0);
+      return;
+    }
     const found = unitAccounts.find((acc) => acc.email.toLowerCase() === targetEmail.toLowerCase());
     if (!found) return;
+    lastSelectedUnitEmailRef.current = found.email;
+    userEditingEmailRef.current = false;
+    setManualEmailEditable(false);
     setEmail(found.email);
+    setEmailSyncNonce((n) => n + 1);
+    if (emailInputRef.current) {
+      emailInputRef.current.value = found.email;
+    }
     setErrorMessage('');
     setLoginToast(null);
     setLockoutMeta({ remainingAttempts: null, retryAfterSec: 0 });
@@ -299,27 +325,61 @@ export default function Login() {
     });
   };
 
+  const isValidEmailShape = (rawValue) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(rawValue ?? '').trim());
+
   const isAutofillNoiseEmail = (rawValue) => {
     const trimmed = String(rawValue ?? '').trim();
-    return Boolean(trimmed && /\s/.test(trimmed) && !trimmed.includes('@'));
+    if (!trimmed) return false;
+    if (/\s/.test(trimmed) && !trimmed.includes('@')) return true;
+    return !isValidEmailShape(trimmed) && !userEditingEmailRef.current;
   };
 
-  // Penjaga sinkronisasi DOM pasca-mount dan perpindahan unit terhadap injeksi autofill browser non-email (mis. kata tersimpan)
+  const getAuthoritativeEmail = () => {
+    const fromState = String(email ?? '').trim();
+    if (isValidEmailShape(fromState)) return fromState;
+    const fromRef = String(lastSelectedUnitEmailRef.current ?? '').trim();
+    if (isValidEmailShape(fromRef)) return fromRef;
+    return defaultAccount?.email || 'admin@itpln.ac.id';
+  };
+
+  const enforceCleanDomEmail = () => {
+    const domEl = emailInputRef.current;
+    if (!domEl || userEditingEmailRef.current) return;
+    const domVal = String(domEl.value || '').trim();
+    const expected = getAuthoritativeEmail();
+    if (selectedUnitKey !== '__custom__' && expected && domVal !== expected) {
+      domEl.value = expected;
+      if (email !== expected) setEmail(expected);
+      return;
+    }
+    if (isAutofillNoiseEmail(domVal) && expected && isValidEmailShape(expected)) {
+      domEl.value = expected;
+      if (email !== expected) setEmail(expected);
+    }
+  };
+
+  const enforceCleanDomEmailRef = useRef(null);
+  useEffect(() => {
+    enforceCleanDomEmailRef.current = enforceCleanDomEmail;
+  });
+
+  // Sinkronkan ref otoritatif setiap kali email cocok dengan akun terdaftar
+  useEffect(() => {
+    if (matchedByEmail?.email) {
+      lastSelectedUnitEmailRef.current = matchedByEmail.email;
+    }
+  }, [matchedByEmail?.email]);
+
+  // Penjaga sinkronisasi DOM pasca-mount dan perpindahan unit terhadap injeksi autofill Chromium non-email
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    const enforceCleanDomEmail = () => {
-      const domEl = emailInputRef.current;
-      if (!domEl) return;
-      const domVal = String(domEl.value || '');
-      if (isAutofillNoiseEmail(domVal) && email && !isAutofillNoiseEmail(email)) {
-        domEl.value = email;
-      }
-    };
-    const timers = [120, 400, 900].map((ms) => window.setTimeout(enforceCleanDomEmail, ms));
+    const timers = [0, 80, 250, 600, 1200, 2500].map((ms) => window.setTimeout(() => {
+      enforceCleanDomEmailRef.current?.();
+    }, ms));
     return () => {
       timers.forEach((id) => window.clearTimeout(id));
     };
-  }, [email, selectedUnitKey]);
+  }, [email, selectedUnitKey, emailSyncNonce]);
 
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
@@ -328,9 +388,17 @@ export default function Login() {
 
     const rawDomEmail = String(emailInputRef.current?.value ?? '').trim();
     const fallbackStateEmail = String(email ?? '').trim();
-    const resolvedEmail = isAutofillNoiseEmail(rawDomEmail) && fallbackStateEmail && !isAutofillNoiseEmail(fallbackStateEmail)
-      ? fallbackStateEmail
-      : (rawDomEmail || fallbackStateEmail);
+    const authoritativeUnitEmail = String(lastSelectedUnitEmailRef.current ?? '').trim();
+    let resolvedEmail = rawDomEmail || fallbackStateEmail;
+    if (!isValidEmailShape(resolvedEmail)) {
+      if (isValidEmailShape(fallbackStateEmail)) {
+        resolvedEmail = fallbackStateEmail;
+      } else if (selectedUnitKey !== '__custom__' && isValidEmailShape(authoritativeUnitEmail)) {
+        resolvedEmail = authoritativeUnitEmail;
+      } else if (isAutofillNoiseEmail(resolvedEmail) && isValidEmailShape(authoritativeUnitEmail)) {
+        resolvedEmail = authoritativeUnitEmail;
+      }
+    }
     const resolvedPassword = String(passwordInputRef.current?.value ?? password ?? '');
     if (emailInputRef.current && emailInputRef.current.value !== resolvedEmail) {
       emailInputRef.current.value = resolvedEmail;
@@ -338,8 +406,10 @@ export default function Login() {
     if (resolvedEmail !== email) setEmail(resolvedEmail);
     if (resolvedPassword !== password) setPassword(resolvedPassword);
 
-    if (!resolvedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedEmail)) {
+    if (!resolvedEmail || !isValidEmailShape(resolvedEmail)) {
       surfaceLoginError('Format email unit kerja tidak valid. Gunakan alamat email resmi @itpln.ac.id.');
+      userEditingEmailRef.current = true;
+      setManualEmailEditable(true);
       emailInputRef.current?.focus();
       return;
     }
@@ -518,12 +588,22 @@ export default function Login() {
           color: #072534;
           background: #EDF3F6;
         }
+        @keyframes performaAutofillDetect {
+          from { opacity: 0.999; }
+          to { opacity: 1; }
+        }
         input:-webkit-autofill,
         input:-webkit-autofill:hover,
         input:-webkit-autofill:focus,
         input:-webkit-autofill:active {
           -webkit-box-shadow: 0 0 0 30px #ffffff inset !important;
           -webkit-text-fill-color: #072534 !important;
+        }
+        #email-input:-webkit-autofill,
+        #email-input:-webkit-autofill:hover,
+        #email-input:-webkit-autofill:focus {
+          animation-name: performaAutofillDetect;
+          animation-duration: 0.01s;
         }
         a.login-back-pill {
           display: inline-flex;
@@ -1191,7 +1271,7 @@ export default function Login() {
                 onChange={(e) => handleSelectUnitWorkAccount(e.target.value)}
                 style={{ minHeight: '44px', background: '#FFFFFF', fontSize: '0.83rem', fontWeight: 700 }}
               >
-                <option value="__custom__" disabled>
+                <option value="__custom__">
                   Input Email Manual...
                 </option>
                 {unitAccounts.map((acc) => (
@@ -1266,6 +1346,7 @@ export default function Login() {
                 </label>
                 <div className="corp-field-wrap">
                   <input
+                    key={`${selectedUnitKey}-${emailSyncNonce}`}
                     ref={emailInputRef}
                     id="email-input"
                     name="unit_login_identifier"
@@ -1274,26 +1355,55 @@ export default function Login() {
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
-                    autoComplete="one-time-code"
+                    autoComplete="off"
+                    readOnly={selectedUnitKey !== '__custom__' && !manualEmailEditable}
                     data-lpignore="true"
                     data-1p-ignore="true"
                     data-form-type="other"
-                    required
                     disabled={loading}
                     className="corp-input"
                     value={email}
+                    onPointerDown={() => {
+                      userEditingEmailRef.current = true;
+                      if (!manualEmailEditable) setManualEmailEditable(true);
+                    }}
+                    onKeyDown={() => {
+                      userEditingEmailRef.current = true;
+                      if (!manualEmailEditable) setManualEmailEditable(true);
+                    }}
+                    onPaste={() => {
+                      userEditingEmailRef.current = true;
+                      if (!manualEmailEditable) setManualEmailEditable(true);
+                    }}
+                    onAnimationStart={(e) => {
+                      if (e.animationName === 'performaAutofillDetect') {
+                        enforceCleanDomEmail();
+                      }
+                    }}
                     onFocus={() => setFocusedField('email')}
-                    onBlur={() => setFocusedField(null)}
+                    onBlur={() => {
+                      setFocusedField(null);
+                      userEditingEmailRef.current = false;
+                      if (matchedByEmail?.email) {
+                        setManualEmailEditable(false);
+                      }
+                    }}
                     onChange={(e) => {
                       const nextVal = e.target.value;
                       const nativeInputType = e.nativeEvent?.inputType;
                       const isLikelyBrowserAutofill = !nativeInputType
                         || nativeInputType === 'insertReplacementText'
+                        || !userEditingEmailRef.current
                         || (typeof document !== 'undefined' && document.activeElement !== emailInputRef.current);
-                      if (isAutofillNoiseEmail(nextVal) && isLikelyBrowserAutofill) {
+                      if (
+                        isLikelyBrowserAutofill
+                        && (!isValidEmailShape(nextVal) || isAutofillNoiseEmail(nextVal))
+                      ) {
+                        const cleanExpected = getAuthoritativeEmail();
                         if (emailInputRef.current) {
-                          emailInputRef.current.value = email;
+                          emailInputRef.current.value = cleanExpected;
                         }
+                        if (email !== cleanExpected) setEmail(cleanExpected);
                         return;
                       }
                       setEmail(nextVal);
@@ -1330,7 +1440,7 @@ export default function Login() {
                     id="pass-input"
                     name="unit_access_secret"
                     type={showPassword ? 'text' : 'password'}
-                    autoComplete="one-time-code"
+                    autoComplete="new-password"
                     data-lpignore="true"
                     data-1p-ignore="true"
                     data-form-type="other"
@@ -1339,10 +1449,21 @@ export default function Login() {
                     maxLength={256}
                     className="corp-input"
                     value={password}
-                    onFocus={() => setFocusedField('password')}
+                    onPointerDown={() => {
+                      userEditingEmailRef.current = false;
+                      if (selectedUnitKey !== '__custom__') setManualEmailEditable(false);
+                      enforceCleanDomEmail();
+                    }}
+                    onFocus={() => {
+                      setFocusedField('password');
+                      userEditingEmailRef.current = false;
+                      if (selectedUnitKey !== '__custom__') setManualEmailEditable(false);
+                      enforceCleanDomEmail();
+                    }}
                     onBlur={() => setFocusedField(null)}
                     onChange={(e) => {
                       setPassword(e.target.value);
+                      enforceCleanDomEmail();
                       if (errorMessage) setErrorMessage('');
                       if (revokedNotice) clearRevokedNotice?.();
                     }}

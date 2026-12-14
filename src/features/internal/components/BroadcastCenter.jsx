@@ -31,6 +31,7 @@ import {
   sendRealtimeBroadcast,
   acknowledgeRealtimeBroadcast,
   stopRealtimeBroadcast,
+  stopAllRealtimeBroadcasts,
   subscribeBroadcasts,
   dispatchEmailAuditViaBackend,
 } from '../../../lib/realtimeSync';
@@ -908,10 +909,48 @@ export function BroadcastComposerModal({ open, onClose }) {
           </form>
 
           <div style={{ borderTop: '1px solid #D8E4EA', paddingTop: '1rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.65rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.65rem' }}>
               <h3 style={{ margin: 0, fontFamily: 'Outfit, sans-serif', fontSize: '0.92rem', fontWeight: 800, color: '#072534' }}>
                 Daftar Siaran Aktif &amp; Status Konfirmasi Baca ({broadcasts.length})
               </h3>
+              {broadcasts.length > 0 && (
+                <button
+                  type="button"
+                  disabled={stoppingId === '__ALL__'}
+                  onClick={async () => {
+                    setStoppingId('__ALL__');
+                    try {
+                      const res = await stopAllRealtimeBroadcasts(currentUser);
+                      setBroadcasts([]);
+                      setConfirmStopId('');
+                      setFeedbackTone('ok');
+                      setFeedback(`Seluruh ${res?.count || broadcasts.length} siaran aktif berhasil dihentikan.`);
+                    } catch (err) {
+                      setFeedbackTone('error');
+                      setFeedback(err?.message || 'Gagal menghentikan semua siaran aktif.');
+                    } finally {
+                      setStoppingId('');
+                    }
+                  }}
+                  style={{
+                    minHeight: '38px',
+                    padding: '0.35rem 0.75rem',
+                    borderRadius: '6px',
+                    border: '1px solid #FCA5A5',
+                    background: '#FEF2F2',
+                    color: '#991B1B',
+                    fontSize: '0.73rem',
+                    fontWeight: 700,
+                    cursor: stoppingId === '__ALL__' ? 'wait' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                  }}
+                >
+                  <Trash2 size={13} />
+                  <span>{stoppingId === '__ALL__' ? 'Menghentikan...' : 'Hentikan Semua Siaran Aktif'}</span>
+                </button>
+              )}
             </div>
 
             {broadcasts.length === 0 ? (

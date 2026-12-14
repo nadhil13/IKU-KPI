@@ -239,13 +239,38 @@ export default function UserManual() {
     return <Navigate to="/internal/executive" replace />;
   }
 
-  const effectiveModule = isAdmin ? activeModule : 'unit';
+  // Modul 1 selalu merupakan Panduan Pengisian KPI (Unit Kerja & SPI) agar tampil pada Unit, SPI, dan Admin.
+  // Modul 2 menyesuaikan peran: Admin melihat Panduan Tata Kelola Admin (Seluruh Menu); SPI melihat Panduan Pemeriksaan & Rekap SPI.
+  const effectiveModule = isAdmin
+    ? (activeModule === 'admin' ? 'admin' : 'unit')
+    : isSpi
+      ? (activeModule === 'spi' ? 'spi' : 'unit')
+      : 'unit';
   const isShowingAdminModule = effectiveModule === 'admin';
+  const isShowingSpiModule = effectiveModule === 'spi';
   const roleLabel = isAdmin
     ? 'Admin'
     : isSpi
       ? 'Satuan Pengawasan Internal (SPI)'
       : `Unit Kerja (${(currentUser?.picCodes || []).join(', ') || currentUser?.unit || 'PIC'})`;
+
+  const activeGuides = isShowingAdminModule
+    ? ADMIN_MODULE_GUIDES
+    : isShowingSpiModule
+      ? SPI_EXTRA_GUIDES
+      : UNIT_MODULE_GUIDES;
+
+  const moduleHeading = isShowingAdminModule
+    ? 'Modul 2: Panduan Tata Kelola Admin (Seluruh Menu)'
+    : isShowingSpiModule
+      ? 'Modul 2: Panduan Audit & Rekapitulasi SPI'
+      : 'Modul 1: Panduan Pengisian KPI Unit Kerja';
+
+  const moduleDescription = isShowingAdminModule
+    ? 'Panduan lengkap seluruh menu tata kelola sistem PERFORMA ITPLN bagi Admin, mulai dari Dashboard Eksekutif, Desainer Tabel Dinamis multi-periode, Pusat Review & Pengesahan, Siaran Realtime, Manajemen Pengguna & Superadmin Tunggal, hingga Audit Trail.'
+    : isShowingSpiModule
+      ? 'Panduan khusus Auditor SPI untuk meninjau Rekapitulasi Seluruh Unit tervalidasi Admin, mencatat status pemeriksaan per indikator, mengunduh arsip ZIP eviden, serta mengisi Input Mandiri KPI SPI (D.6).'
+      : 'Panduan operasional pengisian KPI untuk Unit Kerja & SPI: memantau Dashboard Unit, mengisi nilai capaian sesuai PIC Utama, melampirkan bukti eviden (maks. 2 MB atau tautan Google Drive), mengirim & merevisi pengajuan, serta mengelola keamanan sesi profil.';
 
   return (
     <div ref={pageRef} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', paddingBottom: '2.5rem', color: '#072534' }}>
@@ -275,7 +300,7 @@ export default function UserManual() {
             }}
           >
             <BookOpen size={14} />
-            <span>DRAF PANDUAN PENGGUNAAN (2 MODUL) · {roleLabel}</span>
+            <span>{isAdmin || isSpi ? 'PANDUAN PENGGUNAAN (2 MODUL)' : 'PANDUAN PENGGUNAAN UNIT KERJA'} · {roleLabel}</span>
           </div>
           <h1
             style={{
@@ -287,12 +312,10 @@ export default function UserManual() {
               color: '#072534',
             }}
           >
-            {isShowingAdminModule ? 'Modul 1: Panduan Penggunaan Admin' : 'Modul 2: Panduan Penggunaan Unit Kerja'}
+            {moduleHeading}
           </h1>
           <p style={{ margin: '0.55rem 0 0', fontSize: '0.88rem', color: '#334155', maxWidth: '760px', lineHeight: 1.6 }}>
-            {isShowingAdminModule
-              ? 'Panduan lengkap seluruh menu tata kelola sistem PERFORMA ITPLN bagi Admin, mulai dari Dashboard Eksekutif, Desainer Tabel Dinamis multi-periode, Pusat Review & Pengesahan, Siaran Realtime, Manajemen Pengguna & Superadmin Tunggal, hingga Audit Trail.'
-              : 'Panduan operasional khusus unit kerja untuk memantau Dashboard Unit, mengisi Inputan KPI sesuai PIC Utama, melampirkan bukti eviden (maks. 2 MB atau tautan link dokumen), mengirim & merevisi pengajuan, serta mengelola profil akun.'}
+            {moduleDescription}
           </p>
         </div>
 
@@ -334,7 +357,7 @@ export default function UserManual() {
         </div>
       </header>
 
-      {/* Switcher 2 Modul (khusus Admin dapat meninjau Modul 1 Admin & Modul 2 Unit; Unit fokus pada Modul 2) */}
+      {/* Switcher Modul Panduan: Modul 1 (Pengisian KPI Unit) tampil untuk semua peran non-Pimpinan */}
       <section
         aria-label="Pemilih Modul Panduan Penggunaan"
         style={{
@@ -350,6 +373,17 @@ export default function UserManual() {
         }}
       >
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }} role="tablist" aria-label="Modul Panduan">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveModule === 'unit'}
+            onClick={() => setActiveModule('unit')}
+            className={effectiveModule === 'unit' ? 'ent-btn ent-btn-primary' : 'ent-btn'}
+            style={{ minHeight: '44px' }}
+          >
+            <FileText size={15} />
+            <span>Modul 1: Panduan Pengisian KPI (Unit Kerja)</span>
+          </button>
           {isAdmin && (
             <button
               type="button"
@@ -360,36 +394,38 @@ export default function UserManual() {
               style={{ minHeight: '44px' }}
             >
               <ShieldCheck size={15} />
-              <span>Modul 1: Panduan Admin (Seluruh Menu)</span>
+              <span>Modul 2: Panduan Admin (Seluruh Menu)</span>
             </button>
           )}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!isShowingAdminModule}
-            onClick={() => setActiveModule('unit')}
-            className={!isShowingAdminModule ? 'ent-btn ent-btn-primary' : 'ent-btn'}
-            style={{ minHeight: '44px' }}
-          >
-            <FileText size={15} />
-            <span>Modul 2: Panduan Unit (Menu Khusus Unit)</span>
-          </button>
+          {isSpi && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isShowingSpiModule}
+              onClick={() => setActiveModule('spi')}
+              className={isShowingSpiModule ? 'ent-btn ent-btn-primary' : 'ent-btn'}
+              style={{ minHeight: '44px' }}
+            >
+              <ShieldCheck size={15} />
+              <span>Modul 2: Panduan Audit &amp; Rekap SPI</span>
+            </button>
+          )}
         </div>
         <span style={{ fontSize: '0.75rem', color: '#475569', fontWeight: 600 }}>
-          Catatan: Akun Pimpinan / Rektorat (R, WR 1-4) tidak memerlukan panduan khusus karena langsung diarahkan ke Dashboard Eksekutif.
+          Catatan: Akun Pimpinan / Rektorat (R, WR 1-4) diarahkan langsung ke Dashboard Eksekutif (view-only).
         </span>
       </section>
 
       {/* Daftar Panduan Per Menu sesuai Modul Aktif */}
       <section
-        aria-label={isShowingAdminModule ? 'Daftar Panduan Menu Admin' : 'Daftar Panduan Menu Unit Kerja'}
+        aria-label={isShowingAdminModule ? 'Daftar Panduan Menu Admin' : isShowingSpiModule ? 'Daftar Panduan Audit SPI' : 'Daftar Panduan Pengisian KPI Unit Kerja'}
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))',
           gap: '1rem',
         }}
       >
-        {(isShowingAdminModule ? ADMIN_MODULE_GUIDES : [...UNIT_MODULE_GUIDES, ...(isSpi ? SPI_EXTRA_GUIDES : [])]).map((mod) => {
+        {activeGuides.map((mod) => {
           const IconComp = mod.icon || BookOpen;
           return (
             <article

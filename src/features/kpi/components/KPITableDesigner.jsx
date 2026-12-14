@@ -24,7 +24,7 @@ import {
   validateKpiSections, computeKpiItem, formatIndonesianNumber, buildKpiCellDirectory, itemRefPrefix,
   readMasterPicCatalog, normalizePicCode, normalizePicCodes, readKpiValidationRules, saveKpiValidationRules,
   computeKpiExcelRowMap, resolveItemPicRoles, getKpiAchievementMeta, clampInstitutionTotalScore,
-  formatPresetExcelFormula, toExcelFormulaExpr, remapFormulasOnStructureChange, renumberSectionItems,
+  formatPresetExcelFormula, toExcelFormulaExpr, remapFormulasOnStructureChange, remapDuplicatedFormulaExpr, renumberSectionItems,
 } from '../kpiSchema';
 import { compileFormula, describeKpiFormula, validateKpiFormula } from '../formulaEngine';
 import { downloadKpiExcelViaBackend } from '../../../lib/reportClient';
@@ -650,34 +650,77 @@ export default function KPITableDesigner() {
     }
   }, [currentUser?.email, notify, periodString, selectedPeriodMeta, tableConfig]);
 
-  const recordUndoPoint = useCallback((prevSectionsSnapshot, prevTableCfgSnapshot) => {
-    setUndoStack((stack) => [...stack.slice(-29), { sections: clone(prevSectionsSnapshot), tableConfig: clone(prevTableCfgSnapshot) }]);
+  const lastCellUndoRef = useRef({ key: '', at: 0 });
+
+  const recordUndoPoint = useCallback((prevSectionsSnapshot, prevTableCfgSnapshot, prevSimSnapshot = null) => {
+    lastCellUndoRef.current = { key: '', at: 0 };
+    setUndoStack((stack) => [
+      ...stack.slice(-29),
+      {
+        sections: clone(prevSectionsSnapshot),
+        tableConfig: clone(prevTableCfgSnapshot),
+        simValues: clone(prevSimSnapshot ?? simValues),
+      },
+    ]);
     setRedoStack([]);
-  }, []);
+  }, [simValues]);
+
+  const recordCellEditUndoPoint = useCallback((groupKey) => {
+    const now = Date.now();
+    const prev = lastCellUndoRef.current;
+    if (prev.key === groupKey && now - prev.at < 850) {
+      lastCellUndoRef.current = { key: groupKey, at: now };
+      return;
+    }
+    lastCellUndoRef.current = { key: groupKey, at: now };
+    setUndoStack((stack) => [
+      ...stack.slice(-29),
+      {
+        sections: clone(sections),
+        tableConfig: clone(tableConfig),
+        simValues: clone(simValues),
+      },
+    ]);
+    setRedoStack([]);
+  }, [sections, tableConfig, simValues]);
 
   const handleUndo = useCallback(() => {
     if (undoStack.length === 0) return;
     const prev = undoStack[undoStack.length - 1];
-    setRedoStack((stack) => [...stack.slice(-29), { sections: clone(sections), tableConfig: clone(tableConfig) }]);
+    lastCellUndoRef.current = { key: '', at: 0 };
+    setRedoStack((stack) => [
+      ...stack.slice(-29),
+      { sections: clone(sections), tableConfig: clone(tableConfig), simValues: clone(simValues) },
+    ]);
     setUndoStack((stack) => stack.slice(0, -1));
     hasUserEditedRef.current = true;
     setHasUnsavedChanges(true);
     setSections(prev.sections);
     setTableConfig(normalizeKpiTableConfig(prev.tableConfig));
+    if (prev.simValues && typeof prev.simValues === 'object') {
+      setSimValues(clone(prev.simValues));
+    }
     notify('Perubahan terakhir dibatalkan (Undo).');
-  }, [undoStack, sections, tableConfig, notify]);
+  }, [undoStack, sections, tableConfig, simValues, notify]);
 
   const handleRedo = useCallback(() => {
     if (redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1];
-    setUndoStack((stack) => [...stack.slice(-29), { sections: clone(sections), tableConfig: clone(tableConfig) }]);
+    lastCellUndoRef.current = { key: '', at: 0 };
+    setUndoStack((stack) => [
+      ...stack.slice(-29),
+      { sections: clone(sections), tableConfig: clone(tableConfig), simValues: clone(simValues) },
+    ]);
     setRedoStack((stack) => stack.slice(0, -1));
     hasUserEditedRef.current = true;
     setHasUnsavedChanges(true);
     setSections(next.sections);
     setTableConfig(normalizeKpiTableConfig(next.tableConfig));
+    if (next.simValues && typeof next.simValues === 'object') {
+      setSimValues(clone(next.simValues));
+    }
     notify('Perubahan dikembalikan (Redo).');
-  }, [redoStack, sections, tableConfig, notify]);
+  }, [redoStack, sections, tableConfig, simValues, notify]);
 
   useEffect(() => {
     const onShortcut = (event) => {
@@ -706,6 +749,7 @@ export default function KPITableDesigner() {
   };
 
   const handleColumnHeaderChange = (colLetter, rawValue) => {
+    recordCellEditUndoPoint(`colHeader:${colLetter}`);
     hasUserEditedRef.current = true;
     setHasUnsavedChanges(true);
     setTableConfig((prev) => ({
@@ -1040,27 +1084,42 @@ export default function KPITableDesigner() {
   };
 
   const duplicateSection = (si) => {
-    applySectionsMutation((current) => {
+    hasUserEditedRef.current = true;
+    setHasUnsavedChanges(true);
+    recordUndoPoint(sections, tableConfig);
+    setSections((current) => {
       const src = current[si];
       if (!src) return current;
       let number = current.length;
       let code;
       do { code = letters(number++).toUpperCase(); } while (current.some((section) => section.code === code));
+      const duplicatePairs = [];
       const copySec = {
         ...clone(src),
         code,
         title: `${src.title} (Salinan)`,
-        items: (src.items || []).map((it) => ({
-          ...clone(it),
-          id: createId(code),
-          subrows: (it.subrows || []).map((sr) => ({ ...clone(sr), key: createId('input') })),
-        })),
+        items: (src.items || []).map((it) => {
+          const newItemId = createId(code);
+          const subKeyPairs = [];
+          const nextSubrows = (it.subrows || []).map((sr) => {
+            const newSubKey = createId('input');
+            subKeyPairs.push([sr.key, newSubKey]);
+            return { ...clone(sr), key: newSubKey };
+          });
+          duplicatePairs.push({ sourceItemId: it.id, targetItemId: newItemId, subKeyPairs });
+          return {
+            ...clone(it),
+            id: newItemId,
+            subrows: nextSubrows,
+          };
+        }),
       };
       const next = [...current];
       next.splice(si + 1, 0, copySec);
-      return next;
+      const structureRemapped = remapFormulasOnStructureChange(current, next);
+      return remapDuplicatedFormulaExpr(current, structureRemapped, duplicatePairs);
     });
-    notify(`Perspektif ${normalized[si]?.code} berhasil diduplikasi.`);
+    notify(`Perspektif ${normalized[si]?.code} berhasil diduplikasi beserta penyesuaian koordinat rumusnya.`);
   };
 
   const moveItemToSection = (fromSi, ii, toSi) => {
@@ -1111,20 +1170,28 @@ export default function KPITableDesigner() {
     let starterSections;
     let starterTableConfig = normalizeKpiTableConfig(null);
     if (newPeriodModal.sourceMode === 'blank') {
-      starterSections = migrate([
-        {
-          code: 'A',
-          title: 'Perspektif Kinerja Utama',
-          totalWeight: 100,
-          isPenaltySection: false,
-          items: [{ ...blankItem('A', 1), bobot: 100, indikator: 'Indikator Kinerja Pertama' }],
-        },
-      ]);
+      const blankStruct = buildBlankKpiTableStructure();
+      starterSections = migrate(clone(blankStruct.sections));
+      starterTableConfig = normalizeKpiTableConfig(blankStruct.tableConfig);
     } else if (newPeriodModal.sourceMode === 'default') {
       starterSections = migrate(clone(KPI_SECTIONS_CONFIG));
     } else {
       const srcForm = getFormForPeriod(newPeriodModal.sourcePeriod, undefined, { fallbackToLatest: false });
-      starterSections = migrate(clone(srcForm?.sections?.length ? srcForm.sections : normalized));
+      const srcPeriodMeta = periodsList.find(
+        (p) => String(p.id || '') === String(newPeriodModal.sourcePeriod || '')
+          || String(p.year || '') === String(newPeriodModal.sourcePeriod || ''),
+      );
+      const useDefaultFallback = !srcForm?.sections?.length
+        && (
+          srcPeriodMeta?.tableTemplate === 'default'
+          || String(newPeriodModal.sourcePeriod || '').includes('2026')
+          || String(newPeriodModal.sourcePeriod || '').includes('2025')
+        );
+      starterSections = migrate(clone(
+        srcForm?.sections?.length
+          ? srcForm.sections
+          : (useDefaultFallback ? KPI_SECTIONS_CONFIG : normalized),
+      ));
       starterTableConfig = normalizeKpiTableConfig(srcForm?.tableConfig || tableConfig);
     }
 
@@ -1139,6 +1206,7 @@ export default function KPITableDesigner() {
     setSending(true);
     const snapshot = captureWorkflowMutationSnapshot();
     try {
+      const resolvedTemplateFlag = newPeriodModal.sourceMode === 'blank' ? 'blank' : 'default';
       syncPeriodMasterTable(starterSections, {
         period: cleanPeriod,
         periodId: cleanPeriod,
@@ -1147,6 +1215,9 @@ export default function KPITableDesigner() {
         openPeriod: Boolean(newPeriodModal.openImmediately),
         lockPreviousPeriods: Boolean(newPeriodModal.openImmediately),
         tableConfig: starterTableConfig,
+        tableTemplate: resolvedTemplateFlag,
+        skipNotification: !newPeriodModal.openImmediately,
+        allowIncompleteDraft: !newPeriodModal.openImmediately,
         note: `Pembuatan periode baru ${cleanLabel} (${newPeriodModal.sourceMode === 'blank' ? 'Tabel Kustom Kosong' : newPeriodModal.sourceMode === 'default' ? 'Templat Standar' : `Salin dari ${newPeriodModal.sourcePeriod}`})`,
       });
       if (getAccessToken()) {
@@ -1193,6 +1264,8 @@ export default function KPITableDesigner() {
   };
 
   const updateSection = (si, patch) => {
+    const fieldKey = Object.keys(patch || {}).sort().join(',');
+    recordCellEditUndoPoint(`sec:${si}:${fieldKey}`);
     hasUserEditedRef.current = true;
     setHasUnsavedChanges(true);
     setSections((current) => current.map((section, index) => (
@@ -1208,6 +1281,8 @@ export default function KPITableDesigner() {
     }
   };
   const updateItem = (si, ii, patch) => {
+    const fieldKey = Object.keys(patch || {}).sort().join(',');
+    recordCellEditUndoPoint(`item:${si}:${ii}:${fieldKey}`);
     hasUserEditedRef.current = true;
     setHasUnsavedChanges(true);
     setSections((current) => current.map((section, sIdx) => (
@@ -1217,6 +1292,8 @@ export default function KPITableDesigner() {
     )));
   };
   const patchItemById = (id, patch) => {
+    const fieldKey = Object.keys(patch || {}).sort().join(',');
+    recordCellEditUndoPoint(`itemId:${id}:${fieldKey}`);
     hasUserEditedRef.current = true;
     setHasUnsavedChanges(true);
     setSections((current) => current.map((section) => ({
@@ -1227,6 +1304,24 @@ export default function KPITableDesigner() {
   const editSubs = (si, ii, transform) => editItems(si, (items) => items.map((item, index) => (
     index === ii ? { ...item, subrows: transform(item.subrows) } : item
   )));
+  const updateSubInline = (si, ii, subi, patch) => {
+    const fieldKey = Object.keys(patch || {}).sort().join(',');
+    recordCellEditUndoPoint(`sub:${si}:${ii}:${subi}:${fieldKey}`);
+    hasUserEditedRef.current = true;
+    setHasUnsavedChanges(true);
+    setSections((current) => current.map((section, sIdx) => (
+      sIdx === si
+        ? {
+            ...section,
+            items: section.items.map((item, iIdx) => (
+              iIdx === ii
+                ? { ...item, subrows: item.subrows.map((entry, idx) => (idx === subi ? { ...entry, ...patch } : entry)) }
+                : item
+            )),
+          }
+        : section
+    )));
+  };
 
   const setItemPrimaryPic = (item, rawPrimaryCode) => {
     const nextPrimary = normalizePicCode(rawPrimaryCode);
@@ -1277,27 +1372,54 @@ export default function KPITableDesigner() {
   const insertRow = (si, ii, duplicate = false, position = 'below') => {
     let addedId = null;
     const secCode = normalized[si]?.code || 'A';
-    editItems(
-      si,
-      (items, section) => {
+    hasUserEditedRef.current = true;
+    setHasUnsavedChanges(true);
+    recordUndoPoint(sections, tableConfig);
+    setSections((current) => {
+      const duplicatePairs = [];
+      const rawNext = current.map((section, index) => {
+        if (index !== si) return section;
+        const items = section.items;
         const no = String(nextNumber(items));
-        const item = duplicate ? {
-          ...clone(items[ii]),
-          id: createId(section.code),
-          no,
-          excelNo: no,
-          hideExcelNo: false,
-          subrows: items[ii].subrows.map((sub) => ({ ...sub, key: createId('input') })),
-        } : blankItem(section.code, no);
+        let item;
+        if (duplicate && items[ii]) {
+          const srcItem = items[ii];
+          const newItemId = createId(section.code);
+          const subKeyPairs = [];
+          const nextSubrows = srcItem.subrows.map((sub) => {
+            const newSubKey = createId('input');
+            subKeyPairs.push([sub.key, newSubKey]);
+            return { ...sub, key: newSubKey };
+          });
+          duplicatePairs.push({ sourceItemId: srcItem.id, targetItemId: newItemId, subKeyPairs });
+          item = {
+            ...clone(srcItem),
+            id: newItemId,
+            no,
+            excelNo: no,
+            hideExcelNo: false,
+            subrows: nextSubrows,
+          };
+        } else {
+          item = blankItem(section.code, no);
+        }
         delete item.hideIndikatorCell;
         addedId = item.id;
         const result = [...items];
         const insertAt = position === 'above' ? Math.max(0, ii) : ii + 1;
         result.splice(insertAt, 0, item);
-        return renumberSectionItems(result);
-      },
-      `Baris indikator baru (${position === 'above' ? 'sisip di atas' : 'sisip di bawah'}) pada Perspektif ${secCode} berhasil disisipkan dan penomoran diurutkan ulang.`,
-    );
+        return { ...section, items: renumberSectionItems(result) };
+      });
+      const structureRemapped = remapFormulasOnStructureChange(current, rawNext);
+      return duplicatePairs.length > 0
+        ? remapDuplicatedFormulaExpr(current, structureRemapped, duplicatePairs)
+        : structureRemapped;
+    });
+    window.queueMicrotask(() => notify(
+      duplicate
+        ? `Baris indikator pada Perspektif ${secCode} berhasil diduplikasi beserta penyesuaian koordinat rumusnya.`
+        : `Baris indikator baru (${position === 'above' ? 'sisip di atas' : 'sisip di bawah'}) pada Perspektif ${secCode} berhasil disisipkan dan penomoran diurutkan ulang.`,
+    ));
     if (addedId) setSelectedId(addedId);
   };
 
@@ -1457,6 +1579,12 @@ export default function KPITableDesigner() {
       setTableConfig(normalizeKpiTableConfig(periodDraft.tableConfig || null));
       setHasUnsavedChanges(true);
       notify(`Draft rancangan tabel periode ${displayLabel} dimuat ke editor.`);
+    } else if (matchedPeriodMeta?.tableTemplate === 'default') {
+      const defaultInit = migrate(clone(KPI_SECTIONS_CONFIG));
+      setSections(defaultInit);
+      setTableConfig(normalizeKpiTableConfig(null));
+      setHasUnsavedChanges(true);
+      notify(`Periode baru ${displayLabel} dimuat dengan Template Default (${defaultInit.reduce((acc, s) => acc + s.items.length, 0)} indikator). Tekan "Sinkronkan Master Tabel" atau "Buka & Kirim" setelah selesai.`);
     } else if (matchedPeriodMeta?.tableTemplate === 'blank' || matchedPeriodMeta?.status === 'Draft') {
       const blankInit = buildBlankKpiTableStructure();
       setSections(blankInit.sections);
@@ -2171,8 +2299,15 @@ export default function KPITableDesigner() {
 
       {showPreview ? (
         <div className="designer-preview sheet-shell">
-          <p className="designer-sim-banner">PRATINJAU SAJA: menampilkan struktur tabel beserta kolom PIC dan bukti per baris tanpa mengubah data unit kerja.</p>
-          <KPIDataEntrySheet sectionsOverride={normalized} tableConfigOverride={tableConfig} persist={false} readOnly />
+          <p className="designer-sim-banner">PRATINJAU SAJA ({selectedPeriodDisplayName}{selectedPeriodMeta?.status ? ` · ${selectedPeriodMeta.status === 'Draft' ? 'Draft (Belum Aktif)' : selectedPeriodMeta.status === 'Active' ? 'Aktif' : 'Arsip'}` : ''}): menampilkan struktur tabel beserta kolom PIC dan bukti per baris tanpa mengubah data unit kerja.</p>
+          <KPIDataEntrySheet
+            period={periodString}
+            periodStatusOverride={selectedPeriodMeta}
+            sectionsOverride={normalized}
+            tableConfigOverride={tableConfig}
+            persist={false}
+            readOnly
+          />
         </div>
       ) : (
         <div className={`designer-layout ${showPanel ? 'with-panel' : ''}`}>
@@ -2738,7 +2873,7 @@ export default function KPITableDesigner() {
 
                         return item.subrows.map((sub, subi) => {
                           const subExcelRow = itemExcelMeta.subRows[subi] || (itemStartRow + subi);
-                          const patchSub = (patch) => editSubs(si, ii, (subs) => subs.map((entry, index) => (index === subi ? { ...entry, ...patch } : entry)));
+                          const patchSub = (patch) => updateSubInline(si, ii, subi, patch);
                           const iRef = `${prefix}_I${subi + 1}`;
                           const excelERef = `E${subExcelRow}`;
                           const excelFRef = `F${itemStartRow}`;
@@ -3052,7 +3187,10 @@ export default function KPITableDesigner() {
                                   value={simValues[sub.key]}
                                   placeholder={sub.placeholder && sub.placeholder !== '0' ? sub.placeholder : 'Isi angka'}
                                   onFocus={() => setActiveCellCoord(excelERef)}
-                                  onChange={(value) => setSimValues((current) => ({ ...current, [sub.key]: value }))}
+                                  onChange={(value) => {
+                                    recordCellEditUndoPoint(`sim:${sub.key}`);
+                                    setSimValues((current) => ({ ...current, [sub.key]: value }));
+                                  }}
                                 />
                                 {result?.parsedSubs?.[subi]?.isInvalid && (
                                   <div role="alert" className="sim-error-hint">
@@ -3492,6 +3630,7 @@ export default function KPITableDesigner() {
                           confirmLabel: 'Ya, Pulihkan Snapshot',
                           danger: false,
                           onConfirm: () => {
+                            recordUndoPoint(sections, tableConfig);
                             const restored = migrate(clone(snapshot.sections));
                             hasUserEditedRef.current = true;
                             setHasUnsavedChanges(true);

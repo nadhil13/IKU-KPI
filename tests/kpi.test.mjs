@@ -22,6 +22,7 @@ const {
   formatPresetExcelFormula,
   renumberSectionItems,
   remapFormulasOnStructureChange,
+  remapDuplicatedFormulaExpr,
 } = await import(schemaUrl);
 
 test('validasi bobot akurat: Σ baris per bagian, total 100, tanpa noise float', () => {
@@ -42,6 +43,7 @@ test('validasi bobot akurat: Σ baris per bagian, total 100, tanpa noise float',
   assert.ok(!issues.some((i) => i.sectionCode === 'B' && /bobot/.test(i.message)));
 });
 const apiConfigUrl = new URL('../src/lib/apiConfig.js', import.meta.url).href;
+const reportClientUrl = new URL('../src/lib/reportClient.js', import.meta.url).href;
 const storeSource = (await readFile(new URL('../src/features/kpi/kpiWorkflowStore.js', import.meta.url), 'utf8'))
   .replace("import { MOCK_ACCOUNTS } from '../auth/authAccounts';", `const MOCK_ACCOUNTS = [
     {email:'one@test.id',name:'Satu',role:'kpi_only'},
@@ -49,6 +51,7 @@ const storeSource = (await readFile(new URL('../src/features/kpi/kpiWorkflowStor
     {email:'ppa@itpln.ac.id',name:'Operator PPA',unit:'Pusat Pelayanan Akademik (PPA)',role:'kpi_only',picCodes:['PPA']},
     {email:'bakt@itpln.ac.id',name:'Operator BAKT',unit:'Biro Akuntansi (BAKT)',role:'kpi_only',picCodes:['BAKT']}];`)
   .replace(/['"]\.\.\/\.\.\/lib\/apiConfig(?:\.js)?['"]/g, JSON.stringify(apiConfigUrl))
+  .replace(/['"]\.\.\/\.\.\/lib\/reportClient(?:\.js)?['"]/g, JSON.stringify(reportClientUrl))
   .replace(/['"]\.\.\/\.\.\/lib\/scopedStorage(?:\.js)?['"]/g, JSON.stringify(scopedStorageUrl))
   .replace("'./kpiSchema'", JSON.stringify(schemaUrl));
 const store = await import(`data:text/javascript;base64,${Buffer.from(storeSource).toString('base64')}`);
@@ -150,7 +153,7 @@ test('otorisasi PIC ketat per baris, bukti berkas/tautan per baris, keterangan, 
     indicatorId: 'A_1a',
     kind: 'link',
     label: 'Bukti salah kamar',
-    url: 'https://drive.google.com/file/d/ppa',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2ppa1/view',
   }), /milik PIC lain/i);
 
   // Bukti wajib dilampirkan pada tiap baris PIC sebelum submit ke sistem pusat.
@@ -188,7 +191,7 @@ test('otorisasi PIC ketat per baris, bukti berkas/tautan per baris, keterangan, 
     indicatorId: 'A_1a',
     kind: 'link',
     label: 'SK Rektor Penetapan Mahasiswa Baru',
-    url: 'https://drive.google.com/file/d/sk-maba-2026/view',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74SkMaba26/view',
   });
   assert.equal(evLink.kind, 'link');
   const subPpa = store.submitUnitKpi(form.id, userPpa, { maba_real: '1600' }, { notes: { A_1a: 'Gelombang 1 s.d. 3 terverifikasi' } });
@@ -315,7 +318,7 @@ test('sinkronisasi master tabel lintas periode menjaga keutuhan data historis, o
     indicatorId: 'B_1a',
     kind: 'link',
     label: 'Bukti Tracer 2026',
-    url: 'https://drive.google.com/file/d/tracer-2026/view',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74Tracer26/view',
   });
   store.submitUnitKpi(form2026.id, userPpa, { b_1a_val: '65' }, { notes: { B_1a: 'Target 2026 tercapai 100%' } });
 
@@ -454,7 +457,7 @@ test('Admin PRP dapat mengedit unit sebelum & sesudah kirim, revisi per kolom/un
     indicatorId: 'A_ppa_1',
     kind: 'link',
     label: 'SK Akreditasi Resmi',
-    url: 'https://drive.google.com/file/d/sk-akreditasi/view',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74Akred26/view',
   });
   store.submitUnitKpi(form.id, ppaUser, { a_ppa_val: '100' }, { notes: { A_ppa_1: 'Akreditasi unggul 100%' } });
   // Admin edit ulang nilai PPA sebelum approve dan memverifikasi bukti setelah submission
@@ -580,10 +583,10 @@ test('Admin PRP dapat meminta revisi gambar/bukti (NEEDS_REVISION + notif + emai
   const editedLinkEv = store.updateUnitEvidenceByAdmin(form.id, 'bakt@itpln.ac.id', prpAdmin, evId, {
     label: 'Tautan Arsip Drive BAKT',
     kind: 'link',
-    url: 'https://drive.google.com/file/d/kwitansi-resmi/view',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74Kwitansi/view',
   });
   assert.equal(editedLinkEv.kind, 'link');
-  assert.equal(editedLinkEv.url, 'https://drive.google.com/file/d/kwitansi-resmi/view');
+  assert.equal(editedLinkEv.url, 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74Kwitansi/view');
   assert.equal(editedLinkEv.dataUrl, '');
 
   const subHistory = store.readUnitSubmission(form.id, 'bakt@itpln.ac.id')?.history || [];
@@ -622,6 +625,7 @@ test('Reject bukti otomatis membuka NEEDS_REVISION, kirim ulang mempertahankan V
   const workflowDataUrl = toDataModule('src/features/kpi/kpiWorkflowStore.js', {
     "'../auth/authAccounts'": JSON.stringify(authUrl),
     "'../../lib/apiConfig'": JSON.stringify(apiConfigUrl),
+    "'../../lib/reportClient'": JSON.stringify(reportClientUrl),
     "'../../lib/scopedStorage.js'": JSON.stringify(scopedStorageUrl),
     "'../../lib/scopedStorage'": JSON.stringify(scopedStorageUrl),
     "'./kpiSchema'": JSON.stringify(schemaDataUrl),
@@ -1389,7 +1393,7 @@ test('Regresi Revisi C4 & C5: anti entri audit hantu APPROVED -> LOCKED saat wri
     indicatorId: 'A_5',
     kind: 'link',
     label: 'Laporan Kas BKU',
-    url: 'https://drive.google.com/file/d/bku-a5/view',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74BkuA5v26/view',
   });
   store.submitUnitKpi(form.id, bkuUser, { a_5_num: '89', a_5_den: '100' }, { notes: { A_5: 'Terpenuhi' } });
   store.reviewUnitEvidence(form.id, bkuUser.email, ev.id, 'VERIFIED', 'Sesuai', adminUser);
@@ -1552,7 +1556,7 @@ test('Regresi Batch 5 (#4 verifikasi massal 1 ringkasan tanpa self-notif, #5 res
       indicatorId: 'A_1a',
       kind: 'link',
       label: `eviden-uji-${i}`,
-      url: `https://drive.google.com/file/d/doc-${i}`,
+      url: `https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74Doc${i}v26/view`,
     });
   }
   store.submitUnitKpi(form.id, baktUser, { a1_v: '100' }, {});
@@ -1650,7 +1654,7 @@ test('Regresi Batch 6 (#1 ensureKpiFormForPeriod & listKpiPeriodsWithStatus, #7 
   assert.equal(unitForm?.id, provisionedForm.id, '#1: Unit BAKT wajib menemukan form PER-QA6 tanpa fallback ke arsip');
 
   // #7: Submit pertama & submit ulang menghasilkan dedupeKey unik dan kedua notifikasi tercatat
-  store.addUnitEvidence(provisionedForm.id, baktUser, { indicatorId: 'A_1a', kind: 'link', label: 'Bukti 1', url: 'https://drive.google.com/file/d/b6-1' });
+  store.addUnitEvidence(provisionedForm.id, baktUser, { indicatorId: 'A_1a', kind: 'link', label: 'Bukti 1', url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74B6Doc1v/view' });
   const sub1 = store.submitUnitKpi(provisionedForm.id, baktUser, { a1_v: '80' }, {});
   store.reviewUnitKpi(provisionedForm.id, baktUser.email, 'NEEDS_REVISION', 'Perbaiki nilai', adminUser);
   await new Promise((r) => setTimeout(r, 15));
@@ -1725,9 +1729,9 @@ test('Regresi Batch 7 (#1 guard lokal SPI & renbangExplicitlyLocked, #2 verifika
   const form = store.distributeKpiForm(sections, { period: '2026', actor: adminUser });
 
   // #2: Verifikasi Semua Bukti pada BPTI (A.1 + D.4) dan WBS (D.5) wajib mengubah status ke VERIFIED, menulis note/reviewedAt/verifiedAt/updatedAt, dan menghapus revisi bukti
-  const evA1 = store.addUnitEvidence(form.id, bptiUser, { indicatorId: 'A_1', kind: 'link', label: 'Bukti A.1 BPTI', url: 'https://drive.google.com/file/d/a1' });
-  const evD4 = store.addUnitEvidence(form.id, bptiUser, { indicatorId: 'D_4', kind: 'link', label: 'Bukti D.4 BPTI', url: 'https://drive.google.com/file/d/d4' });
-  const evD5 = store.addUnitEvidence(form.id, wbsUser, { indicatorId: 'D_5', kind: 'link', label: 'Bukti D.5 WBS', url: 'https://drive.google.com/file/d/d5' });
+  const evA1 = store.addUnitEvidence(form.id, bptiUser, { indicatorId: 'A_1', kind: 'link', label: 'Bukti A.1 BPTI', url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74BptiA1v/view' });
+  const evD4 = store.addUnitEvidence(form.id, bptiUser, { indicatorId: 'D_4', kind: 'link', label: 'Bukti D.4 BPTI', url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74BptiD4v/view' });
+  const evD5 = store.addUnitEvidence(form.id, wbsUser, { indicatorId: 'D_5', kind: 'link', label: 'Bukti D.5 WBS', url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74WbsD5v1/view' });
   store.submitUnitKpi(form.id, bptiUser, { a1_v: '85', d_4_val: '80' }, {});
   store.submitUnitKpi(form.id, wbsUser, { d_5_un: '1', d_5_tot: '4' }, {});
 
@@ -1809,7 +1813,7 @@ test('Regresi Batch 8 (#4 U2 progressPercent=0 saat rekap dikunci & SPI self-sub
       indicatorId: item.id,
       kind: 'link',
       label: `Bukti ${item.id}`,
-      url: 'https://drive.google.com/file/d/batch8-bakt/view',
+      url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74B8Bakt1/view',
     });
   });
   store.submitUnitKpi(form.id, baktUser, baktVals);
@@ -1991,13 +1995,13 @@ test('Persyaratan #3 & #6: Formula Engine (AVERAGE/COUNT/AND/OR/IFERROR/Unicode)
     indicatorId: 'UJI_1',
     kind: 'link',
     label: 'Dokumen Uji 1',
-    url: 'https://drive.google.com/file/d/uji-1',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74UjiDoc1/view',
   });
   store.addUnitEvidence(form2026.id, baktUser, {
     indicatorId: 'UJI_2',
     kind: 'link',
     label: 'Dokumen Uji 2',
-    url: 'https://drive.google.com/file/d/uji-2',
+    url: 'https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74UjiDoc2/view',
   });
   store.submitUnitKpi(form2026.id, baktUser, { uji_1_v1: '95', uji_2_v1: '80', uji_2_v2: '100' });
 
@@ -2377,4 +2381,139 @@ test('Regresi Batch 14 (#4b nama periode pada banner distribusi & #4d konsolidas
     'Persetujuan setelah Verifikasi Semua Bukti wajib mengonsolidasikan notifikasi PIC menjadi tepat 1 (bukan dobel +2)',
   );
   assert.ok(notifsForPicAfterApprove[0].title.includes('Disahkan Admin'));
+});
+
+test('Regresi Batch 15 (#2 clearUnitKpiDraft, #4a tableTemplate, #4b remapDuplicatedFormulaExpr, #6 COPIC_ONLY, #11 dedupe sync, #12 Drive ID validation)', async () => {
+  memory.clear();
+  const { verifyEvidenceLinkLocally } = await import(reportClientUrl);
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin', role: 'superadmin_prp', status: 'Aktif' };
+  const ppaUser = { email: 'ppa@itpln.ac.id', name: 'PPA', unit: 'PPA', role: 'kpi_only', status: 'Aktif', picCodes: ['PPA'] };
+  const bkmUser = { email: 'bkm@itpln.ac.id', name: 'BKM', unit: 'BKM', role: 'kpi_only', status: 'Aktif', picCodes: ['BKM'] };
+  localStorage.setItem('prp_users', JSON.stringify([adminUser, ppaUser, bkmUser]));
+
+  // #4b: Duplikat bagian wajib menggeser rumus custom (E3/G3 -> E5/G5) sehingga simulasi kosong berskor 0
+  const origSections = [
+    {
+      code: 'A',
+      title: 'Perspektif Asli',
+      totalWeight: 100,
+      items: [
+        {
+          id: 'A_ORIG_1',
+          no: '1',
+          indikator: 'Indikator Asli',
+          primaryPic: 'PPA',
+          coPics: ['BKM'],
+          pics: ['PPA', 'BKM'],
+          bobot: 100,
+          targetNum: 100,
+          satuan: '%',
+          calcType: 'custom',
+          formulaExpr: 'E3/G3*100',
+          subrows: [{ key: 'orig_sub_1', label: 'Realisasi' }],
+        },
+      ],
+    },
+  ];
+  const dupSections = [
+    ...origSections,
+    {
+      code: 'B',
+      title: 'Perspektif Asli (Salinan)',
+      totalWeight: 100,
+      items: [
+        {
+          id: 'B_DUP_1',
+          no: '1',
+          indikator: 'Indikator Asli',
+          primaryPic: 'PPA',
+          coPics: ['BKM'],
+          pics: ['PPA', 'BKM'],
+          bobot: 100,
+          targetNum: 100,
+          satuan: '%',
+          calcType: 'custom',
+          formulaExpr: 'E3/G3*100',
+          subrows: [{ key: 'dup_sub_1', label: 'Realisasi' }],
+        },
+      ],
+    },
+  ];
+  const shifted = remapDuplicatedFormulaExpr(origSections, dupSections, [
+    { sourceItemId: 'A_ORIG_1', targetItemId: 'B_DUP_1', subKeyPairs: [['orig_sub_1', 'dup_sub_1']] },
+  ]);
+  assert.equal(shifted[0].items[0].formulaExpr, 'E3/G3*100', 'Rumus bagian asli tetap menunjuk E3/G3');
+  assert.equal(shifted[1].items[0].formulaExpr, 'E5/G5*100', 'Rumus bagian hasil duplikat wajib bergeser ke baris barunya E5/G5');
+  const dupComputed = computeKpiItem(shifted[1].items[0], { orig_sub_1: '20' }, false, shifted);
+  assert.equal(dupComputed.weightedScore, null, 'Simulasi kosong pada bagian duplikat tidak boleh mewarisi skor 20 dari baris asal');
+
+  // #4a + #11: Periode Draft dari template mempertahankan tableTemplate='default' dan tidak memicu notifikasi ALL ganda
+  store.syncPeriodMasterTable(origSections, {
+    period: 'PER-QA15-TPL',
+    periodId: 'PER-QA15-TPL',
+    periodLabel: 'Periode Template QA15',
+    actor: adminUser,
+    openPeriod: false,
+    tableTemplate: 'default',
+    skipNotification: true,
+  });
+  const periodsMeta = store.listKpiPeriodsWithStatus();
+  const tplPeriod = periodsMeta.find((p) => p.id === 'PER-QA15-TPL');
+  assert.ok(tplPeriod, 'Periode Draft template wajib tercatat');
+  assert.equal(tplPeriod.tableTemplate, 'default', 'tableTemplate wajib dipertahankan di listKpiPeriodsWithStatus');
+  const notifsAfterDraft = JSON.parse(memory.get('prp_notifications_v1') || '[]');
+  assert.equal(notifsAfterDraft.length, 0, 'Pembuatan Draft periode tidak boleh mengirim notifikasi Sinkronisasi ke unit');
+
+  // #11: Sinkronisasi aktif diikuti Distribusi periode sama hanya menyisakan 1 notifikasi STRUCTURE_SYNC
+  store.syncPeriodMasterTable(origSections, {
+    period: 'PER-QA15-TPL',
+    periodId: 'PER-QA15-TPL',
+    periodLabel: 'Periode Template QA15',
+    actor: adminUser,
+    openPeriod: true,
+    tableTemplate: 'default',
+  });
+  const activeForm = store.distributeKpiForm(origSections, {
+    period: 'PER-QA15-TPL',
+    periodId: 'PER-QA15-TPL',
+    periodLabel: 'Periode Template QA15',
+    actor: adminUser,
+  });
+  const syncNotifs = JSON.parse(memory.get('prp_notifications_v1') || '[]')
+    .filter((n) => n.kind === 'STRUCTURE_SYNC');
+  assert.equal(syncNotifs.length, 1, 'Sinkronisasi + Distribusi pada periode sama wajib terkonsolidasi menjadi 1 notifikasi');
+
+  // #6: Unit Co-PIC-only (BKM) pada papan terintegrasi wajib berstatus COPIC_ONLY (bukan BELUM_MENGISI)
+  const board = store.readIntegratedKpiBoard(activeForm.id);
+  const bkmStatus = board.unitStatuses.find((u) => u.email === 'bkm@itpln.ac.id');
+  assert.ok(bkmStatus, 'Unit BKM wajib ada di board unitStatuses');
+  assert.equal(bkmStatus.assignedCount, 0);
+  assert.equal(bkmStatus.coPicCount, 1);
+  assert.equal(bkmStatus.status, 'COPIC_ONLY');
+
+  // #2: clearUnitKpiDraft menghapus draf biasa + mencatat _clearedDraftTimestamps, dan pada NEEDS_REVISION menandai clearedExplicitly
+  store.saveUnitKpiDraft(activeForm.id, ppaUser, { values: { orig_sub_1: '85' }, notes: { A_ORIG_1: 'Catatan uji' } });
+  store.clearUnitKpiDraft(activeForm.id, ppaUser, { clearPendingEvidence: true });
+  const wfAfterClear = store.readKpiWorkflow();
+  assert.equal(wfAfterClear.drafts[`${activeForm.id}:ppa@itpln.ac.id`], undefined);
+  assert.ok((wfAfterClear._clearedDraftKeys || []).includes(`${activeForm.id}:ppa@itpln.ac.id`));
+  assert.ok(Number(wfAfterClear._clearedDraftTimestamps?.[`${activeForm.id}:ppa@itpln.ac.id`]) > 0);
+
+  // #12: Validasi tautan Google Drive (tolak ID palsu/pendek & domain spoof, terima ID resmi >=25 karakter)
+  assert.equal(verifyEvidenceLinkLocally('https://drive.google.com/file/d/fake123/view', 'link').valid, false);
+  assert.equal(verifyEvidenceLinkLocally('https://drive.google.com/file/d/aaaaaaaaaaaaaaaaaaaaaaaaaaa/view', 'link').valid, false);
+  assert.equal(verifyEvidenceLinkLocally('https://drive.google.com/file/d/dummy-placeholder-1234567890123/view', 'link').valid, false);
+  assert.equal(verifyEvidenceLinkLocally('https://drive.google.com.evil.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/view', 'link').provider, 'Tautan Penyimpanan Web');
+  const goodDrive = verifyEvidenceLinkLocally('https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/view', 'link');
+  assert.equal(goodDrive.valid, true);
+  assert.equal(goodDrive.driveIdValid, true);
+  assert.throws(
+    () => store.addUnitEvidence(activeForm.id, ppaUser, {
+      indicatorId: 'A_ORIG_1',
+      kind: 'link',
+      label: 'Drive Palsu',
+      url: 'https://drive.google.com/file/d/abc123/view',
+    }),
+    /ID Google Drive tidak valid/i,
+  );
 });

@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Database, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { readSystemConfig, saveSystemConfig, notifyAdminUpdated } from '../adminStore';
 import { writeScopedJson } from '../../../lib/scopedStorage';
 import {
+  bootstrapFromBackend,
   cancelPendingStorePush,
   fetchSystemDatabaseStatus,
   flushPendingStorePushNow,
+  getAccessToken,
   triggerDatabaseCheckpoint,
 } from '../../../lib/realtimeSync';
 
@@ -24,6 +26,8 @@ export default function SystemSettings() {
   const [dbStatus, setDbStatus] = useState({ loading: true, ok: false, connected: false });
   const [checkpointing, setCheckpointing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const isDirtyRef = useRef(false);
+  const savingRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -67,7 +71,18 @@ export default function SystemSettings() {
 
   useEffect(() => {
     const syncConfig = (event) => {
-      if (event?.type === 'storage' && event.key && event.key !== 'prp_system_config') return;
+      // Abaikan event storage lintas tab (mis. tab /login polling public/meta) saat sesi terisolasi aktif
+      if (event?.type === 'storage') {
+        if (getAccessToken()) return;
+        if (event.key && event.key !== 'prp_system_config') return;
+      }
+      if (event?.type === 'prp-admin-updated') {
+        const updatedKeys = event?.detail?.keys;
+        if (Array.isArray(updatedKeys) && updatedKeys.length > 0 && !updatedKeys.includes('prp_system_config')) {
+          return;
+        }
+      }
+      if (isDirtyRef.current || savingRef.current) return;
       setConfig({ minimumPasswordLength: 8, ...readSystemConfig() });
     };
     window.addEventListener('prp-admin-updated', syncConfig);
@@ -79,13 +94,14 @@ export default function SystemSettings() {
   }, []);
 
   const change = (field, value) => {
+    isDirtyRef.current = true;
     setConfig((previous) => ({ ...previous, [field]: value }));
     setFeedback({ type: '', text: '' });
   };
 
   const save = async (event) => {
     event.preventDefault();
-    if (saving) return;
+    if (saving || savingRef.current) return;
     const minimumPasswordLength = Number(config.minimumPasswordLength);
     if (
       !config.institutionName.trim() ||
@@ -111,20 +127,39 @@ export default function SystemSettings() {
     };
     const previous = { minimumPasswordLength: 8, ...readSystemConfig() };
     if (Object.keys(patch).every((key) => patch[key] === previous[key])) {
+      isDirtyRef.current = false;
       setFeedback({ type: 'info', text: 'Tidak ada perubahan parameter untuk disimpan.' });
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
-      const savedLocal = saveSystemConfig(patch, currentUser?.name || currentUser?.email || 'Admin');
-      setConfig({ minimumPasswordLength: 8, ...savedLocal });
-      const pushRes = await flushPendingStorePushNow();
+      const actorLabel = currentUser?.name || currentUser?.email || 'Admin';
+      let pushRes = null;
+      const maxAttempts = 3;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const savedLocal = saveSystemConfig(patch, actorLabel);
+        setConfig({ minimumPasswordLength: 8, ...savedLocal });
+        pushRes = await flushPendingStorePushNow();
+        if (!pushRes || pushRes.ok !== false || pushRes.outcome === 'noop') {
+          break;
+        }
+        const canRetry = (pushRes.outcome === 'conflict' || pushRes.outcome === 'retry' || pushRes.outcome === 'timeout')
+          && attempt < maxAttempts;
+        if (!canRetry) break;
+        if (pushRes.outcome === 'conflict') {
+          await bootstrapFromBackend({ force: true }).catch(() => undefined);
+        } else {
+          await new Promise((resolve) => window.setTimeout(resolve, 450 * attempt));
+        }
+      }
       if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
         cancelPendingStorePush(['prp_system_config']);
         if (pushRes.outcome !== 'conflict') {
           writeScopedJson('prp_system_config', previous);
           notifyAdminUpdated({ localOnly: true, keys: ['prp_system_config'] });
         }
+        isDirtyRef.current = false;
         setConfig({ minimumPasswordLength: 8, ...readSystemConfig() });
         setFeedback({
           type: 'error',
@@ -132,6 +167,7 @@ export default function SystemSettings() {
         });
         return;
       }
+      isDirtyRef.current = false;
       setConfig({ minimumPasswordLength: 8, ...readSystemConfig() });
       fetchSystemDatabaseStatus().then((res) => {
         if (res) setDbStatus({ loading: false, ...res });
@@ -140,6 +176,7 @@ export default function SystemSettings() {
     } catch {
       setFeedback({ type: 'error', text: 'Penyimpanan gagal. Periksa ketersediaan penyimpanan peramban atau koneksi server.' });
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

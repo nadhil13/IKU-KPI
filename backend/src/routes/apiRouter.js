@@ -56,6 +56,7 @@ import {
   listBroadcastsForUser,
   acknowledgeBroadcast,
   deleteBroadcast,
+  deactivateAllBroadcasts,
   getRealtimeDigest,
   getDatabaseTelemetry,
   runDatabaseCheckpoint,
@@ -178,11 +179,14 @@ function dedupeNotificationsList(rawList = []) {
     const isSubmitNotif = (itemKind === 'SUBMISSION_STATUS' || itemKind === 'WORKFLOW')
       && itemTitle.startsWith('pengajuan kpi');
     const isPeriodStatus = itemKind === 'PERIOD_STATUS';
+    const isStructureSync = itemKind === 'STRUCTURE_SYNC' || itemKind === 'TABLE_SYNC';
+    const itemPeriodNorm = String(item.meta?.period || item.meta?.periodLabel || '').trim().toLowerCase();
 
     const dupIdx = result.findIndex((kept) => {
       if (kept.id === item.id) return true;
-      const keptDedupeKey = String(kept.dedupeKey || '').trim();
-      if (itemDedupeKey && keptDedupeKey && keptDedupeKey === itemDedupeKey) {
+      const keptDedupeKey = String(kept.dedupeKey || kept.meta?.dedupeKey || '').trim();
+      const curDedupeKey = String(itemDedupeKey || item.meta?.dedupeKey || '').trim();
+      if (curDedupeKey && keptDedupeKey && keptDedupeKey === curDedupeKey) {
         return true;
       }
       const keptSubmittedAt = String(kept.meta?.submittedAt || '').trim();
@@ -207,6 +211,14 @@ function dedupeNotificationsList(rawList = []) {
       }
       if (isPeriodStatus && keptKind === 'PERIOD_STATUS' && keptTitle === itemTitle && deltaMs <= 10000) {
         return true;
+      }
+      if (isStructureSync && (keptKind === 'STRUCTURE_SYNC' || keptKind === 'TABLE_SYNC')) {
+        const keptPeriodNorm = String(kept.meta?.period || kept.meta?.periodLabel || '').trim().toLowerCase();
+        const samePeriodOrTitle = (itemPeriodNorm && keptPeriodNorm && itemPeriodNorm === keptPeriodNorm)
+          || keptTitle === itemTitle;
+        if (samePeriodOrTitle && deltaMs <= 180000) {
+          return true;
+        }
       }
       return false;
     });
@@ -272,7 +284,11 @@ function sanitizeStoresAndMetaForCaller(rawStores = {}, rawMeta = {}, caller = n
     safeMeta[k] = v;
   }
   if (safeStores.prp_kpi_distribution_v1) {
-    safeStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(safeStores.prp_kpi_distribution_v1, caller);
+    safeStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(
+      safeStores.prp_kpi_distribution_v1,
+      caller,
+      rawStores?.prp_periods,
+    );
   }
   if (Array.isArray(safeStores.prp_notifications_v1)) {
     safeStores.prp_notifications_v1 = dedupeNotificationsList(safeStores.prp_notifications_v1);
@@ -291,6 +307,11 @@ function sanitizeStoresAndMetaForCaller(rawStores = {}, rawMeta = {}, caller = n
     }
   }
   if (caller?.role === 'pimpinan') {
+    if (Array.isArray(safeStores.prp_periods)) {
+      safeStores.prp_periods = safeStores.prp_periods.filter(
+        (p) => p && String(p.status || '').trim().toLowerCase() !== 'draft',
+      );
+    }
     delete safeStores.prp_users;
     delete safeMeta.prp_users;
     delete safeStores.prp_notifications_v1;
@@ -779,6 +800,9 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
         });
       }
       const hasAnyDraftOrEv = hasDraftValues || hasDraftNotes || ((filteredWorkflow.evidence?.[ownKey] || []).length > 0);
+      const callerHasPrimaryIndicators = (targetForm.sections || []).some((sec) => (
+        (sec.items || []).some((item) => canCallerEditKpiRow(item, caller))
+      ));
       approvalStatus = sub?.status === 'LOCKED'
         ? 'Dikunci Final'
         : isApproved
@@ -791,7 +815,9 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
                 ? 'Perlu Revisi'
                 : hasAnyDraftOrEv
                   ? 'Belum Mengirim (Draft)'
-                  : 'Belum Mengirim';
+                  : !callerHasPrimaryIndicators
+                    ? 'Unit Co-PIC (Kolaborasi)'
+                    : 'Belum Mengirim';
     } else if (caller.role === 'superadmin_prp' && requestedUnitEmail) {
       // Ekspor satu unit oleh Admin (menyertakan nilai disahkan lintas-unit untuk rumus Co-PIC, lalu draf/submission unit terkait)
       for (const [entryKey, subVal] of Object.entries(filteredWorkflow.submissions || {})) {
@@ -829,6 +855,9 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
         });
       }
       const hasAnyUnitDraft = hasDraftValues || hasDraftNotes || ((filteredWorkflow.evidence?.[unitKey] || []).length > 0);
+      const unitHasPrimaryIndicators = targetUnitAccount
+        ? (targetForm.sections || []).some((sec) => (sec.items || []).some((item) => canCallerEditKpiRow(item, targetUnitAccount)))
+        : true;
       approvalStatus = sub?.status === 'LOCKED'
         ? 'Dikunci Final'
         : isApproved
@@ -839,7 +868,9 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
               ? 'Perlu Revisi'
               : hasAnyUnitDraft
                 ? 'Belum Mengirim (Draft)'
-                : 'Belum Mengirim';
+                : !unitHasPrimaryIndicators
+                  ? 'Unit Co-PIC (Kolaborasi)'
+                  : 'Belum Mengirim';
     } else {
       // Rekapitulasi penuh Admin atau Rekapitulasi SPI (termasuk baris KPI SPI yang telah APPROVED/LOCKED)
       const requireApprovedOnly = caller.role === 'spi' || confirmedOnly;
@@ -2098,6 +2129,34 @@ export async function handleApiRequest(req, res) {
       return true;
     }
 
+    if (pathname === '/api/v1/auth/sessions/revoke-all' && req.method === 'POST') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan.' });
+        return true;
+      }
+      const allLiveSessions = await listLiveConcurrentSessionsForEmail(caller.email);
+      const allActiveSessions = listActiveSessionsForEmail(caller.email, null);
+      const revokedTotalCount = revokeOtherSessionsForEmail(caller.email, null);
+      await deleteRemoteSessionHeartbeatsBatch(allActiveSessions.map((s) => s.jti));
+      const sseDisconnected = notifyRevokedSessions(caller.email, null);
+      appendAuditLog(
+        'LOGOUT_SEMUA_SESI',
+        `Keluar dari seluruh ${allLiveSessions.length} sesi aktif (total ${revokedTotalCount} token sesi) oleh ${caller.email}`,
+        caller.email,
+        ip,
+      );
+      sendJson(res, 200, {
+        ok: true,
+        revokedCount: allLiveSessions.length,
+        revokedLiveCount: allLiveSessions.length,
+        revokedTotalCount,
+        sseDisconnected,
+        liveCount: 0,
+      });
+      return true;
+    }
+
     if (pathname === '/api/v1/auth/me' && req.method === 'GET') {
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
@@ -2473,9 +2532,66 @@ export async function handleApiRequest(req, res) {
       const rawRef = body?.fileUrl || body?.url || body?.dataUrl || '';
       const rawKind = body?.kind || (body?.fileId || body?.fileUrl || body?.dataUrl ? 'file' : 'link');
       const check = classifyEvidenceLink(rawRef, rawKind, body?.fileName || '');
-      sendJson(res, check.valid ? 200 : 400, {
-        ok: check.valid,
-        ...check,
+      let finalCheck = check;
+      if (
+        check.valid
+        && rawKind !== 'file'
+        && check.driveIdValid
+        && check.normalizedUrl
+        && typeof fetch === 'function'
+        && ['drive.google.com', 'docs.google.com', 'sheets.google.com', 'slides.google.com'].includes(String(check.domain || '').toLowerCase())
+      ) {
+        const probeCtrl = new AbortController();
+        const probeTimer = setTimeout(() => probeCtrl.abort(), 2500);
+        try {
+          const probeRes = await fetch(check.normalizedUrl, {
+            method: 'HEAD',
+            redirect: 'manual',
+            signal: probeCtrl.signal,
+            headers: { 'User-Agent': 'PERFORMA-ITPLN-LinkVerifier/1.0' },
+          });
+          const loc = String(probeRes.headers.get('location') || '').toLowerCase();
+          if (probeRes.status === 404) {
+            finalCheck = {
+              ...check,
+              valid: false,
+              reachable: false,
+              statusLabel: 'Dokumen Tidak Ditemukan (404)',
+              reason: 'Tautan Google Drive mengembalikan 404 (berkas tidak ditemukan atau ID tidak valid). Periksa ulang tautan berbagi Anda.',
+              probeNote: 'Server Google Drive melaporkan berkas tidak ditemukan (HTTP 404).',
+            };
+          } else if (probeRes.status === 401 || probeRes.status === 403 || loc.includes('accounts.google.com')) {
+            finalCheck = {
+              ...check,
+              valid: true,
+              reachable: false,
+              warning: true,
+              statusLabel: 'Format Valid · Akses Berkas Terbatas',
+              probeNote: 'Format ID Google Drive valid, namun berkas tampak memerlukan login Google. Ubah izin berbagi menjadi "Siapa saja yang memiliki link dapat melihat".',
+            };
+          } else if (probeRes.status >= 200 && probeRes.status < 400) {
+            finalCheck = {
+              ...check,
+              valid: true,
+              reachable: true,
+              statusLabel: 'Tautan Google Drive Aktif & Dapat Diakses',
+              probeNote: 'Tautan Google Drive terverifikasi aktif dan dapat dijangkau oleh peninjau Admin/SPI.',
+            };
+          }
+        } catch {
+          finalCheck = {
+            ...check,
+            reachable: null,
+            statusLabel: 'Format ID Valid (Probe Jaringan Dilewati)',
+            probeNote: 'Format ID Google Drive valid. Pastikan izin berbagi publik ("Siapa saja yang memiliki link") sudah aktif.',
+          };
+        } finally {
+          clearTimeout(probeTimer);
+        }
+      }
+      sendJson(res, finalCheck.valid ? 200 : 400, {
+        ok: finalCheck.valid,
+        ...finalCheck,
         verifiedAt: new Date().toISOString(),
       });
       return true;
@@ -4570,11 +4686,13 @@ export async function handleApiRequest(req, res) {
         caller,
       );
 
+      const postPushDigest = getRealtimeDigest(caller);
       sendJson(res, 200, {
         ok: true,
         updatedKeys,
         stores: responseStores,
         meta: responseMeta,
+        digestHash: postPushDigest?.digestHash || '',
         audit: filterAuditLogsForCaller(listAuditLogs(80), caller),
         serverTime: new Date().toISOString(),
       });
@@ -4813,6 +4931,34 @@ export async function handleApiRequest(req, res) {
         broadcast: cleanBroadcast,
         alreadyAcknowledged: Boolean(alreadyAcknowledged),
         audit: filterAuditLogsForCaller(recentAuditOnAck, caller),
+      });
+      return true;
+    }
+
+    if (pathname === '/api/v1/broadcasts/deactivate-all' && req.method === 'POST') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller || caller.role !== 'superadmin_prp') {
+        sendJson(res, 403, { ok: false, error: 'Hanya Superadmin PRP yang dapat menghentikan semua siaran aktif.' });
+        return true;
+      }
+      const { count, ids } = deactivateAllBroadcasts(caller.email, ip);
+      const recentAuditOnBulkStop = listAuditLogs(25);
+      schedulePostCommit(() => {
+        ids.forEach((bId) => {
+          publishRealtimeEvent('broadcast:deleted', {
+            broadcastId: bId,
+            at: new Date().toISOString(),
+          });
+        });
+        publishBroadcastListSync();
+        publishAuditLogEvent(recentAuditOnBulkStop);
+      });
+      sendJson(res, 200, {
+        ok: true,
+        stoppedCount: count,
+        stoppedIds: ids,
+        broadcasts: [],
+        audit: recentAuditOnBulkStop,
       });
       return true;
     }

@@ -103,6 +103,7 @@ export default function Users() {
   const [picCatalog, setPicCatalog] = useState(readMasterPicCatalog);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterRole, setFilterRole] = useState('all');
+  const [filterStatus, setFilterStatus] = useState('all');
   const [editing, setEditing] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [modalError, setModalError] = useState('');
@@ -398,6 +399,50 @@ export default function Users() {
           currentUser?.email,
         );
       }
+      // Tautkan otomatis picEmail pada entitas organisasi yang memiliki kode PIC cocok namun belum bertaut email
+      if (cleanPicCodes.length > 0 && normalized.role !== 'pimpinan') {
+        try {
+          const currentOrg = readOrganization();
+          const codeSet = new Set(cleanPicCodes.map((c) => String(c).toLowerCase()));
+          let orgChanged = false;
+          const patchOrgBucket = (arr) => (Array.isArray(arr) ? arr : []).map((entry) => {
+            if (typeof entry === 'string') {
+              const codeMatch = entry.match(/\(([A-Za-z0-9_-]{2,20})\)\s*$/);
+              const extractedCode = codeMatch ? codeMatch[1] : '';
+              if (extractedCode && codeSet.has(extractedCode.toLowerCase())) {
+                orgChanged = true;
+                return {
+                  id: `org-auto-${extractedCode.toLowerCase()}`,
+                  name: entry.replace(/\s*\([A-Za-z0-9_-]{2,20}\)\s*$/, '').trim() || entry,
+                  code: extractedCode,
+                  parentId: '',
+                  picEmail: email,
+                };
+              }
+              return entry;
+            }
+            if (entry && typeof entry === 'object') {
+              const entryCode = String(entry.code || '').trim().toLowerCase();
+              if (entryCode && codeSet.has(entryCode) && !String(entry.picEmail || '').trim()) {
+                orgChanged = true;
+                return { ...entry, picEmail: email };
+              }
+            }
+            return entry;
+          });
+          const nextOrg = {
+            faculties: patchOrgBucket(currentOrg?.faculties),
+            departments: patchOrgBucket(currentOrg?.departments),
+            units: patchOrgBucket(currentOrg?.units),
+          };
+          if (orgChanged) {
+            saveOrganization(nextOrg, currentUser?.email || 'Admin');
+            flushPendingStorePushNow().catch(() => undefined);
+          }
+        } catch {
+          // Abaikan bila struktur organisasi tidak tersedia
+        }
+      }
       setModalError('');
       setShowPassword(false);
       setEditing(null);
@@ -530,8 +575,10 @@ export default function Users() {
       || user.email.toLowerCase().includes(query)
       || unitText.includes(query)
       || picText.includes(query);
-    return matchesSearch && (filterRole === 'all' || user.role === filterRole);
-  }), [users, searchQuery, filterRole]);
+    const matchesRole = filterRole === 'all' || user.role === filterRole;
+    const matchesStatus = filterStatus === 'all' || String(user.status || 'Aktif') === filterStatus;
+    return matchesSearch && matchesRole && matchesStatus;
+  }), [users, searchQuery, filterRole, filterStatus]);
 
   useEffect(() => {
     if (!pageRef.current) return undefined;
@@ -544,7 +591,9 @@ export default function Users() {
     });
   }, []);
 
-  const kpiActiveCount = users.filter((item) => item.role === 'kpi_only' && item.status === 'Aktif').length;
+  const activeTotalCount = users.filter((item) => item.status !== 'Nonaktif').length;
+  const inactiveTotalCount = users.length - activeTotalCount;
+  const kpiActiveCount = users.filter((item) => (item.role === 'kpi_only' || item.role === 'dual') && item.status === 'Aktif').length;
   const pimpinanActiveCount = users.filter((item) => item.role === 'pimpinan' && item.status === 'Aktif').length;
   const spiCount = users.filter((item) => item.role === 'spi' && item.status === 'Aktif').length;
   const hasOtherSuperadminForModal = Boolean(
@@ -602,7 +651,7 @@ export default function Users() {
         <div className="users-stat">
           <span>Total Akun</span>
           <strong>{users.length.toString().padStart(2, '0')}</strong>
-          <small>Terdaftar pada sistem</small>
+          <small>{activeTotalCount} Aktif · {inactiveTotalCount} Nonaktif</small>
         </div>
         <button
           type="button"
@@ -619,9 +668,9 @@ export default function Users() {
           </small>
         </button>
         <div className="users-stat">
-          <span>Akun Unit PIC &amp; SPI</span>
+          <span>Akun Unit PIC &amp; SPI Aktif</span>
           <strong>{(kpiActiveCount + spiCount).toString().padStart(2, '0')}</strong>
-          <small>{kpiActiveCount} Unit PIC · {spiCount} Unit SPI aktif</small>
+          <small>{kpiActiveCount} Unit PIC + {spiCount} Unit SPI aktif</small>
         </div>
         <button
           type="button"
@@ -746,6 +795,21 @@ export default function Users() {
               ))}
             </select>
           </label>
+          <label className="users-filter" htmlFor="users-status-filter">
+            <Power size={14} />
+            <span className="sr-only">Filter status akun</span>
+            <select
+              id="users-status-filter"
+              name="users_status_filter"
+              value={filterStatus}
+              onChange={(event) => setFilterStatus(event.target.value)}
+              aria-label="Filter status akun"
+            >
+              <option value="all">Semua status</option>
+              <option value="Aktif">Status: Aktif</option>
+              <option value="Nonaktif">Status: Nonaktif</option>
+            </select>
+          </label>
           <span className="users-result-count">{filteredUsers.length.toString().padStart(2, '0')} AKUN</span>
         </div>
 
@@ -858,7 +922,7 @@ export default function Users() {
           {filteredUsers.length === 0 && (
             <div className="users-empty">
               <div>Tidak ada pengguna yang sesuai dengan kata kunci pencarian atau filter peran.</div>
-              {(searchQuery || filterRole !== 'all') && (
+              {(searchQuery || filterRole !== 'all' || filterStatus !== 'all') && (
                 <div style={{ marginTop: '0.85rem' }}>
                   <button
                     type="button"
@@ -867,6 +931,7 @@ export default function Users() {
                     onClick={() => {
                       setSearchQuery('');
                       setFilterRole('all');
+                      setFilterStatus('all');
                     }}
                   >
                     <RotateCcw size={14} />

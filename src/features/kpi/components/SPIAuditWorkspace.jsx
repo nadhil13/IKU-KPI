@@ -142,6 +142,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
   const [periodOverride, setPeriodOverride] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [picFilter, setPicFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
   const [showFullSheet, setShowFullSheet] = useState(false);
   const [previewEvidence, setPreviewEvidence] = useState(null);
   const handleClosePreview = useCallback(() => setPreviewEvidence(null), []);
@@ -169,8 +170,10 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
 
   const periods = useMemo(() => {
     void tick;
-    return listKpiPeriodsWithStatus();
-  }, [tick]);
+    const all = listKpiPeriodsWithStatus();
+    if (currentUser?.role === 'superadmin_prp') return all;
+    return all.filter((p) => String(p.status || '').trim().toLowerCase() !== 'draft');
+  }, [tick, currentUser?.role]);
 
   const workflow = useMemo(() => {
     void tick;
@@ -363,14 +366,20 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
       const matchPic =
         picFilter === 'ALL'
         || row.allPics.some((code) => code.toLowerCase() === picFilter.toLowerCase());
+      const rowSpiCode = row.hasApprovedData
+        ? String(row.spiVerificationStatus || 'BELUM_DIPERIKSA').toUpperCase()
+        : 'MENUNGGU_ADMIN';
+      const matchStatus =
+        statusFilter === 'ALL'
+        || rowSpiCode === statusFilter;
       const matchQuery =
         !q
         || `${row.code} ${row.excelCoord} ${row.indikator} ${row.primaryPic} ${row.coPics.join(' ')} ${row.note} ${row.subRowSummary}`
           .toLowerCase()
           .includes(q);
-      return matchPic && matchQuery;
+      return matchPic && matchStatus && matchQuery;
     });
-  }, [kpiRows.rows, picFilter, searchQuery]);
+  }, [kpiRows.rows, picFilter, statusFilter, searchQuery]);
 
   const filteredBoardEvidence = useMemo(() => {
     const seenIds = new Set();
@@ -1106,7 +1115,23 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
               ))}
             </select>
 
-            {(searchQuery || picFilter !== 'ALL') && (
+            <select
+              name="spi_status_filter"
+              aria-label="Filter status pemeriksaan SPI"
+              className="ent-select"
+              style={{ minHeight: '44px', minWidth: '205px', fontWeight: 700 }}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="ALL">Semua Status Pemeriksaan</option>
+              <option value="SESUAI_BUKTI">Sesuai Bukti</option>
+              <option value="PERLU_KLARIFIKASI">Perlu Klarifikasi</option>
+              <option value="TEMUAN_AUDIT">Temuan Audit</option>
+              <option value="BELUM_DIPERIKSA">Belum Diperiksa (Disahkan Admin)</option>
+              <option value="MENUNGGU_ADMIN">Menunggu Pengesahan Admin</option>
+            </select>
+
+            {(searchQuery || picFilter !== 'ALL' || statusFilter !== 'ALL') && (
               <button
                 type="button"
                 className="ent-btn"
@@ -1114,6 +1139,7 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
                 onClick={() => {
                   setSearchQuery('');
                   setPicFilter('ALL');
+                  setStatusFilter('ALL');
                 }}
               >
                 <RotateCcw size={14} />

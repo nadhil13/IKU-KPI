@@ -786,4 +786,118 @@ export async function revokeOtherConcurrentSessions() {
   };
 }
 
+export async function fetchActiveSessionsList() {
+  const user = readTabSessionUser();
+  const token = readTabAccessToken();
+  if (!user?.email) return { ok: false, count: 0, sessions: [], currentJti: '' };
+  if (token && typeof fetch === 'function') {
+    try {
+      const res = await fetch(apiUrl('/api/v1/auth/sessions'), {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Tab-Isolated': '1',
+        },
+        cache: 'no-store',
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : {};
+      if (res.ok && data?.ok) {
+        return {
+          ok: true,
+          count: Number(data.count || (Array.isArray(data.sessions) ? data.sessions.length : 1)),
+          currentJti: String(data.currentJti || ''),
+          sessions: Array.isArray(data.sessions) ? data.sessions : [],
+        };
+      }
+    } catch {
+      // Fallback ke tab lokal
+    }
+  }
+  const cleanEmail = user.email.toLowerCase();
+  const localMap = readPresenceMap();
+  const localList = Object.entries(localMap)
+    .filter(([, entry]) => entry?.email === cleanEmail)
+    .map(([tabId, entry]) => ({
+      jti: tabId,
+      device: entry.device || summarizeUserAgent(),
+      lastSeenAt: entry.at ? new Date(entry.at).toISOString() : new Date().toISOString(),
+      isCurrent: tabId === getTabSessionId(),
+    }));
+  return {
+    ok: true,
+    count: Math.max(1, localList.length),
+    currentJti: getTabSessionId(),
+    sessions: localList,
+  };
+}
+
+export async function revokeAllActiveSessions() {
+  const user = readTabSessionUser();
+  const token = readTabAccessToken();
+  sleepBeaconSentForToken = '';
+  const myTabId = getTabSessionId();
+  if (!user?.email) return { ok: false, revokedCount: 0, error: 'Sesi tidak ditemukan.' };
+
+  const cleanEmail = user.email.toLowerCase();
+  const ch = ensurePresenceChannel();
+  if (ch) {
+    try {
+      ch.postMessage({
+        type: 'SESSION_FORCE_REVOKE_OTHERS',
+        tabId: myTabId,
+        email: cleanEmail,
+        at: new Date().toISOString(),
+      });
+    } catch {
+      // Abaikan
+    }
+  }
+
+  const map = readPresenceMap();
+  let revokedLocalTabs = 0;
+  for (const [tId, entry] of Object.entries(map)) {
+    if (entry.email === cleanEmail) {
+      delete map[tId];
+      revokedLocalTabs += 1;
+    }
+  }
+  writePresenceMap(map);
+
+  let revokedServerCount = 0;
+  if (token && typeof fetch === 'function') {
+    try {
+      const res = await fetch(apiUrl('/api/v1/auth/sessions/revoke-all'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Tab-Isolated': '1',
+        },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : {};
+      if (!res.ok || data?.ok === false) {
+        return {
+          ok: false,
+          revokedCount: 0,
+          error: data?.error || `Gagal mengakhiri semua sesi di server (HTTP ${res.status}).`,
+        };
+      }
+      revokedServerCount = Number(data?.revokedLiveCount ?? data?.revokedCount) || 1;
+    } catch {
+      return {
+        ok: false,
+        revokedCount: 0,
+        error: 'Koneksi ke server terganggu saat mengakhiri semua sesi. Silakan coba lagi.',
+      };
+    }
+  }
+
+  clearConcurrentSessionAlert({ persistDismiss: false });
+  return {
+    ok: true,
+    revokedCount: Math.max(revokedServerCount, revokedLocalTabs, 1),
+  };
+}
+
 export { summarizeUserAgent };

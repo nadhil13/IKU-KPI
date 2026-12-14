@@ -124,8 +124,12 @@ export default function AdminPRPDashboard({ executiveOnly = false } = {}) {
 
   const kpiPeriods = useMemo(() => {
     void tick;
-    return listKpiPeriodsWithStatus();
-  }, [tick]);
+    const all = listKpiPeriodsWithStatus();
+    if (isPimpinanView) {
+      return all.filter((p) => String(p.status || '').trim().toLowerCase() !== 'draft');
+    }
+    return all;
+  }, [tick, isPimpinanView]);
 
   const defaultActivePeriodId = useMemo(() => {
     const openOrActive = kpiPeriods.find((p) => p.isOpenForInput || p.status === 'Active');

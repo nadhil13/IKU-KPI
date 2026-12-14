@@ -6,7 +6,10 @@ import {
   EyeOff,
   KeyRound,
   LockKeyhole,
+  LogOut,
   Mail,
+  Monitor,
+  ShieldAlert,
   ShieldCheck,
   UserRound,
 } from 'lucide-react';
@@ -22,7 +25,15 @@ const accessRows = [
 ];
 
 export default function Profile() {
-  const { currentUser, updateProfile, updateOwnPassword, canAccess: authCanAccess } = useAuth();
+  const {
+    currentUser,
+    updateProfile,
+    updateOwnPassword,
+    canAccess: authCanAccess,
+    fetchActiveSessions,
+    revokeOtherSessions,
+    revokeAllSessions,
+  } = useAuth();
   const pageRef = useRef(null);
   const [nameDraft, setNameDraft] = useState(null);
   const [saved, setSaved] = useState(false);
@@ -32,6 +43,83 @@ export default function Profile() {
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showPasswords, setShowPasswords] = useState({ current: false, next: false, confirm: false });
   const [passwordStatus, setPasswordStatus] = useState(null);
+  const [sessionState, setSessionState] = useState(() => ({
+    loading: typeof fetchActiveSessions === 'function',
+    count: 1,
+    currentJti: '',
+    sessions: [],
+  }));
+  const [sessionActionBusy, setSessionActionBusy] = useState('');
+  const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
+  const [sessionFeedback, setSessionFeedback] = useState(null);
+
+  useEffect(() => {
+    if (typeof fetchActiveSessions !== 'function') return undefined;
+    let active = true;
+    fetchActiveSessions().then((res) => {
+      if (!active) return;
+      setSessionState({
+        loading: false,
+        count: Math.max(1, Number(res?.count || 1)),
+        currentJti: String(res?.currentJti || ''),
+        sessions: Array.isArray(res?.sessions) ? res.sessions : [],
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchActiveSessions, currentUser?.email]);
+
+  const handleRevokeOtherSessions = async () => {
+    if (sessionActionBusy || typeof revokeOtherSessions !== 'function') return;
+    setSessionActionBusy('others');
+    setSessionFeedback(null);
+    try {
+      const res = await revokeOtherSessions();
+      if (res?.ok) {
+        const refreshed = typeof fetchActiveSessions === 'function' ? await fetchActiveSessions() : null;
+        if (refreshed?.ok) {
+          setSessionState({
+            loading: false,
+            count: Math.max(1, Number(refreshed.count || 1)),
+            currentJti: String(refreshed.currentJti || ''),
+            sessions: Array.isArray(refreshed.sessions) ? refreshed.sessions : [],
+          });
+        }
+        setSessionFeedback({
+          type: 'ok',
+          text: res.revokedCount > 0
+            ? `${res.revokedCount} sesi perangkat/tab lain berhasil diakhiri. Hanya sesi ini yang tetap aktif.`
+            : 'Tidak ada sesi aktif lain selain perangkat/tab ini.',
+        });
+      } else {
+        setSessionFeedback({
+          type: 'error',
+          text: res?.error || 'Gagal mengakhiri sesi perangkat lain.',
+        });
+      }
+    } finally {
+      setSessionActionBusy('');
+    }
+  };
+
+  const handleRevokeAllSessions = async () => {
+    if (sessionActionBusy || typeof revokeAllSessions !== 'function') return;
+    setSessionActionBusy('all');
+    setSessionFeedback(null);
+    try {
+      const res = await revokeAllSessions();
+      if (res && res.ok === false) {
+        setSessionFeedback({
+          type: 'error',
+          text: res.error || 'Gagal keluar dari semua sesi. Silakan coba kembali.',
+        });
+        setConfirmRevokeAll(false);
+      }
+    } finally {
+      setSessionActionBusy('');
+    }
+  };
 
   const displayName = nameDraft ?? (currentUser?.name || '');
   const isSuperadmin = currentUser?.role === 'superadmin_prp';
@@ -242,6 +330,101 @@ export default function Profile() {
               <strong>{portalText}</strong>
               <span>Portal Diizinkan</span>
             </div>
+          </div>
+
+          <div
+            style={{
+              marginTop: '1.15rem',
+              paddingTop: '1rem',
+              borderTop: '1px solid #D8E4EA',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.75rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', fontWeight: 700, color: '#072534' }}>
+                <Monitor size={15} color="#094E68" />
+                <span>Keamanan Sesi Aktif ({sessionState.loading ? '...' : `${sessionState.count} sesi`})</span>
+              </span>
+              <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', color: '#475569', fontWeight: 700 }}>
+                ISOLASI TOKEN PER PERANGKAT
+              </span>
+            </div>
+            <p style={{ margin: 0, fontSize: '0.76rem', color: '#475569', lineHeight: 1.55 }}>
+              Kelola sesi masuk akun Anda pada seluruh tab atau perangkat. Anda dapat memutus perangkat lain saja atau keluar serentak dari semua sesi termasuk tab ini.
+            </p>
+            <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="ent-btn"
+                disabled={Boolean(sessionActionBusy)}
+                onClick={handleRevokeOtherSessions}
+                style={{ minHeight: '44px' }}
+              >
+                <ShieldAlert size={15} />
+                <span>{sessionActionBusy === 'others' ? 'Memutus Sesi Lain...' : 'Akhiri Sesi Perangkat Lain'}</span>
+              </button>
+              {!confirmRevokeAll ? (
+                <button
+                  type="button"
+                  className="ent-btn"
+                  disabled={Boolean(sessionActionBusy)}
+                  onClick={() => setConfirmRevokeAll(true)}
+                  style={{
+                    minHeight: '44px',
+                    borderColor: '#FCA5A5',
+                    background: '#FEF2F2',
+                    color: '#991B1B',
+                    fontWeight: 700,
+                  }}
+                >
+                  <LogOut size={15} />
+                  <span>Keluar dari Semua Sesi</span>
+                </button>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="ent-btn"
+                    disabled={Boolean(sessionActionBusy)}
+                    onClick={handleRevokeAllSessions}
+                    style={{
+                      minHeight: '44px',
+                      borderColor: '#B91C1C',
+                      background: '#B91C1C',
+                      color: '#FFFFFF',
+                      fontWeight: 700,
+                    }}
+                  >
+                    <LogOut size={15} />
+                    <span>{sessionActionBusy === 'all' ? 'Mengakhiri Semua Sesi...' : 'Ya, Keluar Semua Sesi Sekarang'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ent-btn"
+                    disabled={Boolean(sessionActionBusy)}
+                    onClick={() => setConfirmRevokeAll(false)}
+                    style={{ minHeight: '44px' }}
+                  >
+                    Batal
+                  </button>
+                </div>
+              )}
+            </div>
+            {sessionFeedback && (
+              <p
+                role={sessionFeedback.type === 'error' ? 'alert' : 'status'}
+                className="profile-feedback"
+                style={
+                  sessionFeedback.type === 'error'
+                    ? { background: '#FEF2F2', borderColor: '#FCA5A5', color: '#B91C1C', margin: 0 }
+                    : { margin: 0 }
+                }
+              >
+                {sessionFeedback.text}
+              </p>
+            )}
           </div>
         </article>
 

@@ -211,6 +211,9 @@ export default function KPIDataEntrySheet(props) {
 
   const periodStatusMeta = useMemo(() => {
     void revision;
+    if (props.periodStatusOverride) {
+      return props.periodStatusOverride;
+    }
     const allPeriods = listKpiPeriodsWithStatus(workflowState);
     const targetYr = requestedPeriod || activeForm?.period || '2026';
     const targetLower = String(targetYr).trim().toLowerCase();
@@ -241,7 +244,7 @@ export default function KPIDataEntrySheet(props) {
       isLocked: true,
       lockReason: 'Tidak ada periode aktif saat ini',
     };
-  }, [workflowState, requestedPeriod, activeForm?.period, revision]);
+  }, [workflowState, requestedPeriod, activeForm?.period, revision, props.periodStatusOverride]);
 
   const resolvedSectionsOverride = useMemo(() => {
     void revision;
@@ -517,6 +520,13 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null, s
 
   const handleSaveEdit = async () => {
     setActionError('');
+    if (editKind === 'link') {
+      const linkCheck = verifyEvidenceLinkLocally(editUrl.trim(), 'link');
+      if (!linkCheck.valid) {
+        setActionError(linkCheck.reason || 'Format tautan bukti tidak valid. Gunakan tautan HTTPS resmi atau tautan Google Drive yang lengkap.');
+        return;
+      }
+    }
     setSavingEdit(true);
     try {
       await adminActions?.onUpdate?.(evidence, {
@@ -1070,11 +1080,17 @@ function RowEvidenceAndNotesCell({
           ...selectedFile,
         });
       } else {
+        const cleanUrl = url.trim();
+        const linkCheck = verifyEvidenceLinkLocally(cleanUrl, 'link');
+        if (!linkCheck.valid) {
+          setRowError(linkCheck.reason || 'Format tautan bukti tidak valid. Gunakan tautan HTTPS resmi atau tautan berbagi Google Drive yang lengkap.');
+          return;
+        }
         await onAddEvidence({
           indicatorId: item.id,
           kind: 'link',
           label: label.trim() || `Bukti ${sectionCode}.${item.no}`,
-          url: url.trim(),
+          url: linkCheck.normalizedUrl || cleanUrl,
         });
       }
       setLabel('');
@@ -2050,6 +2066,9 @@ function KPIEntryContent({
     const draftTime = Date.parse(unitDraft?.updatedAt || '') || 0;
     const subTime = Date.parse(submission?.reviewedAt || submission?.submittedAt || submission?.updatedAt || '') || 0;
     const draftIsNewer = !submission || draftTime >= subTime;
+    if (draftIsNewer && unitDraft?.clearedExplicitly) {
+      return { ...emptyDefaults, ...(unitDraft.values || {}) };
+    }
     if (draftIsNewer && unitDraft?.values && Object.keys(unitDraft.values).length > 0) {
       return { ...emptyDefaults, ...(submission?.values || {}), ...unitDraft.values };
     }
@@ -2087,6 +2106,9 @@ function KPIEntryContent({
     const draftTime = Date.parse(unitDraft?.updatedAt || '') || 0;
     const subTime = Date.parse(submission?.reviewedAt || submission?.submittedAt || submission?.updatedAt || '') || 0;
     const draftIsNewer = !submission || draftTime >= subTime;
+    if (draftIsNewer && unitDraft?.clearedExplicitly) {
+      return { ...(unitDraft.notes || {}) };
+    }
     if (draftIsNewer && unitDraft?.notes && Object.keys(unitDraft.notes).length > 0) {
       return { ...(submission?.notes || {}), ...unitDraft.notes };
     }
@@ -2136,8 +2158,19 @@ function KPIEntryContent({
     if (!persist) return undefined;
     const timer = window.setTimeout(() => {
       try {
-        localStorage.setItem(valuesKey, JSON.stringify(values));
-        localStorage.setItem(notesKey, JSON.stringify(notes));
+        const hasEditableValues = isUnitMode
+          ? Object.entries(values).some(([k, v]) => editableSubKeys.has(k) && String(v ?? '').trim() !== '')
+          : Object.values(values).some((v) => String(v ?? '').trim() !== '');
+        const hasEditableNotes = isUnitMode
+          ? Object.entries(notes).some(([id, v]) => editableItemIds.has(id) && String(v ?? '').trim() !== '')
+          : Object.values(notes).some((v) => String(v ?? '').trim() !== '');
+        if (isUnitMode && !hasEditableValues && !hasEditableNotes) {
+          localStorage.removeItem(valuesKey);
+          localStorage.removeItem(notesKey);
+        } else {
+          localStorage.setItem(valuesKey, JSON.stringify(values));
+          localStorage.setItem(notesKey, JSON.stringify(notes));
+        }
         if (!isUnitMode && !evidenceOverride) {
           localStorage.setItem(localEvidenceKey, JSON.stringify(localEvidenceList));
         }
@@ -2152,16 +2185,18 @@ function KPIEntryContent({
       }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [values, notes, localEvidenceList, persist, valuesKey, notesKey, localEvidenceKey, isUnitMode, evidenceOverride]);
+  }, [values, notes, localEvidenceList, persist, valuesKey, notesKey, localEvidenceKey, isUnitMode, evidenceOverride, editableSubKeys, editableItemIds]);
 
   const isLockedForDraft = readOnly || ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(workflow.status);
   const userDraftDirtyRef = useRef(false);
-  const latestDraftSnapshotRef = useRef({ values, notes, unitFormId: unitForm?.id || null, unitUser, isUnitMode, persist, isLockedForDraft });
-  latestDraftSnapshotRef.current = { values, notes, unitFormId: unitForm?.id || null, unitUser, isUnitMode, persist, isLockedForDraft };
+  const autosaveTimerRef = useRef(null);
+  const clearingDraftRef = useRef(false);
+  const latestDraftSnapshotRef = useRef({ values, notes, unitFormId: unitForm?.id || null, unitUser, isUnitMode, persist, isLockedForDraft, editableSubKeys, editableItemIds });
+  latestDraftSnapshotRef.current = { values, notes, unitFormId: unitForm?.id || null, unitUser, isUnitMode, persist, isLockedForDraft, editableSubKeys, editableItemIds };
 
   // Sinkronkan perubahan draf/override dari Admin atau server ke layar unit tanpa menimpa ketikan aktif pengguna
   const remoteDraftSyncSig = useMemo(
-    () => `${unitDraft?.updatedAt || ''}|${JSON.stringify(unitDraft?.values || {})}|${JSON.stringify(unitDraft?.notes || {})}`,
+    () => `${unitDraft?.updatedAt || ''}|${unitDraft?.clearedExplicitly ? '1' : '0'}|${JSON.stringify(unitDraft?.values || {})}|${JSON.stringify(unitDraft?.notes || {})}`,
     [unitDraft],
   );
   const lastAppliedRemoteDraftSigRef = useRef(remoteDraftSyncSig);
@@ -2169,7 +2204,12 @@ function KPIEntryContent({
   useEffect(() => {
     if (!isUnitMode || !unitDraft || remoteDraftSyncSig === lastAppliedRemoteDraftSigRef.current) return;
     lastAppliedRemoteDraftSigRef.current = remoteDraftSyncSig;
-    if (userDraftDirtyRef.current) return;
+    if (userDraftDirtyRef.current || clearingDraftRef.current) return;
+    if (unitDraft.clearedExplicitly) {
+      setValues({ ...emptyDefaults, ...(unitDraft.values || {}) });
+      setNotes({ ...(unitDraft.notes || {}) });
+      return;
+    }
     if (unitDraft.values && Object.keys(unitDraft.values).length > 0) {
       setValues((prev) => ({ ...emptyDefaults, ...prev, ...unitDraft.values }));
     }
@@ -2182,31 +2222,72 @@ function KPIEntryContent({
     if (!persist || !isUnitMode || isLockedForDraft || !userDraftDirtyRef.current || !unitForm?.id) return undefined;
     const hasAnyInput = Object.entries(values).some(([k, v]) => editableSubKeys.has(k) && String(v ?? '').trim() !== '')
       || Object.entries(notes).some(([id, v]) => editableItemIds.has(id) && String(v ?? '').trim() !== '');
-    if (!hasAnyInput) return undefined;
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const delayMs = hasAnyInput ? 900 : 350;
     const timer = setTimeout(() => {
+      autosaveTimerRef.current = null;
+      if (clearingDraftRef.current) return;
       try {
-        saveUnitKpiDraft(unitForm.id, unitUser, { values, notes });
-        userDraftDirtyRef.current = false;
+        if (!hasAnyInput) {
+          clearUnitKpiDraft(unitForm.id, unitUser, { clearPendingEvidence: false });
+          userDraftDirtyRef.current = false;
+          flushPendingStorePushNow().catch(() => undefined);
+        } else {
+          saveUnitKpiDraft(unitForm.id, unitUser, { values, notes });
+          userDraftDirtyRef.current = false;
+        }
       } catch {
         // Draft tidak disimpan apabila periode ditutup
       }
-    }, 1200);
-    return () => clearTimeout(timer);
+    }, delayMs);
+    autosaveTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (autosaveTimerRef.current === timer) {
+        autosaveTimerRef.current = null;
+      }
+    };
   }, [values, notes, persist, isUnitMode, isLockedForDraft, unitForm?.id, unitUser, editableSubKeys, editableItemIds]);
 
-  // Pastikan draf yang sudah diketik langsung tersimpan ke store & server saat pengguna berpindah halaman
-  useEffect(() => () => {
-    const snap = latestDraftSnapshotRef.current;
-    if (!userDraftDirtyRef.current || !snap.persist || !snap.isUnitMode || snap.isLockedForDraft || !snap.unitFormId || !snap.unitUser) {
-      return;
+  // Pastikan draf yang sudah diketik/dikosongkan langsung tersimpan ke store & server saat pindah halaman atau reload
+  useEffect(() => {
+    const commitDirtyDraftNow = () => {
+      const snap = latestDraftSnapshotRef.current;
+      if (!userDraftDirtyRef.current || clearingDraftRef.current || !snap.persist || !snap.isUnitMode || snap.isLockedForDraft || !snap.unitFormId || !snap.unitUser) {
+        return;
+      }
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      const hasAnyInput = Object.entries(snap.values || {}).some(([k, v]) => snap.editableSubKeys.has(k) && String(v ?? '').trim() !== '')
+        || Object.entries(snap.notes || {}).some(([id, v]) => snap.editableItemIds.has(id) && String(v ?? '').trim() !== '');
+      try {
+        if (!hasAnyInput) {
+          clearUnitKpiDraft(snap.unitFormId, snap.unitUser, { clearPendingEvidence: false });
+        } else {
+          saveUnitKpiDraft(snap.unitFormId, snap.unitUser, { values: snap.values, notes: snap.notes });
+        }
+        userDraftDirtyRef.current = false;
+        flushPendingStorePushNow({ keepalive: true }).catch(() => undefined);
+      } catch {
+        // Abaikan jika form/periode dikunci
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', commitDirtyDraftNow);
+      window.addEventListener('beforeunload', commitDirtyDraftNow);
     }
-    try {
-      saveUnitKpiDraft(snap.unitFormId, snap.unitUser, { values: snap.values, notes: snap.notes });
-      userDraftDirtyRef.current = false;
-      flushPendingStorePushNow({ keepalive: true }).catch(() => undefined);
-    } catch {
-      // Abaikan jika form/periode dikunci
-    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', commitDirtyDraftNow);
+        window.removeEventListener('beforeunload', commitDirtyDraftNow);
+      }
+      commitDirtyDraftNow();
+    };
   }, []);
 
   // Dengarkan galat sinkronisasi 4xx dari server agar tidak hilang diam-diam
@@ -2631,6 +2712,26 @@ function KPIEntryContent({
       firstProblemItemId,
     };
   }, [effectiveValues, emptyDefaults, activeForm?.sharedValues, integratedBoard?.values, governedSections, orderedKeys, editableItemIds, coPicItemIds, ownEvidenceByItem, isUnitMode, excelRowMap]);
+
+  const isCoPicOnlyUnit = Boolean(
+    isUnitMode
+    && !isSelfInputSpi
+    && calculated.picTotalIndicators === 0
+    && calculated.coPicTotalIndicators > 0,
+  );
+
+  const forceSpiScope = Boolean(isSelfInputSpi);
+  // Input Mandiri SPI difokuskan khusus pada indikator PIC Utama SPI (D.6), tanpa tab Co-PIC;
+  // sedangkan unit Co-PIC-only (0 PIC Utama) otomatis dibuka ke tab Info Kolaborasi Co-PIC.
+  useEffect(() => {
+    if (forceSpiScope && rowScopeFilter !== 'MY_PIC') {
+      setRowScopeFilter('MY_PIC');
+      return;
+    }
+    if (isCoPicOnlyUnit && rowScopeFilter !== 'CO_PIC') {
+      setRowScopeFilter('CO_PIC');
+    }
+  }, [forceSpiScope, isCoPicOnlyUnit, rowScopeFilter]);
 
   const lastMetricsJsonRef = useRef('');
   useEffect(() => {
@@ -3294,7 +3395,13 @@ function KPIEntryContent({
         message: 'Kosongkan seluruh draf angka capaian, keterangan, dan bukti yang belum dikirim pada indikator unit Anda?',
         confirmLabel: 'Ya, Kosongkan Draf',
         danger: true,
-        onConfirm: () => {
+        onConfirm: async () => {
+          clearingDraftRef.current = true;
+          if (autosaveTimerRef.current) {
+            clearTimeout(autosaveTimerRef.current);
+            autosaveTimerRef.current = null;
+          }
+          userDraftDirtyRef.current = false;
           const cleared = { ...values };
           editableSubKeys.forEach((k) => { cleared[k] = ''; });
           const clearedNotes = { ...notes };
@@ -3311,8 +3418,23 @@ function KPIEntryContent({
           } catch {
             // Penyimpanan lokal tidak tersedia
           }
-          setWorkflow((prev) => ({ ...prev, status: WORKFLOW_STATUS.NOT_STARTED, revisionNote: '' }));
-          showToast('Draf isian, keterangan, dan lampiran belum terkirim telah dikosongkan.');
+          setWorkflow((prev) => ({
+            ...prev,
+            status: ['NEEDS_REVISION', 'REJECTED'].includes(prev.status) ? prev.status : WORKFLOW_STATUS.NOT_STARTED,
+            revisionNote: ['NEEDS_REVISION', 'REJECTED'].includes(prev.status) ? prev.revisionNote : '',
+          }));
+          try {
+            const pushRes = await flushPendingStorePushNow();
+            if (pushRes && pushRes.ok === false && pushRes.outcome !== 'noop') {
+              showToast('Draf dikosongkan lokal, namun sinkronisasi ke server pusat sedang tertunda. Tunggu sejenak lalu muat ulang.');
+            } else {
+              showToast('Draf isian, keterangan, dan lampiran belum terkirim telah dikosongkan secara permanen.');
+            }
+          } catch {
+            showToast('Draf isian, keterangan, dan lampiran belum terkirim telah dikosongkan.');
+          } finally {
+            clearingDraftRef.current = false;
+          }
         },
       });
       return;
@@ -4448,7 +4570,11 @@ function KPIEntryContent({
                     ? `Mode Review & Edit Unit Admin: ${adminUnitContext.unitName || adminUnitContext.email}`
                     : isAdminPrp && !isUnitMode
                       ? 'Kendali Penuh Admin (Full Access & Override Edit)'
-                      : workflowStatusLabel}
+                      : isCoPicOnlyUnit
+                        ? 'Unit Co-PIC (Pendukung Kolaborasi)'
+                        : isSelfInputSpi
+                          ? `Input Mandiri KPI SPI (${workflowStatusLabel})`
+                          : workflowStatusLabel}
               </strong>
               {periodStatusMeta && (
                 <span
@@ -4458,11 +4584,25 @@ function KPIEntryContent({
                     gap: '4px',
                     fontSize: '0.73rem',
                     fontWeight: 800,
-                    color: periodStatusMeta.isLocked ? '#B91C1C' : '#166534',
+                    color: periodStatusMeta.status === 'Draft'
+                      ? '#92400E'
+                      : periodStatusMeta.isLocked
+                        ? '#B91C1C'
+                        : '#166534',
                   }}
                 >
-                  {periodStatusMeta.isLocked ? <LockKeyhole size={12} aria-hidden="true" /> : <CheckCircle2 size={12} aria-hidden="true" />}
-                  <span>{`Periode ${formatPeriodDisplayName(periodStatusMeta)}: ${periodStatusMeta.isLocked ? 'Tidak Aktif (Terkunci)' : 'Aktif (Terbuka)'}`}</span>
+                  {periodStatusMeta.status === 'Draft' || periodStatusMeta.isLocked
+                    ? <LockKeyhole size={12} aria-hidden="true" />
+                    : <CheckCircle2 size={12} aria-hidden="true" />}
+                  <span>
+                    {`Periode ${formatPeriodDisplayName(periodStatusMeta)}: ${
+                      periodStatusMeta.status === 'Draft'
+                        ? 'Draft (Belum Aktif)'
+                        : periodStatusMeta.isLocked
+                          ? 'Tidak Aktif (Terkunci)'
+                          : 'Aktif (Terbuka)'
+                    }`}
+                  </span>
                 </span>
               )}
               {isUnitMode && (
@@ -4500,7 +4640,9 @@ function KPIEntryContent({
                             : periodStatusMeta?.isLocked
                               ? `Periode evaluasi sedang dikunci (${periodStatusMeta.lockReason || 'Nonaktif'}).`
                               : 'Data pengajuan sedang ditinjau oleh Admin dan terkunci sementara dari pengeditan.')
-                      : `Menampilkan khusus ${calculated.picTotalIndicators} indikator kinerja milik unit/PIC Anda (${calculated.picFilledInputs}/${calculated.picTotalInputs} isian terisi). Data antar-unit terisolasi secara penuh.`}
+                      : isCoPicOnlyUnit
+                        ? `Unit Anda berperan sebagai Co-PIC (pendukung kolaborasi) pada ${calculated.coPicTotalIndicators} indikator periode ini. Pengisian nilai dan pengajuan resmi dilakukan oleh unit PIC Utama terkait; Anda dapat memantau capaian kolaborasi di bawah ini.`
+                        : `Menampilkan khusus ${calculated.picTotalIndicators} indikator kinerja milik unit/PIC Anda (${calculated.picFilledInputs}/${calculated.picTotalInputs} isian terisi). Data antar-unit terisolasi secara penuh.`}
               {isUnitMode && (periodStatusMeta?.deadline || periodStatusMeta?.end) && (
                 <span style={{ display: 'block', color: periodStatusMeta?.isLocked ? '#991B1B' : '#094E68', fontWeight: 700, marginTop: '0.18rem' }}>
                   {`Tenggat pengisian periode ${periodStatusMeta?.label || activeForm?.periodLabel || activeForm?.period || ''}: ${(() => {
@@ -4551,7 +4693,7 @@ function KPIEntryContent({
               <span>Simpan Override Admin</span>
             </button>
           )}
-          {!isLocked && isUnitMode && (
+          {!isLocked && isUnitMode && !isCoPicOnlyUnit && (
             <button
               type="button"
               onClick={handleSubmit}
@@ -4562,6 +4704,25 @@ function KPIEntryContent({
               <Send size={14} />
               <span>{uploadingEvidenceCount > 0 ? 'Menyimpan Bukti...' : 'Submit ke Sistem Pusat'}</span>
             </button>
+          )}
+          {isCoPicOnlyUnit && (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                padding: '0.45rem 0.8rem',
+                borderRadius: '6px',
+                background: '#EDF3F6',
+                border: '1px solid #94B8C7',
+                color: '#094E68',
+                fontSize: '0.73rem',
+                fontWeight: 700,
+              }}
+            >
+              <Users size={14} aria-hidden="true" />
+              <span>Mode Kolaborasi Co-PIC (Tanpa Pengajuan Mandiri)</span>
+            </span>
           )}
           {!isLocked && !isUnitMode && !isAdminPrp && !isSpiMode && (
             <button
@@ -4863,7 +5024,22 @@ function KPIEntryContent({
                 <span>Semua Indikator ({calculated.totalIndicatorsCount})</span>
               </strong>
             )
-          ) : calculated.coPicTotalIndicators > 0 ? (
+          ) : !isSelfInputSpi && calculated.coPicTotalIndicators > 0 ? (
+            isCoPicOnlyUnit ? (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem',
+                  color: '#094E68',
+                  fontSize: '0.75rem',
+                  fontWeight: 800,
+                }}
+              >
+                <Users size={14} />
+                <span>Info Kolaborasi Co-PIC ({calculated.coPicTotalIndicators})</span>
+              </span>
+            ) : (
             <div
               role="group"
               aria-label="Filter PIC Utama vs Co-PIC"
@@ -4919,6 +5095,7 @@ function KPIEntryContent({
                 <span>Info Kolaborasi Co-PIC ({calculated.coPicTotalIndicators})</span>
               </button>
             </div>
+            )
           ) : (
             <span
               style={{
@@ -5317,7 +5494,10 @@ function KPIEntryContent({
                   return item.parsedSubs.map((sub, sIdx) => {
                     const subExcelRow = itemExcelMeta?.subRows?.[sIdx] || (itemStartRow ? itemStartRow + sIdx : null);
                     const cellCoordE = subExcelRow ? `E${subExcelRow}` : '';
-                    const coPicValue = isUnitMode && canEditRow && !isLocked && !sub.raw
+                    const boardContributorEmail = String(integratedBoard?.contributorsByItem?.[item.id]?.email || '').trim().toLowerCase();
+                    const currentUnitEmailLower = String(unitUser?.email || '').trim().toLowerCase();
+                    const isPeerUnitContribution = Boolean(boardContributorEmail && boardContributorEmail !== currentUnitEmailLower);
+                    const coPicValue = isUnitMode && canEditRow && !isLocked && !sub.raw && isPeerUnitContribution
                       ? (integratedBoard?.values?.[sub.key] || '')
                       : '';
                     return (

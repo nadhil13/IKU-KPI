@@ -766,6 +766,97 @@ export function remapFormulasOnStructureChange(prevSections = [], nextSections =
   }));
 }
 
+/**
+ * Menggeser koordinat sel Excel (E, F, G, J, K) dan prefix simbolik lama pada item hasil duplikasi
+ * (Duplikat Bagian atau Duplikat Baris) agar rumusnya menunjuk ke baris barunya sendiri, bukan baris asal.
+ */
+export function remapDuplicatedFormulaExpr(prevSections = [], nextSections = [], duplicatePairs = []) {
+  if (!Array.isArray(duplicatePairs) || duplicatePairs.length === 0) return nextSections;
+  const prevNorm = normalizeKpiSections(prevSections);
+  const nextNorm = normalizeKpiSections(nextSections);
+  const prevMap = computeKpiExcelRowMap(prevNorm);
+  const nextMap = computeKpiExcelRowMap(nextNorm);
+
+  const prevPrefixById = new Map();
+  prevNorm.forEach((sec) => {
+    (sec.items || []).forEach((it) => {
+      if (it?.id) prevPrefixById.set(it.id, itemRefPrefix(sec.code, it.no));
+    });
+  });
+  const nextPrefixById = new Map();
+  nextNorm.forEach((sec) => {
+    (sec.items || []).forEach((it) => {
+      if (it?.id) nextPrefixById.set(it.id, itemRefPrefix(sec.code, it.no));
+    });
+  });
+
+  // Peta global seluruh pasangan duplikasi (untuk menangani referensi silang antar-indikator dalam bagian yang diduplikasi)
+  const groupCoordMap = new Map();
+  const groupPrefixMap = new Map();
+  const pairByTargetId = new Map();
+
+  duplicatePairs.forEach((pair) => {
+    if (!pair?.sourceItemId || !pair?.targetItemId) return;
+    pairByTargetId.set(pair.targetItemId, pair);
+    const oldInfo = prevMap.itemRowInfo.get(pair.sourceItemId);
+    const newInfo = nextMap.itemRowInfo.get(pair.targetItemId);
+    if (oldInfo && newInfo) {
+      if (oldInfo.startRow !== newInfo.startRow) {
+        ['F', 'G', 'J', 'K'].forEach((col) => {
+          groupCoordMap.set(`${col}${oldInfo.startRow}`, `${col}${newInfo.startRow}`);
+        });
+      }
+      oldInfo.subRows.forEach((oldSubRow, idx) => {
+        const newSubRow = newInfo.subRows[idx] ?? newInfo.startRow;
+        if (oldSubRow !== newSubRow) {
+          groupCoordMap.set(`E${oldSubRow}`, `E${newSubRow}`);
+          ['F', 'G', 'J', 'K'].forEach((col) => {
+            if (!groupCoordMap.has(`${col}${oldSubRow}`)) {
+              groupCoordMap.set(`${col}${oldSubRow}`, `${col}${newSubRow}`);
+            }
+          });
+        }
+      });
+    }
+    (pair.subKeyPairs || []).forEach(([oldKey, newKey]) => {
+      const oldSubRow = prevMap.subrowRows.get(oldKey);
+      const newSubRow = nextMap.subrowRows.get(newKey);
+      if (oldSubRow && newSubRow && oldSubRow !== newSubRow) {
+        groupCoordMap.set(`E${oldSubRow}`, `E${newSubRow}`);
+      }
+    });
+    const oldPref = prevPrefixById.get(pair.sourceItemId);
+    const newPref = nextPrefixById.get(pair.targetItemId);
+    if (oldPref && newPref && oldPref !== newPref) {
+      groupPrefixMap.set(oldPref, newPref);
+    }
+  });
+
+  if (groupCoordMap.size === 0 && groupPrefixMap.size === 0) return nextSections;
+
+  return nextSections.map((sec) => ({
+    ...sec,
+    items: (sec.items || []).map((item) => {
+      if (!pairByTargetId.has(item.id)) return item;
+      if (item.calcType !== 'custom' || !item.formulaExpr) return item;
+      let updatedExpr = String(item.formulaExpr);
+      if (groupCoordMap.size > 0) {
+        updatedExpr = updatedExpr.replace(/\b([EFGJK]\d+)\b/gi, (match) => {
+          const upper = match.toUpperCase();
+          return groupCoordMap.get(upper) || match;
+        });
+      }
+      if (groupPrefixMap.size > 0) {
+        updatedExpr = updatedExpr.replace(/\b([A-Z]+\d+[A-Z]*)_(I\d+|B|T|C|S)\b/gi, (match, pref, suffix) => {
+          const mapped = groupPrefixMap.get(String(pref).toUpperCase());
+          return mapped ? `${mapped}_${suffix.toUpperCase()}` : match;
+        });
+      }
+      return updatedExpr === item.formulaExpr ? item : { ...item, formulaExpr: updatedExpr };
+    }),
+  }));
+}
+
 const toDeadline = (iso) => (iso ? new Date(`${iso}T23:59:59`) : null);
 
 export const cleanRefCode = (value) => String(value ?? '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
