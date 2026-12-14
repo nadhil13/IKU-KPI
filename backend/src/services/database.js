@@ -953,6 +953,18 @@ function applyKpiRoleSeparationMigrations(db) {
     `).run(now);
   }
 
+  // Bersihkan sisa siaran uji QA13 lama yang sempat tertinggal aktif di basis data produksi
+  try {
+    db.prepare(`
+      UPDATE broadcasts
+      SET active = 0
+      WHERE active = 1
+        AND (LOWER(title) LIKE '%qa13%' OR LOWER(message) LIKE '%qa13%')
+    `).run();
+  } catch {
+    // Abaikan apabila tabel broadcasts belum terisi
+  }
+
   // Pulihkan last_login_at historis dari audit_logs bagi akun yang sudah pernah login sebelum migrasi kolom
   try {
     db.exec(`
@@ -1479,6 +1491,24 @@ export function revokeOtherSessionsForEmail(email, keepJti) {
   return Number(info?.changes) || 0;
 }
 
+export function revokeNonAdminSessions() {
+  const db = getDatabase();
+  const nowIso = new Date().toISOString();
+  const targets = db
+    .prepare("SELECT jti, email FROM sessions WHERE revoked_at IS NULL AND LOWER(role) != 'superadmin_prp'")
+    .all();
+  if (!targets.length) {
+    return { count: 0, jtis: [], emails: [] };
+  }
+  db.prepare("UPDATE sessions SET revoked_at = ? WHERE revoked_at IS NULL AND LOWER(role) != 'superadmin_prp'")
+    .run(nowIso);
+  return {
+    count: targets.length,
+    jtis: targets.map((r) => String(r.jti)).filter(Boolean),
+    emails: [...new Set(targets.map((r) => String(r.email || '').trim().toLowerCase()).filter(Boolean))],
+  };
+}
+
 export function revokeSessionRecord(jti) {
   if (!jti) return;
   const db = getDatabase();
@@ -1876,6 +1906,22 @@ export function verifyAuditChain() {
   return { valid: true, totalEntries: rows.length, headHash: expectedPrev };
 }
 
+const DEFAULT_BROADCAST_TTL_MS = 72 * 60 * 60 * 1000;
+
+function isBroadcastExpired(broadcast, nowMs = Date.now()) {
+  if (!broadcast) return true;
+  if (broadcast.expiresAt) {
+    const expMs = Date.parse(broadcast.expiresAt);
+    if (Number.isFinite(expMs) && expMs < nowMs) return true;
+    return false;
+  }
+  if (broadcast.createdAt) {
+    const createdMs = Date.parse(broadcast.createdAt);
+    if (Number.isFinite(createdMs) && nowMs - createdMs > DEFAULT_BROADCAST_TTL_MS) return true;
+  }
+  return false;
+}
+
 export function createBroadcast({
   title,
   message,
@@ -1891,6 +1937,7 @@ export function createBroadcast({
   const db = getDatabase();
   const id = `bc_${crypto.randomUUID()}`;
   const createdAt = new Date().toISOString();
+  const effectiveExpiresAt = expiresAt || new Date(Date.now() + DEFAULT_BROADCAST_TTL_MS).toISOString();
   const cleanPriority = ['INFO', 'IMPORTANT', 'URGENT'].includes(priority) ? priority : 'IMPORTANT';
   const cleanTargetType = ['ALL', 'ROLE', 'PIC', 'USER'].includes(targetType) ? targetType : 'ALL';
   const cleanTargetValue = cleanTargetType === 'ALL' ? '' : String(targetValue || '').trim();
@@ -1912,7 +1959,7 @@ export function createBroadcast({
     String(senderEmail || 'admin@itpln.ac.id').toLowerCase(),
     String(senderName || 'Admin'),
     createdAt,
-    expiresAt || null,
+    effectiveExpiresAt,
   );
 
   appendAuditLog(
@@ -1951,7 +1998,7 @@ export function getBroadcastById(id) {
 
 export function doesBroadcastMatchUser(broadcast, user) {
   if (!broadcast || !broadcast.active) return false;
-  if (broadcast.expiresAt && new Date(broadcast.expiresAt).getTime() < Date.now()) return false;
+  if (isBroadcastExpired(broadcast)) return false;
   if (!user) return broadcast.targetType === 'ALL';
   const userEmail = String(user.email || '').trim().toLowerCase();
   const senderEmail = String(broadcast.senderEmail || '').trim().toLowerCase();
@@ -1990,7 +2037,9 @@ export function doesBroadcastMatchUser(broadcast, user) {
 export function listBroadcastsForUser(user = null) {
   const db = getDatabase();
   const rows = db.prepare('SELECT id FROM broadcasts WHERE active = 1 ORDER BY created_at DESC LIMIT 50').all();
-  const all = rows.map((r) => getBroadcastById(r.id)).filter(Boolean);
+  const all = rows
+    .map((r) => getBroadcastById(r.id))
+    .filter((b) => b && !isBroadcastExpired(b));
   if (!user || user.role === 'superadmin_prp') return all;
   return all.filter((b) => doesBroadcastMatchUser(b, user));
 }

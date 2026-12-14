@@ -154,6 +154,19 @@ let realtimeStatus = {
   syncPending: false,
   lastSyncError: '',
 };
+let serverClockOffsetMs = 0;
+
+function updateServerClockOffset(serverTimeIso) {
+  if (!serverTimeIso) return;
+  const srvMs = Date.parse(serverTimeIso);
+  if (Number.isFinite(srvMs)) {
+    serverClockOffsetMs = srvMs - Date.now();
+  }
+}
+
+export function getEstimatedServerNowMs() {
+  return Date.now() + serverClockOffsetMs;
+}
 
 function notifyRealtimeStatus(patch) {
   realtimeStatus = { ...realtimeStatus, ...patch };
@@ -1316,6 +1329,34 @@ export async function deleteUserViaBackend(email) {
   return { handled: false };
 }
 
+function handleMaintenanceEviction(maintenanceMessage = '', fallbackError = '') {
+  const user = getCurrentUserFromStorage();
+  if (!user || user.role === 'superadmin_prp') return;
+  const msg = String(
+    maintenanceMessage
+    || 'Portal KPI ITPLN sedang menjalani pemeliharaan terjadwal oleh Admin. Silakan coba kembali beberapa saat lagi.',
+  );
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const rawCfg = localStorage.getItem('prp_system_config');
+      const prevCfg = rawCfg ? JSON.parse(rawCfg) : {};
+      localStorage.setItem(
+        'prp_system_config',
+        JSON.stringify({
+          ...(prevCfg && typeof prevCfg === 'object' ? prevCfg : {}),
+          maintenanceMode: true,
+          maintenanceMessage: msg,
+        }),
+      );
+    }
+  } catch {
+    // Abaikan kuota penyimpanan
+  }
+  emitSessionRevoked(
+    fallbackError || `Mode Pemeliharaan sedang aktif. Sesi Anda diakhiri sementara: ${msg}`,
+  );
+}
+
 export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } = {}) {
   const token = getAccessToken();
   if (!force && bootstrapInFlightPromise && bootstrapInFlightToken === token) {
@@ -1333,6 +1374,17 @@ export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } 
         cache: 'no-store',
         ...(signal ? { signal } : {}),
       });
+      if (res.status === 503) {
+        const ct503 = res.headers.get('content-type') || '';
+        if (ct503.includes('application/json')) {
+          const data503 = await res.json().catch(() => null);
+          if (data503?.code === 'MAINTENANCE_MODE' || data503?.maintenanceMode) {
+            handleMaintenanceEviction(data503.maintenanceMessage, data503.error);
+            return false;
+          }
+        }
+        return false;
+      }
       if (res.status === 401) {
         setAccessToken('');
         notifyRealtimeStatus({ connected: false, mode: 'local-bus' });
@@ -1342,6 +1394,7 @@ export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } 
       if (!res.ok || !contentType.includes('application/json')) return false;
       const data = await res.json();
       if (!data.ok) return false;
+      updateServerClockOffset(data.serverTime);
       const incomingMeta = data.meta && typeof data.meta === 'object' ? data.meta : null;
       if (incomingMeta) {
         const mergedMeta = { ...lastRemoteMeta };
@@ -1405,13 +1458,18 @@ export async function bootstrapFromBackend({ force = false, timeoutMs = 10000 } 
         const prevIds = new Set(readLocalBroadcastsCache().map((b) => b?.id).filter(Boolean));
         saveLocalBroadcastsCache(data.broadcasts, false);
         const user = getCurrentUserFromStorage();
-        const newestUnseen = data.broadcasts.find(
-          (b) => b?.id
-            && !prevIds.has(b.id)
-            && user
-            && doesBroadcastTargetUserClient(b, user)
-            && String(b.senderEmail || '').toLowerCase() !== String(user.email || '').toLowerCase(),
-        );
+        const userEmailLower = String(user?.email || '').trim().toLowerCase();
+        const estNowMs = getEstimatedServerNowMs();
+        const newestUnseen = data.broadcasts.find((b) => {
+          if (!b?.id || prevIds.has(b.id) || !user) return false;
+          if (!doesBroadcastTargetUserClient(b, user)) return false;
+          if (String(b.senderEmail || '').trim().toLowerCase() === userEmailLower) return false;
+          const acks = Array.isArray(b.acknowledgements) ? b.acknowledgements : [];
+          if (acks.some((a) => String(a?.email || '').trim().toLowerCase() === userEmailLower)) return false;
+          const createdMs = Date.parse(b.createdAt || '');
+          if (Number.isFinite(createdMs) && estNowMs - createdMs > 180000) return false;
+          return true;
+        });
         if (newestUnseen) {
           window.dispatchEvent(new CustomEvent('prp-broadcast-incoming-toast', { detail: newestUnseen }));
           dispatchOsNotification({
@@ -1661,6 +1719,16 @@ export async function pingSessionHeartbeatViaBackend() {
       },
       cache: 'no-store',
     });
+    if (res.status === 503) {
+      const ct503 = res.headers.get('content-type') || '';
+      if (ct503.includes('application/json')) {
+        const data503 = await res.json().catch(() => null);
+        if (data503?.code === 'MAINTENANCE_MODE' || data503?.maintenanceMode) {
+          handleMaintenanceEviction(data503.maintenanceMessage, data503.error);
+          return false;
+        }
+      }
+    }
     return res.ok;
   } catch {
     return false;
@@ -1838,6 +1906,23 @@ async function runSingleFlush({ keepalive = false } = {}) {
       }
       // Siarkan ke tab lain hanya SETELAH server mengonfirmasi simpan (200 OK) agar tidak terjadi race overwrite
       broadcastStateUpdatedToTabs(data.stores || storesPayload, user);
+      if (
+        broadcastChannel
+        && user.role === 'superadmin_prp'
+        && storesPayload.prp_system_config
+        && storesPayload.prp_system_config.maintenanceMode === true
+      ) {
+        try {
+          broadcastChannel.postMessage({
+            type: 'maintenance:enabled',
+            originClientId: clientId,
+            maintenanceMessage: String(storesPayload.prp_system_config.maintenanceMessage || ''),
+            at: new Date().toISOString(),
+          });
+        } catch {
+          // Abaikan kegagalan BroadcastChannel
+        }
+      }
       notifyRealtimeStatus({
         connected: true,
         mode: sseSource && sseSource.readyState === 1 ? 'server-sse' : 'server-digest',
@@ -1861,6 +1946,14 @@ async function runSingleFlush({ keepalive = false } = {}) {
       } catch {
         // Abaikan
       }
+    }
+    if (res.status === 503 && (errJson?.code === 'MAINTENANCE_MODE' || errJson?.maintenanceMode)) {
+      Object.keys(storesPayload).forEach((k) => {
+        pendingStoreKeys.delete(k);
+        inFlightPushKeys.delete(k);
+      });
+      handleMaintenanceEviction(errJson.maintenanceMessage, errJson.error);
+      return { outcome: 'rejected', ok: false, status: 503, code: 'MAINTENANCE_MODE', error: errMsg };
     }
     if (res.status === 409 && errJson?.code === 'VERSION_CONFLICT') {
       // Penulisan basi ditolak server (optimistic locking): segera serap state terbaru dari server agar tidak terjadi rollback
@@ -2117,9 +2210,25 @@ function saveLocalBroadcastsCache(list, broadcastOverChannel = true, { channelTy
   }
 }
 
+const DEFAULT_BROADCAST_TTL_MS = 72 * 60 * 60 * 1000;
+
+function isClientBroadcastExpired(broadcast) {
+  if (!broadcast) return true;
+  if (broadcast.expiresAt) {
+    const expMs = Date.parse(broadcast.expiresAt);
+    if (Number.isFinite(expMs) && expMs < getEstimatedServerNowMs()) return true;
+    return false;
+  }
+  if (broadcast.createdAt) {
+    const createdMs = Date.parse(broadcast.createdAt);
+    if (Number.isFinite(createdMs) && getEstimatedServerNowMs() - createdMs > DEFAULT_BROADCAST_TTL_MS) return true;
+  }
+  return false;
+}
+
 export function doesBroadcastTargetUserClient(broadcast, user) {
   if (!broadcast || broadcast.active === false) return false;
-  if (broadcast.expiresAt && new Date(broadcast.expiresAt).getTime() < Date.now()) return false;
+  if (isClientBroadcastExpired(broadcast)) return false;
   if (!user) return false;
   const userEmail = String(user.email || '').trim().toLowerCase();
   const senderEmail = String(broadcast.senderEmail || '').trim().toLowerCase();
@@ -2166,7 +2275,7 @@ export function getManageableBroadcasts(user) {
   if (user.role === 'superadmin_prp') {
     return all.filter((b) => {
       if (!b || b.active === false) return false;
-      if (b.expiresAt && new Date(b.expiresAt).getTime() < Date.now()) return false;
+      if (isClientBroadcastExpired(b)) return false;
       return true;
     });
   }
@@ -2352,6 +2461,16 @@ export async function fetchActiveBroadcastsViaBackend() {
       cache: 'no-store',
       ...(signal ? { signal } : {}),
     });
+    if (res.status === 503) {
+      const ct503 = res.headers.get('content-type') || '';
+      if (ct503.includes('application/json')) {
+        const data503 = await res.json().catch(() => null);
+        if (data503?.code === 'MAINTENANCE_MODE' || data503?.maintenanceMode) {
+          handleMaintenanceEviction(data503.maintenanceMessage, data503.error);
+          return [];
+        }
+      }
+    }
     if (!res.ok) return readLocalBroadcastsCache();
     const data = await res.json();
     if (reqSeq !== broadcastFetchSeq) {
@@ -2359,7 +2478,26 @@ export async function fetchActiveBroadcastsViaBackend() {
       return readLocalBroadcastsCache();
     }
     if (data?.ok && Array.isArray(data.broadcasts)) {
+      const prevIds = new Set(readLocalBroadcastsCache().map((b) => b?.id).filter(Boolean));
       saveLocalBroadcastsCache(data.broadcasts, false);
+      if (isBootstrapHydratedForCurrentTab()) {
+        const user = getCurrentUserFromStorage();
+        const userEmailLower = String(user?.email || '').trim().toLowerCase();
+        const estNowMs = getEstimatedServerNowMs();
+        const newestUnseen = data.broadcasts.find((b) => {
+          if (!b?.id || prevIds.has(b.id) || !user) return false;
+          if (!doesBroadcastTargetUserClient(b, user)) return false;
+          if (String(b.senderEmail || '').trim().toLowerCase() === userEmailLower) return false;
+          const acks = Array.isArray(b.acknowledgements) ? b.acknowledgements : [];
+          if (acks.some((a) => String(a?.email || '').trim().toLowerCase() === userEmailLower)) return false;
+          const createdMs = Date.parse(b.createdAt || '');
+          if (Number.isFinite(createdMs) && estNowMs - createdMs > 180000) return false;
+          return true;
+        });
+        if (newestUnseen) {
+          window.dispatchEvent(new CustomEvent('prp-broadcast-incoming-toast', { detail: newestUnseen }));
+        }
+      }
       return filterOutStoppedBroadcasts(data.broadcasts);
     }
   } catch {
@@ -2515,6 +2653,8 @@ export function connectRealtimeEngine() {
           }
           const filtered = readLocalBroadcastsCache().filter((b) => b && b.id !== msg.broadcastId);
           saveLocalBroadcastsCache(filtered, false);
+        } else if (msg.type === 'maintenance:enabled') {
+          handleMaintenanceEviction(msg.maintenanceMessage || '');
         } else if (msg.type === 'broadcast:published' && msg.broadcast) {
           const user = getCurrentUserFromStorage();
           const isTarget = Boolean(user && doesBroadcastTargetUserClient(msg.broadcast, user));
@@ -2522,6 +2662,9 @@ export function connectRealtimeEngine() {
           if (isTarget || isAdminManager) {
             const current = readLocalBroadcastsCache().filter((b) => b.id !== msg.broadcast.id);
             saveLocalBroadcastsCache([msg.broadcast, ...current], false);
+          }
+          if (isTarget && String(msg.broadcast.senderEmail || '').toLowerCase() !== String(user.email || '').toLowerCase()) {
+            window.dispatchEvent(new CustomEvent('prp-broadcast-incoming-toast', { detail: msg.broadcast }));
           }
         } else if (msg.type === 'broadcast:sync' && Array.isArray(msg.broadcasts)) {
           if (Array.isArray(msg.stoppedIds)) {
@@ -2605,6 +2748,18 @@ export function connectRealtimeEngine() {
         headers: { Authorization: `Bearer ${token}` },
         cache: 'no-store',
       });
+      if (res.status === 503) {
+        const ct503 = res.headers.get('content-type') || '';
+        if (ct503.includes('application/json')) {
+          const data503 = await res.json().catch(() => null);
+          if (data503?.code === 'MAINTENANCE_MODE' || data503?.maintenanceMode) {
+            closeSse();
+            handleMaintenanceEviction(data503.maintenanceMessage, data503.error);
+            return;
+          }
+        }
+        return;
+      }
       if (res.status === 401) {
         setAccessToken('');
         closeSse();
@@ -2616,6 +2771,7 @@ export function connectRealtimeEngine() {
       if (!contentType.includes('application/json')) return;
       const data = await res.json();
       if (!data?.ok) return;
+      updateServerClockOffset(data.serverTime);
 
       if (data.appVersion?.buildId) {
         handleRemoteBuildId(data.appVersion.buildId, data.appVersion.builtAt, 'realtime-digest');

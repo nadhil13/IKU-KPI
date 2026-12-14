@@ -1,16 +1,17 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": [
-    "react",
-    "oxc"
-  ],
+  "env": {
+    "browser": true,
+    "es2024": true,
+    "node": true
+  },
+  "globals": {
+    "__PERFORMA_BUILD_ID__": "readonly",
+    "caches": "readonly",
+    "clients": "readonly",
+    "self": "readonly"
+  },
   "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": [
-      "warn",
-      {
-        "allowConstantExport": true
-      }
-    ]
+    "no-undef": "error"
   }
 }

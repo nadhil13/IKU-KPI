@@ -378,7 +378,9 @@ export default function AdminPRPDashboard({ executiveOnly = false } = {}) {
       : null;
 
     const contributingUnitCount = Array.isArray(board?.unitStatuses)
-      ? board.unitStatuses.filter((u) => u.status && u.status !== 'BELUM_MENGISI').length
+      ? board.unitStatuses.filter(
+          (u) => u.status && !['BELUM_MENGISI', 'COPIC_ONLY', 'EMPTY'].includes(u.status),
+        ).length
       : 0;
 
     return {

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Bell, Radio, AlertTriangle, CheckCircle2, X } from 'lucide-react';
 
 const POPUP_DURATION_MS = 5000;
+const EXIT_ANIM_MS = 220;
 
 const KIND_META = {
   REVISION: { label: 'CATATAN REVISI', accent: '#B45309', bg: '#FFFBEB', border: '#D97706', icon: AlertTriangle },
@@ -15,23 +16,23 @@ const KIND_META = {
   WORKFLOW: { label: 'ALUR KINERJA KPI', accent: '#094E68', bg: '#FFFFFF', border: '#094E68', icon: Bell },
 };
 
-function CornerPopupCard({ item, onDismiss, onOpen }) {
-  const [paused, setPaused] = useState(false);
-  const remainingRef = useRef(item.durationMs || POPUP_DURATION_MS);
-  const startedAtRef = useRef(0);
+function CornerPopupCard({ item, onDismiss, onOpen, onAcknowledge }) {
+  const [exiting, setExiting] = useState(false);
+  const durationMs = Math.max(2500, Math.min(8000, Number(item.durationMs) || POPUP_DURATION_MS));
 
   useEffect(() => {
-    if (paused) return undefined;
-    startedAtRef.current = Date.now();
-    const timer = window.setTimeout(() => {
+    const fadeDelay = Math.max(200, durationMs - EXIT_ANIM_MS);
+    const fadeTimer = window.setTimeout(() => {
+      setExiting(true);
+    }, fadeDelay);
+    const dismissTimer = window.setTimeout(() => {
       onDismiss(item.popupKey);
-    }, Math.max(250, remainingRef.current));
+    }, durationMs);
     return () => {
-      window.clearTimeout(timer);
-      const elapsed = Date.now() - startedAtRef.current;
-      remainingRef.current = Math.max(0, remainingRef.current - elapsed);
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(dismissTimer);
     };
-  }, [paused, item.popupKey, onDismiss]);
+  }, [durationMs, item.popupKey, onDismiss]);
 
   const kindKey = String(item.kind || 'SYSTEM').toUpperCase();
   const tone = KIND_META[kindKey] || {
@@ -42,16 +43,16 @@ function CornerPopupCard({ item, onDismiss, onOpen }) {
     icon: Bell,
   };
   const IconComp = tone.icon;
+  const broadcastId = item.meta?.broadcastId || (kindKey === 'BROADCAST' ? item.id : '');
 
   return (
     <div
       role="status"
       aria-live="polite"
+      data-notification-corner-popup="true"
       data-notification-popup-id={item.id || item.popupKey}
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
-      onBlur={() => setPaused(false)}
+      data-popup-duration-ms={durationMs}
+      className={`notif-corner-card ${exiting ? 'notif-corner-card-exit' : ''}`}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.stopPropagation();
@@ -65,7 +66,7 @@ function CornerPopupCard({ item, onDismiss, onOpen }) {
         background: tone.bg,
         border: `1px solid ${tone.border}`,
         borderLeft: `4px solid ${tone.accent}`,
-        boxShadow: '0 14px 32px rgba(7, 37, 52, 0.18)',
+        boxShadow: '0 14px 32px rgba(7, 37, 52, 0.2)',
         padding: '0.8rem 0.9rem 0.9rem',
         color: '#072534',
         pointerEvents: 'auto',
@@ -142,36 +143,61 @@ function CornerPopupCard({ item, onDismiss, onOpen }) {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '0.5rem',
+          gap: '0.45rem',
           flexWrap: 'wrap',
         }}
       >
         <span style={{ fontSize: '0.66rem', color: '#475569', fontWeight: 600 }}>
           Tersimpan di Bel Notifikasi sampai dibaca
         </span>
-        {item.actionUrl && (
-          <button
-            type="button"
-            onClick={() => onOpen(item)}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.28rem',
-              minHeight: '32px',
-              padding: '0.22rem 0.6rem',
-              borderRadius: '6px',
-              border: `1px solid ${tone.accent}`,
-              background: '#FFFFFF',
-              color: tone.accent,
-              fontSize: '0.71rem',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            <span>{item.actionLabel || 'Buka'}</span>
-            <ArrowUpRight size={13} />
-          </button>
-        )}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+          {kindKey === 'BROADCAST' && broadcastId && onAcknowledge && (
+            <button
+              type="button"
+              onClick={() => onAcknowledge(item, broadcastId)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.28rem',
+                minHeight: '32px',
+                padding: '0.22rem 0.6rem',
+                borderRadius: '6px',
+                border: '1px solid #094E68',
+                background: '#094E68',
+                color: '#FFFFFF',
+                fontSize: '0.7rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <CheckCircle2 size={12} />
+              <span>Konfirmasi Dibaca</span>
+            </button>
+          )}
+          {item.actionUrl && (
+            <button
+              type="button"
+              onClick={() => onOpen(item)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.28rem',
+                minHeight: '32px',
+                padding: '0.22rem 0.6rem',
+                borderRadius: '6px',
+                border: `1px solid ${tone.accent}`,
+                background: '#FFFFFF',
+                color: tone.accent,
+                fontSize: '0.71rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <span>{item.actionLabel || 'Buka'}</span>
+              <ArrowUpRight size={13} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div
@@ -191,8 +217,7 @@ function CornerPopupCard({ item, onDismiss, onOpen }) {
             height: '100%',
             background: tone.accent,
             transformOrigin: 'left center',
-            animation: `notifPopupDrain ${item.durationMs || POPUP_DURATION_MS}ms linear forwards`,
-            animationPlayState: paused ? 'paused' : 'running',
+            animation: `notifPopupDrain ${durationMs}ms linear forwards`,
           }}
         />
       </div>
@@ -200,7 +225,7 @@ function CornerPopupCard({ item, onDismiss, onOpen }) {
   );
 }
 
-export default function NotificationCornerPopups({ items = [], onDismiss, onOpen }) {
+export default function NotificationCornerPopups({ items = [], onDismiss, onOpen, onAcknowledge }) {
   if (!Array.isArray(items) || items.length === 0 || typeof document === 'undefined') {
     return null;
   }
@@ -208,15 +233,27 @@ export default function NotificationCornerPopups({ items = [], onDismiss, onOpen
   return createPortal(
     <>
       <style>{`
+        @keyframes notifPopupEnter {
+          from { opacity: 0; transform: translate3d(16px, -8px, 0); }
+          to { opacity: 1; transform: translate3d(0, 0, 0); }
+        }
         @keyframes notifPopupDrain {
           from { transform: scaleX(1); }
           to { transform: scaleX(0); }
         }
+        .notif-corner-card {
+          animation: notifPopupEnter 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+          transition: opacity ${EXIT_ANIM_MS}ms ease, transform ${EXIT_ANIM_MS}ms ease;
+        }
+        .notif-corner-card-exit {
+          opacity: 0;
+          transform: translate3d(12px, -4px, 0);
+        }
         .notif-corner-stack {
           position: fixed;
+          top: 74px;
           right: 20px;
-          bottom: 20px;
-          z-index: 1260;
+          z-index: 1400;
           width: min(390px, calc(100vw - 24px));
           display: flex;
           flex-direction: column;
@@ -225,16 +262,17 @@ export default function NotificationCornerPopups({ items = [], onDismiss, onOpen
         }
         @media (max-width: 640px) {
           .notif-corner-stack {
-            top: 72px;
-            bottom: auto;
+            top: 68px;
             right: 12px;
             left: 12px;
             width: auto;
           }
         }
         @media (prefers-reduced-motion: reduce) {
+          .notif-corner-card,
           .notif-corner-timer-bar {
             animation: none !important;
+            transition: none !important;
           }
         }
       `}</style>
@@ -245,6 +283,7 @@ export default function NotificationCornerPopups({ items = [], onDismiss, onOpen
             item={item}
             onDismiss={onDismiss}
             onOpen={onOpen}
+            onAcknowledge={onAcknowledge}
           />
         ))}
       </div>

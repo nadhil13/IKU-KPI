@@ -3423,13 +3423,20 @@ export function readIntegratedKpiBoard(formId, state = readKpiWorkflow(), { conf
       acc + (sec.items || []).filter((item) => !canUserEditKpiItem(item, unitProxy) && isUserCoPicOnKpiItem(item, unitProxy)).length
     ), 0);
     const isCoPicOnly = assignedCount === 0 && coPicCount > 0;
+    const hasDraftValues = Boolean(
+      draft
+      && (
+        Object.values(draft.values || {}).some((v) => String(v ?? '').trim() !== '')
+        || Object.values(draft.notes || {}).some((v) => String(v ?? '').trim() !== '')
+      ),
+    );
     return {
       email: unit.email,
       name: unit.name,
       picCodes: unit.picCodes || [],
       assignedCount,
       coPicCount,
-      status: sub?.status || (draft ? 'DRAFT' : (isCoPicOnly ? 'COPIC_ONLY' : 'BELUM_MENGISI')),
+      status: sub?.status || (hasDraftValues ? 'DRAFT' : (isCoPicOnly ? 'COPIC_ONLY' : 'BELUM_MENGISI')),
       submittedAt: sub?.submittedAt || draft?.updatedAt || null,
       evidenceCount: ev.length,
       verifiedEvidenceCount: ev.filter((e) => e.status === 'VERIFIED').length,

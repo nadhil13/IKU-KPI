@@ -34,6 +34,7 @@ import {
   markSessionInactive,
   LIVE_SESSION_TTL_SECONDS,
   revokeSessionRecord,
+  revokeNonAdminSessions,
   listActiveSessionsForEmail,
   listAllActiveSessions,
   revokeOtherSessionsForEmail,
@@ -100,6 +101,7 @@ import {
   publishAuditLogEvent,
   notifyConcurrentLoginByEmail,
   notifyRevokedSessions,
+  notifyRevokedNonAdminSessions,
   disconnectSseClientByJti,
   notifySessionCountUpdated,
   getActiveSseJtisForEmail,
@@ -1249,6 +1251,30 @@ function resolveAuthenticatedUser(req, urlObj, { allowQueryToken = false } = {})
   return { ...safeUser, jti: claims.jti, tokenIat: Number(claims.iat || 0) };
 }
 
+function rejectIfMaintenanceModeForNonAdmin(req, res, urlObj, { allowQueryToken = false } = {}) {
+  const sysCfg = readKvStore('prp_system_config', {}).value || {};
+  if (!sysCfg.maintenanceMode) return false;
+  const token = extractTokenFromRequest(req, urlObj, { allowQueryToken });
+  if (!token) return false;
+  const claims = verifyAccessToken(token);
+  if (!claims) return false;
+  const dbUser = findUserByEmail(claims.sub);
+  const effectiveRole = String(dbUser?.role || claims.role || '').trim().toLowerCase();
+  if (effectiveRole === 'superadmin_prp') return false;
+  const maintenanceMessage = String(
+    sysCfg.maintenanceMessage
+    || 'Portal KPI ITPLN sedang menjalani pemeliharaan terjadwal oleh Admin. Silakan coba kembali beberapa saat lagi.',
+  );
+  sendJson(res, 503, {
+    ok: false,
+    code: 'MAINTENANCE_MODE',
+    maintenanceMode: true,
+    maintenanceMessage,
+    error: `Mode Pemeliharaan sedang aktif. Sesi Anda diakhiri sementara: ${maintenanceMessage}`,
+  });
+  return true;
+}
+
 const recentRemoteHeartbeatTouchByJti = new Map();
 
 async function touchRemoteHeartbeatThrottled(jti, minIntervalMs = 18000) {
@@ -1370,6 +1396,9 @@ export async function handleApiRequest(req, res) {
     if (isRemotePersistenceEnabled() && !req._remotePreSynced) {
       await syncFromRemoteIfNeeded(getDatabase());
       req._remotePreSynced = true;
+    }
+    if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj, { allowQueryToken: true })) {
+      return true;
     }
     const caller = resolveAuthenticatedUser(req, urlObj, { allowQueryToken: true });
     if (!caller) {
@@ -2068,6 +2097,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/auth/sessions/heartbeat' && req.method === 'POST') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan.' });
@@ -2080,6 +2110,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/auth/sessions' && req.method === 'GET') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan.' });
@@ -2158,6 +2189,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/auth/me' && req.method === 'GET') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Sesi belum terautentikasi.' });
@@ -2235,6 +2267,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/bootstrap' && req.method === 'GET') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk memuat data sistem.' });
@@ -2276,6 +2309,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/audit' && req.method === 'GET') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk membaca jejak audit sistem.' });
@@ -2314,6 +2348,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/realtime/digest' && req.method === 'GET') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk memeriksa digest realtime.' });
@@ -2598,6 +2633,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/evidence/upload' && req.method === 'POST') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mengunggah berkas bukti.' });
@@ -3335,6 +3371,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/spi/inspection' && req.method === 'POST') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk memperbarui status pemeriksaan SPI.' });
@@ -3798,6 +3835,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/sync/push' && req.method === 'POST') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk menyinkronkan data ke server pusat.' });
@@ -4136,9 +4174,28 @@ export async function handleApiRequest(req, res) {
                 const prevMaint = Boolean(previousSystemConfigForSync?.maintenanceMode);
                 const nextMaint = Boolean(valueToPersist?.maintenanceMode);
                 if (prevMaint !== nextMaint) {
+                  let evictedSummary = '';
+                  if (nextMaint) {
+                    const evicted = revokeNonAdminSessions();
+                    const maintMsg = String(
+                      valueToPersist?.maintenanceMessage
+                      || 'Portal KPI ITPLN sedang menjalani pemeliharaan terjadwal oleh Admin. Sesi Anda diakhiri sementara.',
+                    );
+                    if (evicted.count > 0) {
+                      evictedSummary = ` (${evicted.count} sesi non-Admin diakhiri)`;
+                    }
+                    schedulePostCommit(() => {
+                      if (evicted.jtis.length > 0) {
+                        deleteRemoteSessionHeartbeatsBatch(evicted.jtis).catch(() => undefined);
+                      }
+                      notifyRevokedNonAdminSessions(
+                        `Mode Pemeliharaan diaktifkan oleh Admin. Sesi Anda diakhiri sementara: ${maintMsg}`,
+                      );
+                    });
+                  }
                   appendAuditLog(
                     'MAINTENANCE_MODE_DIPERBARUI',
-                    `Mode pemeliharaan diubah menjadi ${nextMaint ? 'AKTIF' : 'NONAKTIF'} oleh ${caller.email}`,
+                    `Mode pemeliharaan diubah menjadi ${nextMaint ? 'AKTIF' : 'NONAKTIF'} oleh ${caller.email}${evictedSummary}`,
                     caller.email,
                     ip,
                   );
@@ -4700,6 +4757,7 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/broadcasts' && req.method === 'GET') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk memuat daftar siaran.' });
@@ -4823,6 +4881,7 @@ export async function handleApiRequest(req, res) {
 
     const ackMatch = pathname.match(/^\/api\/v1\/broadcasts\/([^/]+)\/ack$/);
     if (ackMatch && req.method === 'POST') {
+      if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) return true;
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mengonfirmasi siaran.' });

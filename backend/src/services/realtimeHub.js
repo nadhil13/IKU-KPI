@@ -418,6 +418,30 @@ export function notifyRevokedSessions(
   return notified;
 }
 
+export function notifyRevokedNonAdminSessions(
+  reason = 'Sistem sedang dalam Mode Pemeliharaan. Sesi Anda diakhiri sementara hingga pemeliharaan selesai.',
+) {
+  let notified = 0;
+  for (const [id, client] of clients.entries()) {
+    if (!client.user || client.user.role === 'superadmin_prp') continue;
+    sendSseEvent(client, 'session:revoked', {
+      email: String(client.user.email || '').trim().toLowerCase(),
+      code: 'MAINTENANCE_MODE',
+      maintenanceMode: true,
+      reason,
+      at: new Date().toISOString(),
+    });
+    try {
+      client.res.end();
+    } catch {
+      // Abaikan
+    }
+    clients.delete(id);
+    notified += 1;
+  }
+  return notified;
+}
+
 export function publishBroadcastListSync() {
   let delivered = 0;
   const now = new Date().toISOString();

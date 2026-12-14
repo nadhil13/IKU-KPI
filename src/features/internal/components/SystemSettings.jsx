@@ -315,7 +315,7 @@ export default function SystemSettings() {
                 Mode pemeliharaan sistem ({config.maintenanceMode ? 'AKTIF' : 'NONAKTIF'})
               </strong>
               <span style={{ fontSize: '0.76rem', color: '#334155', lineHeight: 1.55 }}>
-                Batasi akses masuk hanya untuk akun Admin dan tampilkan layar pemeliharaan otomatis pada seluruh akun Unit Kerja maupun SPI saat pembaruan web berlangsung.
+                Aktifkan untuk langsung mengeluarkan sesi non-Admin yang sedang login, menahan akses masuk baru kecuali Admin, serta menjaga integritas data selama pembaruan sistem berlangsung.
               </span>
             </div>
           </label>

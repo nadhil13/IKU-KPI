@@ -118,6 +118,8 @@ function escapeHtml(value) {
 export default function KPISubmissionInbox({
   selected: controlledSelected,
   onSelect,
+  selectedPeriod: controlledSelectedPeriod,
+  onSelectedPeriodChange,
   statusFilter,
   onStatusFilterChange,
   searchQuery,
@@ -200,11 +202,13 @@ export default function KPISubmissionInbox({
     void auditTick;
     return listKpiPeriodsWithStatus(state);
   }, [state, auditTick]);
-  const [rawSelectedPeriod, setSelectedPeriod] = useState(() => {
+  const [internalSelectedPeriod, setInternalSelectedPeriod] = useState(() => {
     const pList = listKpiPeriodsWithStatus(state);
     const active = pList.find((p) => p.inputOpen || p.status === 'Active');
     return active?.year || active?.id || '2026';
   });
+  const rawSelectedPeriod = controlledSelectedPeriod !== undefined ? controlledSelectedPeriod : internalSelectedPeriod;
+  const setSelectedPeriod = onSelectedPeriodChange || setInternalSelectedPeriod;
 
   const selectedPeriod = useMemo(() => {
     if (rawSelectedPeriod === 'ALL' || periodsWithStatus.length === 0) return rawSelectedPeriod;

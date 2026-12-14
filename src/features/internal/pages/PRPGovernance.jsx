@@ -14,6 +14,7 @@ import {
   captureWorkflowMutationSnapshot,
   ensureKpiFormForPeriod,
   getFormForPeriod,
+  listKpiPeriodsWithStatus,
   readKpiWorkflow,
   removeKpiFormsForDeletedPeriod,
   resetAllFormKpiData,
@@ -452,6 +453,11 @@ export default function PRPGovernance() {
   const [newPeriodTemplate, setNewPeriodTemplate] = useState('blank');
   const [submissionsStatusFilter, setSubmissionsStatusFilter] = useState('');
   const [submissionsSearch, setSubmissionsSearch] = useState('');
+  const [submissionsPeriod, setSubmissionsPeriod] = useState(() => {
+    const pList = listKpiPeriodsWithStatus(readKpiWorkflow());
+    const active = pList.find((p) => p.inputOpen || p.status === 'Active');
+    return active?.year || active?.id || '2026';
+  });
   const [kpiSelected, setKpiSelected] = useState(null);
   const [showAllLoginSummary, setShowAllLoginSummary] = useState(true);
   const [usersTick, setUsersTick] = useState(0);
@@ -1674,6 +1680,8 @@ export default function PRPGovernance() {
               </div>
               <AllSubmissionsTable
                 onReviewKpi={(target) => setKpiSelected({ ...target })}
+                selectedPeriod={submissionsPeriod}
+                onSelectedPeriodChange={setSubmissionsPeriod}
                 statusFilter={submissionsStatusFilter}
                 onStatusFilterChange={setSubmissionsStatusFilter}
                 searchQuery={submissionsSearch}
@@ -1682,6 +1690,8 @@ export default function PRPGovernance() {
               <KPISubmissionInbox
                 selected={kpiSelected}
                 onSelect={setKpiSelected}
+                selectedPeriod={submissionsPeriod}
+                onSelectedPeriodChange={setSubmissionsPeriod}
                 statusFilter={submissionsStatusFilter}
                 onStatusFilterChange={setSubmissionsStatusFilter}
                 searchQuery={submissionsSearch}

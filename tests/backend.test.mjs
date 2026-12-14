@@ -3286,6 +3286,11 @@ test('Regresi Batch 5 (#2 sleep/logout sesi ganda, #3 anti duplikasi submit, #7/
   assert.equal(spiMaintLogin.json.maintenanceMode, true);
   assert.match(spiMaintLogin.json.error, /Mode Pemeliharaan/i);
 
+  // Batch 16 (#6): Sesi non-Admin yang sudah login sebelum maintenance WAJIB langsung diblokir 503 MAINTENANCE_MODE & dicabut
+  const baktDigestDuringMaint = await invokeApi('GET', '/api/v1/realtime/digest', { token: baktToken });
+  assert.equal(baktDigestDuringMaint.status, 503);
+  assert.equal(baktDigestDuringMaint.json.code, 'MAINTENANCE_MODE');
+
   // Matikan maintenance untuk uji #3 dan #9g
   await invokeApi('POST', '/api/v1/sync/push', {
     token: adminToken,
@@ -3300,9 +3305,18 @@ test('Regresi Batch 5 (#2 sleep/logout sesi ganda, #3 anti duplikasi submit, #7/
     },
   });
 
+  // Token BAKT pra-maintenance wajib tetap tidak berlaku (401) setelah maintenance dimatikan; wajib login ulang
+  const baktOldTokenCheck = await invokeApi('GET', '/api/v1/auth/me', { token: baktToken });
+  assert.equal(baktOldTokenCheck.status, 401);
+  const baktRelogin = await invokeApi('POST', '/api/v1/auth/login', {
+    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+  });
+  assert.equal(baktRelogin.status, 200);
+  const freshBaktToken = baktRelogin.json.accessToken;
+
   // #9g: Autosave draf murni unit TIDAK boleh menulis KPI_UNIT_SYNC ke audit_logs
   const { listAuditLogs } = await import('../backend/src/services/database.js');
-  const bootBakt = await invokeApi('GET', '/api/v1/bootstrap', { token: baktToken });
+  const bootBakt = await invokeApi('GET', '/api/v1/bootstrap', { token: freshBaktToken });
   const activeWf = bootBakt.json.stores.prp_kpi_distribution_v1;
   const formId = activeWf.forms[0].id;
   const baktItem = (activeWf.forms[0].sections || [])
@@ -3312,7 +3326,7 @@ test('Regresi Batch 5 (#2 sleep/logout sesi ganda, #3 anti duplikasi submit, #7/
   const baktKey = `${formId}:bakt@itpln.ac.id`;
   const auditsBeforeDraft = listAuditLogs(200).filter((a) => a.action === 'KPI_UNIT_SYNC').length;
   const draftPush = await invokeApi('POST', '/api/v1/sync/push', {
-    token: baktToken,
+    token: freshBaktToken,
     body: {
       stores: {
         prp_kpi_distribution_v1: {
@@ -3331,7 +3345,7 @@ test('Regresi Batch 5 (#2 sleep/logout sesi ganda, #3 anti duplikasi submit, #7/
   // #3: Submit unit mengirim prp_kpi_distribution_v1 + prp_notifications_v1 bersamaan -> wajib menghasilkan TEPAT 1 notifikasi ke Admin
   const nowSubmitIso = new Date().toISOString();
   const submitPush = await invokeApi('POST', '/api/v1/sync/push', {
-    token: baktToken,
+    token: freshBaktToken,
     body: {
       stores: {
         prp_kpi_distribution_v1: {
@@ -6202,8 +6216,14 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
     });
     assert.equal(seedWfRes.status, 200);
 
+    const spiRelogin14 = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'spi@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(spiRelogin14.status, 200);
+    const spiToken14 = spiRelogin14.json.accessToken;
+
     const spiInspectRes = await invokeApi('POST', '/api/v1/spi/inspection', {
-      token: spiLoginB.json.accessToken,
+      token: spiToken14,
       body: {
         formId: spiSaveFormId,
         period: 'QA14',
@@ -6243,7 +6263,7 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
     assert.ok(adminPdfStr.includes('SPI: Sesuai Bukti'), 'PDF Admin dengan custom rows wajib menampilkan SPI: Sesuai Bukti');
 
     const spiServerPdfRes = await invokeApi('POST', '/api/v1/reports/kpi/pdf', {
-      token: spiLoginB.json.accessToken,
+      token: spiToken14,
       body: {
         period: 'QA14',
         confirmedOnly: true,
@@ -6334,6 +6354,84 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
       token: rektorLogin15.json.accessToken,
     });
     assert.equal(meAfterRevokeAll.status, 401, 'Token sesi saat ini wajib langsung tidak berlaku setelah Keluar dari Semua Sesi');
+
+    // === REGRESI BATCH 16 ===
+    // (16.1) Siaran uji QA13 lama & siaran tanpa expiresAt yang berusia > 72 jam tidak boleh tampil ke unit/SPI/Admin
+    const freshBc16 = await invokeApi('POST', '/api/v1/broadcasts', {
+      token: adminLoginB.json.accessToken,
+      body: { title: 'Siaran Normal Batch 16', message: 'Uji TTL default 72 jam', priority: 'INFO', targetType: 'ALL' },
+    });
+    assert.equal(freshBc16.status, 201);
+    assert.ok(Boolean(freshBc16.json.broadcast?.expiresAt), 'Siaran baru wajib memiliki expiresAt default (72 jam)');
+    const dbInst16 = getDatabase();
+    const staleDateIso = new Date(Date.now() - 96 * 60 * 60 * 1000).toISOString();
+    dbInst16.prepare(`
+      INSERT INTO broadcasts (id, title, message, priority, target_type, target_value, action_url, action_label, sender_email, sender_name, active, created_at, expires_at)
+      VALUES ('bc_qa13_stale_test', 'Siaran Uji QA13 Lama', 'Banner sisa QA13', 'URGENT', 'ALL', '', '/internal', 'Buka', 'admin@itpln.ac.id', 'Admin', 1, ?, NULL)
+    `).run(staleDateIso);
+    const listBc16 = await invokeApi('GET', '/api/v1/broadcasts', { token: adminLoginB.json.accessToken });
+    assert.equal(listBc16.status, 200);
+    assert.equal(
+      (listBc16.json.broadcasts || []).some((b) => b.id === 'bc_qa13_stale_test'),
+      false,
+      'Siaran basi (>72 jam tanpa expiresAt) tidak boleh muncul sebagai siaran aktif',
+    );
+    await invokeApi('POST', '/api/v1/broadcasts/deactivate-all', { token: adminLoginB.json.accessToken });
+
+    // (16.2) Pengeluaran sesi non-Admin yang sudah login saat Mode Pemeliharaan diaktifkan
+    const ppaPreMaint = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(ppaPreMaint.status, 200);
+    const ppaPreToken = ppaPreMaint.json.accessToken;
+    const enableMaint16 = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        stores: {
+          prp_system_config: {
+            institutionName: 'ITPLN',
+            maintenanceMode: true,
+            maintenanceMessage: 'Pemeliharaan Terjadwal Batch 16',
+            minimumPasswordLength: 8,
+          },
+        },
+      },
+    });
+    assert.equal(enableMaint16.status, 200);
+    // Sesi PPA yang sudah login sebelum maintenance wajib langsung ditolak 503 MAINTENANCE_MODE di digest, bootstrap, & me
+    const ppaDigestMaint = await invokeApi('GET', '/api/v1/realtime/digest', { token: ppaPreToken });
+    assert.equal(ppaDigestMaint.status, 503);
+    assert.equal(ppaDigestMaint.json.code, 'MAINTENANCE_MODE');
+    const ppaBootMaint = await invokeApi('GET', '/api/v1/bootstrap', { token: ppaPreToken });
+    assert.equal(ppaBootMaint.status, 503);
+    assert.equal(ppaBootMaint.json.code, 'MAINTENANCE_MODE');
+    const ppaMeMaint = await invokeApi('GET', '/api/v1/auth/me', { token: ppaPreToken });
+    assert.equal(ppaMeMaint.status, 503);
+    assert.equal(ppaMeMaint.json.code, 'MAINTENANCE_MODE');
+    // Sesi Admin sendiri wajib tetap aktif (200 OK) selama maintenance
+    const adminMeMaint = await invokeApi('GET', '/api/v1/auth/me', { token: adminLoginB.json.accessToken });
+    assert.equal(adminMeMaint.status, 200);
+    // Matikan maintenance -> sesi PPA lama tetap tercabut (401) dan login baru PPA kembali berhasil (200)
+    const disableMaint16 = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        stores: {
+          prp_system_config: {
+            institutionName: 'ITPLN',
+            maintenanceMode: false,
+            maintenanceMessage: 'Pemeliharaan Terjadwal Batch 16',
+            minimumPasswordLength: 8,
+          },
+        },
+      },
+    });
+    assert.equal(disableMaint16.status, 200);
+    const ppaOldAfterOff = await invokeApi('GET', '/api/v1/auth/me', { token: ppaPreToken });
+    assert.equal(ppaOldAfterOff.status, 401, 'Sesi non-Admin yang dicabut saat maintenance wajib tetap tidak berlaku setelah maintenance selesai');
+    const ppaNewAfterOff = await invokeApi('POST', '/api/v1/auth/login', {
+      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+    });
+    assert.equal(ppaNewAfterOff.status, 200, 'Login baru non-Admin wajib kembali berhasil setelah maintenance dinonaktifkan');
   } finally {
     if (prevKvUrl === undefined) delete process.env.KV_REST_API_URL; else process.env.KV_REST_API_URL = prevKvUrl;
     if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = prevKvTok;

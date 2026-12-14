@@ -2517,3 +2517,44 @@ test('Regresi Batch 15 (#2 clearUnitKpiDraft, #4a tableTemplate, #4b remapDuplic
     /ID Google Drive tidak valid/i,
   );
 });
+
+test('Regresi Batch 16 (#4 penghitung unit per periode tidak ganda 34/10 & #5 0 unit melapor meski 5 unit COPIC_ONLY atau draf kosong)', async () => {
+  memory.clear();
+  const { MOCK_ACCOUNTS: REAL_ACCOUNTS } = await import('../src/features/auth/authAccounts.js');
+  memory.set('prp_users', JSON.stringify(REAL_ACCOUNTS));
+  const adminUser = { email: 'admin@itpln.ac.id', role: 'superadmin_prp', name: 'Admin', unit: 'Admin' };
+  const ppaUser = { email: 'ppa@itpln.ac.id', role: 'kpi_only', name: 'PPA', unit: 'PPA', picCodes: ['PPA'] };
+
+  memory.set('prp_periods', JSON.stringify([
+    { id: '2026', label: 'Tahun Akademik 2025/2026', start: '2025-08-01', end: '2026-12-31', status: 'Active', inputOpen: true },
+    { id: '2024/2025', label: 'Tahun Akademik 2024/2025', start: '2024-08-01', end: '2025-07-31', status: 'Archived', inputOpen: false },
+  ]));
+
+  const form2026 = store.distributeKpiForm(KPI_SECTIONS_CONFIG, {
+    period: '2026',
+    periodId: '2026',
+    periodLabel: 'Tahun Akademik 2025/2026',
+    actor: adminUser,
+  });
+  store.distributeKpiForm(KPI_SECTIONS_CONFIG, {
+    period: '2024/2025',
+    periodId: '2024/2025',
+    periodLabel: 'Tahun Akademik 2024/2025',
+    actor: adminUser,
+  });
+
+  // Simpan draf kosong (tidak berisi angka maupun catatan) untuk memastikan tidak dihitung melapor
+  store.saveUnitKpiDraft(form2026.id, ppaUser, { values: { E3: '' }, notes: { A_1: '' } });
+
+  const board = store.readIntegratedKpiBoard(form2026.id);
+  const picUtamaUnits = board.unitStatuses.filter((u) => u.assignedCount > 0);
+  const coPicOnlyUnits = board.unitStatuses.filter((u) => u.status === 'COPIC_ONLY');
+  const reportingUnits = board.unitStatuses.filter(
+    (u) => u.status && !['BELUM_MENGISI', 'COPIC_ONLY', 'EMPTY'].includes(u.status),
+  );
+
+  assert.equal(picUtamaUnits.length, 17, 'Satu periode aktif wajib memiliki 17 unit PIC Utama (bukan 34 lintas periode)');
+  assert.equal(coPicOnlyUnits.length, 5, 'Satu periode aktif wajib memiliki 5 unit Co-PIC kolaborasi (bukan 10 lintas periode)');
+  assert.equal(reportingUnits.length, 0, 'Saat 0 indikator terisi, unit kerja melapor wajib 0 (bukan 5 dari status COPIC_ONLY)');
+  assert.equal(board.filledIndicatorCount, 0);
+});

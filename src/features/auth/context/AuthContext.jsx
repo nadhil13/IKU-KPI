@@ -212,17 +212,19 @@ export function AuthProvider({ children }) {
 
   const logoutInFlightRef = useRef(false);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async ({ skipServerLogout = false } = {}) => {
     if (logoutInFlightRef.current) return;
     logoutInFlightRef.current = true;
     const startedAt = Date.now();
     const priorToken = getAccessToken();
     try {
-      // Batasi tunggu flush antrean agar klik pertama "Keluar" tidak tertahan berlama-lama di jaringan/lock server
-      await Promise.race([
-        flushPendingStorePushNow({ keepalive: true }).catch(() => undefined),
-        new Promise((resolve) => setTimeout(resolve, 900)),
-      ]);
+      if (!skipServerLogout) {
+        // Batasi tunggu flush antrean agar klik pertama "Keluar" tidak tertahan berlama-lama di jaringan/lock server
+        await Promise.race([
+          flushPendingStorePushNow({ keepalive: true }).catch(() => undefined),
+          new Promise((resolve) => setTimeout(resolve, 900)),
+        ]);
+      }
       // Jika pengguna sudah terlanjur login ulang dengan token baru saat flush berjalan, jangan hapus sesi baru
       if (priorToken && getAccessToken() && getAccessToken() !== priorToken) {
         return;
@@ -234,17 +236,19 @@ export function AuthProvider({ children }) {
         unsubscribeWebPushOnLogout(priorToken).catch(() => undefined);
         clearSensitiveLocalCachesWhenIdle(Boolean(priorToken));
       }
-      // Tunggu pemutusan sesi server (maks. 650ms) + pastikan animasi proses keluar tampil halus dan terbaca
-      const backendLogoutPromise = logoutViaBackend(priorToken).catch(() => undefined);
-      const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-      const minVisualMs = reducedMotion ? 0 : 380;
-      await Promise.race([
-        backendLogoutPromise,
-        new Promise((resolve) => setTimeout(resolve, 650)),
-      ]);
-      const elapsed = Date.now() - startedAt;
-      if (minVisualMs > elapsed) {
-        await new Promise((resolve) => setTimeout(resolve, minVisualMs - elapsed));
+      if (!skipServerLogout) {
+        // Tunggu pemutusan sesi server (maks. 650ms) + pastikan animasi proses keluar tampil halus dan terbaca
+        const backendLogoutPromise = logoutViaBackend(priorToken).catch(() => undefined);
+        const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+        const minVisualMs = reducedMotion ? 0 : 380;
+        await Promise.race([
+          backendLogoutPromise,
+          new Promise((resolve) => setTimeout(resolve, 650)),
+        ]);
+        const elapsed = Date.now() - startedAt;
+        if (minVisualMs > elapsed) {
+          await new Promise((resolve) => setTimeout(resolve, minVisualMs - elapsed));
+        }
       }
       // Hapus sesi lokal setelah server revocation selesai / melampaui batas aman agar transisi ke /login bersih
       writeTabSessionUser(null);
@@ -261,7 +265,7 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     return subscribeSessionRevoked((detail) => {
       setRevokedNotice(detail?.reason || 'Sesi ini diakhiri dari perangkat atau tab lain.');
-      logout();
+      logout({ skipServerLogout: true });
     });
   }, [logout]);
 
@@ -578,6 +582,15 @@ export function AuthProvider({ children }) {
     return readSystemConfig();
   }, [systemConfigTick]);
   const isMaintenanceLockedForUser = Boolean(currentUser && sysConfig.maintenanceMode && !isSuperadmin);
+
+  // Apabila Mode Pemeliharaan aktif saat akun non-Admin sedang login, keluarkan sesi secara otomatis ke halaman login
+  useEffect(() => {
+    if (!isMaintenanceLockedForUser) return;
+    const msg = sysConfig.maintenanceMessage
+      || 'Portal KPI ITPLN sedang menjalani pemeliharaan terjadwal oleh Admin. Silakan coba kembali beberapa saat lagi.';
+    setRevokedNotice(`Mode Pemeliharaan sedang aktif. Sesi Anda diakhiri sementara: ${msg}`);
+    logout({ skipServerLogout: true });
+  }, [isMaintenanceLockedForUser, sysConfig.maintenanceMessage, logout]);
 
   const value = {
     currentUser,

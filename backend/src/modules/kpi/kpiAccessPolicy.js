@@ -603,7 +603,7 @@ export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = n
       for (const [entryKey, subVal] of Object.entries(workflow.submissions || {})) {
         if (!entryKey.startsWith(prefix) || !subVal) continue;
         const { email } = splitFormAndEmailKey(entryKey);
-        if (email && subVal.status && subVal.status !== 'BELUM_MENGISI') {
+        if (email && subVal.status && !['BELUM_MENGISI', 'COPIC_ONLY', 'EMPTY'].includes(subVal.status)) {
           contributingUnits.add(email);
         }
         for (const [k, v] of Object.entries(subVal.values || {})) {

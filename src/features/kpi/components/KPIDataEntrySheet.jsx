@@ -2715,12 +2715,12 @@ function KPIEntryContent({
 
   const isCoPicOnlyUnit = Boolean(
     isUnitMode
-    && !isSelfInputSpi
+    && !spiSelfInputMode
     && calculated.picTotalIndicators === 0
     && calculated.coPicTotalIndicators > 0,
   );
 
-  const forceSpiScope = Boolean(isSelfInputSpi);
+  const forceSpiScope = Boolean(spiSelfInputMode);
   // Input Mandiri SPI difokuskan khusus pada indikator PIC Utama SPI (D.6), tanpa tab Co-PIC;
   // sedangkan unit Co-PIC-only (0 PIC Utama) otomatis dibuka ke tab Info Kolaborasi Co-PIC.
   useEffect(() => {
@@ -4572,7 +4572,7 @@ function KPIEntryContent({
                       ? 'Kendali Penuh Admin (Full Access & Override Edit)'
                       : isCoPicOnlyUnit
                         ? 'Unit Co-PIC (Pendukung Kolaborasi)'
-                        : isSelfInputSpi
+                        : spiSelfInputMode
                           ? `Input Mandiri KPI SPI (${workflowStatusLabel})`
                           : workflowStatusLabel}
               </strong>
@@ -5024,7 +5024,7 @@ function KPIEntryContent({
                 <span>Semua Indikator ({calculated.totalIndicatorsCount})</span>
               </strong>
             )
-          ) : !isSelfInputSpi && calculated.coPicTotalIndicators > 0 ? (
+          ) : !spiSelfInputMode && calculated.coPicTotalIndicators > 0 ? (
             isCoPicOnlyUnit ? (
               <span
                 style={{

@@ -921,7 +921,7 @@ export function BroadcastComposerModal({ open, onClose }) {
                     setStoppingId('__ALL__');
                     try {
                       const res = await stopAllRealtimeBroadcasts(currentUser);
-                      setBroadcasts([]);
+                      setBroadcastVersion((v) => v + 1);
                       setConfirmStopId('');
                       setFeedbackTone('ok');
                       setFeedback(`Seluruh ${res?.count || broadcasts.length} siaran aktif berhasil dihentikan.`);

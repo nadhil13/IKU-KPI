@@ -6,6 +6,7 @@ import HorizontalTableViewport from '../../../shared/components/HorizontalTableV
 import {
   doesFormMatchPeriod,
   getEditableItemsForUser,
+  getFormForPeriod,
   listKpiPeriodsWithStatus,
   readKpiWorkflow,
   readUnitDraft,
@@ -40,7 +41,7 @@ const BADGE_CLASS = {
   EMPTY: 'ent-badge',
 };
 
-function collectRows() {
+function collectRows(selectedPeriod = '') {
   const kpi = readKpiWorkflow();
   const activeEmails = new Set(
     readMergedUsers()
@@ -48,18 +49,32 @@ function collectRows() {
       .map((u) => String(u.email).trim().toLowerCase()),
   );
   const activePeriods = listKpiPeriodsWithStatus(kpi);
-  const kpiRows = (kpi.forms || [])
-    .filter((form) => {
+  let targetForms = [];
+  if (selectedPeriod && selectedPeriod !== 'ALL') {
+    const exactForm = getFormForPeriod(selectedPeriod, kpi, { fallbackToLatest: false });
+    if (exactForm) {
+      targetForms = [exactForm];
+    } else {
+      const matched = (kpi.forms || []).filter((f) => doesFormMatchPeriod(f, selectedPeriod));
+      if (matched.length > 0) targetForms = [matched[matched.length - 1]];
+    }
+  } else {
+    targetForms = (kpi.forms || []).filter((form) => {
       if (activePeriods.length > 0) {
         return activePeriods.some((p) => doesFormMatchPeriod(form, p.year) || doesFormMatchPeriod(form, p.id) || doesFormMatchPeriod(form, p.label));
       }
       return true;
-    })
-    .flatMap((form) => (form.units || [])
+    });
+  }
+
+  const kpiRows = targetForms.flatMap((form) => {
+    const seenEmailsInForm = new Set();
+    return (form.units || [])
       .filter((unit) => {
         if (unit?.role === 'pimpinan' || unit?.role === 'superadmin_prp') return false;
         const em = String(unit?.email || '').trim().toLowerCase();
-        if (!em) return false;
+        if (!em || seenEmailsInForm.has(em)) return false;
+        seenEmailsInForm.add(em);
         if (activeEmails.has(em)) return true;
         // Hanya tampilkan akun yang telah dihapus jika memiliki pengajuan resmi (bukan draf yatim)
         const rec = readUnitSubmission(form.id, em, kpi);
@@ -68,6 +83,13 @@ function collectRows() {
       .map((unit) => {
       const record = readUnitSubmission(form.id, unit.email, kpi);
       const draft = readUnitDraft(form.id, unit.email, kpi);
+      const hasDraftValues = Boolean(
+        draft
+        && (
+          Object.values(draft.values || {}).some((v) => String(v ?? '').trim() !== '')
+          || Object.values(draft.notes || {}).some((v) => String(v ?? '').trim() !== '')
+        ),
+      );
       const evidence = readUnitEvidence(form.id, unit.email, kpi);
       const fileCount = evidence.filter((e) => e.kind === 'file').length;
       const linkCount = evidence.length - fileCount;
@@ -82,7 +104,7 @@ function collectRows() {
         unit: unit.name,
       }).length;
       const effectiveStatus = record?.status
-        || (draft || evidence.length > 0 ? 'DRAFT' : (assignedCount === 0 ? 'COPIC_ONLY' : 'EMPTY'));
+        || (hasDraftValues || evidence.length > 0 ? 'DRAFT' : (assignedCount === 0 ? 'COPIC_ONLY' : 'EMPTY'));
       return {
         key: `kpi:${form.id}:${unit.email}`,
         unit: record?.unit || unit.name,
@@ -94,20 +116,23 @@ function collectRows() {
         updatedAt: record?.history?.at(-1)?.at || record?.submittedAt || draft?.updatedAt || '',
         filled: record
           ? `Skor ${formatIndonesianNumber(record.totalScore ?? 0, 2)}`
-          : (draft
-              ? `${Object.keys(draft.values || {}).length} isian draft`
+          : (hasDraftValues
+              ? `${Object.keys(draft.values || {}).filter((k) => String(draft.values[k] ?? '').trim() !== '').length} isian draft`
               : (assignedCount === 0 ? 'Co-PIC Kolaborasi' : `${assignedCount} indikator PIC`)),
         evidence: evidence.length
           ? `${verifiedCount}/${evidence.length} terverifikasi (${fileCount ? `${fileCount} berkas` : ''}${fileCount && linkCount ? ', ' : ''}${linkCount ? `${linkCount} tautan` : ''})`
           : (assignedCount === 0 ? 'Kolaborasi (non-submit)' : 'Belum ada'),
         formId: form.id,
       };
-    }));
+    });
+  });
   return kpiRows.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 }
 
 export default function AllSubmissionsTable({
   onReviewKpi,
+  selectedPeriod: controlledPeriod,
+  onSelectedPeriodChange,
   statusFilter,
   onStatusFilterChange,
   searchQuery,
@@ -115,8 +140,28 @@ export default function AllSubmissionsTable({
 }) {
   const { currentUser } = useAuth();
   const [tick, setTick] = useState(0);
+  const [internalPeriod, setInternalPeriod] = useState(() => {
+    const pList = listKpiPeriodsWithStatus(readKpiWorkflow());
+    const active = pList.find((p) => p.inputOpen || p.status === 'Active');
+    return active?.year || active?.id || '2026';
+  });
   const [internalStatus, setInternalStatus] = useState('');
   const [internalSearch, setInternalSearch] = useState('');
+  const periodsWithStatus = useMemo(() => {
+    void tick;
+    return listKpiPeriodsWithStatus(readKpiWorkflow());
+  }, [tick]);
+  const rawPeriod = controlledPeriod !== undefined ? controlledPeriod : internalPeriod;
+  const setPeriod = onSelectedPeriodChange || setInternalPeriod;
+  const selectedPeriod = useMemo(() => {
+    if (rawPeriod === 'ALL' || periodsWithStatus.length === 0) return rawPeriod;
+    const stillExists = periodsWithStatus.some(
+      (p) => String(p.year) === String(rawPeriod) || String(p.id) === String(rawPeriod),
+    );
+    if (stillExists) return rawPeriod;
+    const fallback = periodsWithStatus.find((p) => p.inputOpen || p.status === 'Active') || periodsWithStatus[0];
+    return fallback?.year || fallback?.id || rawPeriod;
+  }, [periodsWithStatus, rawPeriod]);
   const status = statusFilter !== undefined ? statusFilter : internalStatus;
   const setStatus = onStatusFilterChange || setInternalStatus;
   const search = searchQuery !== undefined ? searchQuery : internalSearch;
@@ -154,8 +199,27 @@ export default function AllSubmissionsTable({
 
   const rows = useMemo(() => {
     void tick;
-    return collectRows();
-  }, [tick]);
+    return collectRows(selectedPeriod);
+  }, [tick, selectedPeriod]);
+
+  const unitCountsSummary = useMemo(() => {
+    const picUtamaEmails = new Set();
+    const coPicEmails = new Set();
+    const periodIds = new Set();
+    rows.forEach((r) => {
+      const em = String(r.email || '').trim().toLowerCase();
+      if (r.formId) periodIds.add(r.formId);
+      if (r.assignedCount > 0) picUtamaEmails.add(em);
+      else coPicEmails.add(em);
+    });
+    // Pastikan unit yang menjadi PIC Utama pada satu periode tidak ikut dihitung ganda sebagai Co-PIC di periode lain
+    picUtamaEmails.forEach((em) => coPicEmails.delete(em));
+    return {
+      picUtamaCount: picUtamaEmails.size,
+      coPicCount: coPicEmails.size,
+      periodCount: periodIds.size,
+    };
+  }, [rows]);
 
   const visible = rows.filter((row) => (!status || row.status === status)
     && `${row.unit} ${row.picBadge || ''} ${row.email} ${row.period}`.toLowerCase().includes(search.trim().toLowerCase()));
@@ -188,7 +252,7 @@ export default function AllSubmissionsTable({
         <div>
           <h2>Daftar Pengajuan KPI Seluruh Unit Kerja</h2>
           <span>
-            {`${rows.filter((r) => r.assignedCount > 0).length} unit PIC Utama · ${rows.filter((r) => r.assignedCount === 0).length} unit Co-PIC · ${count('SUBMITTED')} menunggu review · ${count('APPROVED') + count('LOCKED')} disahkan · ${count('NEEDS_REVISION')} perlu revisi${deadline ? ` · Tenggat global ${new Date(deadline).toLocaleString('id-ID')}` : ''}`}
+            {`${unitCountsSummary.picUtamaCount} unit PIC Utama · ${unitCountsSummary.coPicCount} unit Co-PIC${selectedPeriod === 'ALL' && unitCountsSummary.periodCount > 1 ? ` (${unitCountsSummary.periodCount} periode)` : ''} · ${count('SUBMITTED')} menunggu review · ${count('APPROVED') + count('LOCKED')} disahkan · ${count('NEEDS_REVISION')} perlu revisi${deadline ? ` · Tenggat global ${new Date(deadline).toLocaleString('id-ID')}` : ''}`}
           </span>
         </div>
       </div>
@@ -228,6 +292,21 @@ export default function AllSubmissionsTable({
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
+        <select
+          id="all-submissions-period"
+          name="submissions_period"
+          className="gov-field"
+          aria-label="Filter periode pengajuan"
+          value={selectedPeriod}
+          onChange={(e) => setPeriod(e.target.value)}
+        >
+          {periodsWithStatus.map((p) => (
+            <option key={p.id || p.year} value={p.year || p.id}>
+              {p.label} {p.status === 'Draft' ? '(Draft)' : (p.inputOpen || p.status === 'Active') ? '(Aktif)' : '(Arsip/Terkunci)'}
+            </option>
+          ))}
+          <option value="ALL">Semua Periode ({periodsWithStatus.length})</option>
+        </select>
         <select
           id="all-submissions-status"
           name="submissions_status"

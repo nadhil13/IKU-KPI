@@ -33,7 +33,7 @@ import { useAuth } from '../features/auth/hooks/useAuth';
 import { readKpiWorkflow } from '../features/kpi/kpiWorkflowStore';
 import { readAudit } from '../features/internal/adminStore';
 import { mountSmoothScroll, getLenis } from '../lib/smoothScroll';
-import { ActiveBroadcastBanner, BroadcastComposerModal } from '../features/internal/components/BroadcastCenter';
+import { BroadcastComposerModal } from '../features/internal/components/BroadcastCenter';
 import NotificationCornerPopups from '../shared/components/NotificationCornerPopups';
 import ErrorBoundary from '../shared/components/ErrorBoundary';
 import {
@@ -44,7 +44,12 @@ import {
   subscribeNotifications,
 } from '../features/internal/notificationStore';
 import {
+  acknowledgeRealtimeBroadcast,
+  fetchActiveBroadcastsViaBackend,
+  getActiveBroadcastsForUser,
+  getEstimatedServerNowMs,
   getRealtimeStatus,
+  subscribeBroadcasts,
   subscribeRealtimeStatus,
   isBootstrapHydratedForCurrentTab,
 } from '../lib/realtimeSync';
@@ -117,6 +122,7 @@ export default function InternalLayout() {
   const [pwaState, setPwaState] = useState(() => getPwaAndNotificationState());
   const [rtStatus, setRtStatus] = useState(() => getRealtimeStatus());
   const [telemetryTick, setTelemetryTick] = useState(0);
+  const [broadcastTick, setBroadcastTick] = useState(0);
   const [cornerPopups, setCornerPopups] = useState([]);
   const [notifPopoverLimit, setNotifPopoverLimit] = useState(12);
   const [sessionActionFeedback, setSessionActionFeedback] = useState('');
@@ -214,12 +220,34 @@ export default function InternalLayout() {
     events.forEach((ev) => window.addEventListener(ev, bump));
     window.addEventListener('storage', onStorage);
     const unsubNotif = subscribeNotifications(bump);
+    const unsubBroadcast = subscribeBroadcasts(() => setBroadcastTick((v) => v + 1));
     return () => {
       events.forEach((ev) => window.removeEventListener(ev, bump));
       window.removeEventListener('storage', onStorage);
       unsubNotif();
+      unsubBroadcast();
     };
   }, []);
+
+  useEffect(() => {
+    if (!currentUserEmail) return undefined;
+    const syncBcasts = () => {
+      fetchActiveBroadcastsViaBackend()
+        .then(() => setBroadcastTick((v) => v + 1))
+        .catch(() => undefined);
+    };
+    syncBcasts();
+    const onFocusOrVis = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      syncBcasts();
+    };
+    window.addEventListener('focus', onFocusOrVis);
+    window.addEventListener('visibilitychange', onFocusOrVis);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVis);
+      window.removeEventListener('visibilitychange', onFocusOrVis);
+    };
+  }, [currentUserEmail]);
 
   // Global Keyboard Shortcut Ctrl+K / Meta+K & Escape untuk semua dialog/drawer
   useEffect(() => {
@@ -341,6 +369,16 @@ export default function InternalLayout() {
     [userNotifications],
   );
 
+  const activeBroadcastById = useMemo(() => {
+    void broadcastTick;
+    const map = new Map();
+    if (!currentUser || currentUser.role === 'pimpinan') return map;
+    getActiveBroadcastsForUser(currentUser).forEach((b) => {
+      if (b?.id) map.set(b.id, b);
+    });
+    return map;
+  }, [currentUser, broadcastTick]);
+
   const dismissCornerPopup = useCallback((popupKey) => {
     // Hanya menyembunyikan pop-up pojok sementara; notifikasi tetap tersimpan permanen (belum dibaca) di bel notifikasi
     setCornerPopups((prev) => prev.filter((item) => item.popupKey !== popupKey));
@@ -359,20 +397,58 @@ export default function InternalLayout() {
     }
   }, [navigate]);
 
-  // Dengarkan event siaran masuk secara real-time agar muncul juga sebagai pop-up pojok 5 detik tanpa duplikasi
+  const handleAcknowledgeBroadcastItem = useCallback(async (item, broadcastId) => {
+    if (!currentUser || !broadcastId) return;
+    if (item?.popupKey) {
+      setCornerPopups((prev) => prev.filter((entry) => entry.popupKey !== item.popupKey));
+    }
+    await acknowledgeRealtimeBroadcast(broadcastId, currentUser).catch(() => undefined);
+    if (item?.id) {
+      markNotificationRead(item.id, currentUser.email);
+    }
+    markNotificationRead(`notif_bc_${broadcastId}`, currentUser.email);
+    setBroadcastTick((v) => v + 1);
+  }, [currentUser]);
+
+  // Dengarkan event siaran masuk secara real-time agar muncul sebagai pop-up pojok 5 detik tanpa duplikasi
   useEffect(() => {
     if (typeof window === 'undefined' || !currentUser || currentUser.role === 'pimpinan') return undefined;
+    const emailLower = String(currentUser.email || '').trim().toLowerCase();
+    const seenStorageKey = `performa_seen_toast_ids_v1:${emailLower}`;
+    const ensureSeenSet = () => {
+      if (seenNotifIdsRef.current) return seenNotifIdsRef.current;
+      try {
+        const raw = sessionStorage.getItem(seenStorageKey);
+        const parsed = raw ? JSON.parse(raw) : [];
+        seenNotifIdsRef.current = new Set(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        seenNotifIdsRef.current = new Set();
+      }
+      return seenNotifIdsRef.current;
+    };
+    const persistSeen = (setObj) => {
+      try {
+        sessionStorage.setItem(seenStorageKey, JSON.stringify([...setObj].slice(-200)));
+      } catch {
+        // Abaikan
+      }
+    };
     const onIncomingBroadcast = (event) => {
       const bc = event?.detail;
       if (!bc || !bc.id) return;
+      if (String(bc.senderEmail || '').trim().toLowerCase() === emailLower) return;
+      const seenSet = ensureSeenSet();
       const bcKey = `bc:${bc.id}`;
-      if (seenNotifIdsRef.current?.has(bcKey)) return;
-      seenNotifIdsRef.current?.add(bcKey);
+      const linkedNotifId = `notif_bc_${bc.id}`;
+      if (seenSet.has(bcKey) || seenSet.has(linkedNotifId)) return;
+      seenSet.add(bcKey);
+      seenSet.add(linkedNotifId);
+      persistSeen(seenSet);
       setCornerPopups((prev) => {
         if (prev.some((p) => p.popupKey === bcKey || p.meta?.broadcastId === bc.id)) return prev;
         const entry = {
           popupKey: bcKey,
-          id: bc.id,
+          id: linkedNotifId,
           kind: 'BROADCAST',
           title: bc.title || 'Siaran Instruksi Admin',
           message: bc.message || '',
@@ -390,7 +466,13 @@ export default function InternalLayout() {
 
   // Deteksi notifikasi baru masuk secara real-time (pop-up pojok 5 detik, tetap permanen di bel sampai dibaca)
   useEffect(() => {
-    const SEEN_TOAST_SESSION_KEY = 'performa_seen_toast_ids_v1';
+    if (!currentUser || currentUser.role === 'pimpinan') {
+      seenNotifIdsRef.current = null;
+      setCornerPopups([]);
+      return undefined;
+    }
+    const currentEmailLower = String(currentUser.email || '').trim().toLowerCase();
+    const SEEN_TOAST_SESSION_KEY = `performa_seen_toast_ids_v1:${currentEmailLower}`;
     const readSeenToastSet = () => {
       try {
         const raw = sessionStorage.getItem(SEEN_TOAST_SESSION_KEY);
@@ -402,35 +484,26 @@ export default function InternalLayout() {
     };
     const persistSeenToastSet = (setObj) => {
       try {
-        sessionStorage.setItem(SEEN_TOAST_SESSION_KEY, JSON.stringify([...setObj].slice(-180)));
+        sessionStorage.setItem(SEEN_TOAST_SESSION_KEY, JSON.stringify([...setObj].slice(-200)));
       } catch {
         // Abaikan
       }
     };
 
-    if (!currentUser) {
-      seenNotifIdsRef.current = null;
-      setCornerPopups([]);
-      return undefined;
-    }
     if (!isBootstrapHydratedForCurrentTab()) {
       return undefined;
     }
-    if (seenNotifIdsRef.current === null) {
-      const persistedSeen = readSeenToastSet();
-      userNotifications.forEach((n) => {
-        if (n?.id) persistedSeen.add(n.id);
-        if (n?.meta?.broadcastId) persistedSeen.add(`bc:${n.meta.broadcastId}`);
-      });
-      seenNotifIdsRef.current = persistedSeen;
-      persistSeenToastSet(persistedSeen);
-      return undefined;
+
+    const estNowMs = getEstimatedServerNowMs();
+    const isInitialMount = seenNotifIdsRef.current === null;
+    if (isInitialMount) {
+      seenNotifIdsRef.current = readSeenToastSet();
     }
 
-    const nowMs = Date.now();
-    const RECENT_TOAST_WINDOW_MS = 90000;
+    // Pada mount pertama hanya tampilkan notifikasi yang benar-benar baru (<= 25 detik) agar backlog lama tidak spam;
+    // pada pembaruan live berikutnya izinkan jendela 5 menit berbasis jam server agar beda jam perangkat tidak menekan pop-up.
+    const maxAgeMs = isInitialMount ? 25000 : 300000;
     const isUnitRole = currentUser.role !== 'superadmin_prp' && currentUser.role !== 'pimpinan';
-    const currentEmailLower = String(currentUser.email || '').trim().toLowerCase();
 
     let liveUnitStatusByFormId = null;
     const isUnitStatusNotificationStillValid = (notif) => {
@@ -471,7 +544,7 @@ export default function InternalLayout() {
       if (n.meta?.broadcastId && seenNotifIdsRef.current.has(`bc:${n.meta.broadcastId}`)) return false;
       if (String(n.actorEmail || '').trim().toLowerCase() === currentEmailLower) return false;
       const createdMs = Date.parse(n.createdAt || '');
-      if (!Number.isFinite(createdMs) || nowMs - createdMs > RECENT_TOAST_WINDOW_MS) return false;
+      if (Number.isFinite(createdMs) && estNowMs - createdMs > maxAgeMs) return false;
       return isUnitStatusNotificationStillValid(n);
     });
 
@@ -484,7 +557,7 @@ export default function InternalLayout() {
     if (freshUnreadList.length > 0) {
       const additions = freshUnreadList.slice(0, 3).map((n) => ({
         ...n,
-        popupKey: `notif:${n.id}`,
+        popupKey: n.meta?.broadcastId ? `bc:${n.meta.broadcastId}` : `notif:${n.id}`,
         durationMs: 5000,
       }));
       setCornerPopups((prev) => {
@@ -1921,88 +1994,138 @@ export default function InternalLayout() {
                           || notif.emailStatus === 'SENT_VIA_GATEWAY'
                           || mailRecord?.status === 'TERKIRIM_GATEWAY'
                           || mailRecord?.status === 'SENT_VIA_GATEWAY';
+                        const linkedBroadcastId = notif.meta?.broadcastId || '';
+                        const linkedBroadcast = linkedBroadcastId ? activeBroadcastById.get(linkedBroadcastId) : null;
+                        const needsBroadcastAck = Boolean(
+                          linkedBroadcast
+                          && currentUser?.email
+                          && !isSuperadminPrp
+                          && !(Array.isArray(linkedBroadcast.acknowledgements)
+                            && linkedBroadcast.acknowledgements.some(
+                              (a) => String(a?.email || '').trim().toLowerCase() === currentUser.email.toLowerCase(),
+                            )),
+                        );
                         return (
-                          <button
+                          <div
                             key={notif.id}
-                            type="button"
-                            onClick={() => {
-                              markNotificationRead(notif.id, currentUser?.email);
-                              setNotifOpen(false);
-                              const rawUrl = notif.actionUrl || '/internal';
-                              const [pathnamePart, hashPart] = rawUrl.split('#');
-                              navigate(pathnamePart || '/internal');
-                              if (hashPart) {
-                                window.setTimeout(() => {
-                                  const targetEl = document.getElementById(hashPart);
-                                  if (targetEl) {
-                                    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                  }
-                                }, 220);
-                              }
-                            }}
                             style={{
                               width: '100%',
-                              textAlign: 'left',
-                              padding: '0.6rem 0.7rem',
                               borderRadius: '6px',
                               border: `1px solid ${!notif.isRead ? (isRev ? '#B45309' : '#094E68') : '#64748B'}`,
                               borderLeft: `3.5px solid ${isRev ? '#B45309' : !notif.isRead ? '#094E68' : '#64748B'}`,
                               background: !notif.isRead ? (isRev ? '#FFFBEB' : '#F0F7FA') : '#FFFFFF',
-                              cursor: 'pointer',
-                              display: 'grid',
-                              gap: '0.25rem',
+                              overflow: 'hidden',
                             }}
                           >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                              <strong
-                                style={{
-                                  fontFamily: 'var(--ent-mono)',
-                                  fontSize: '0.62rem',
-                                  fontWeight: 800,
-                                  color: isRev ? '#92400E' : '#094E68',
-                                }}
-                              >
-                                {kindLabel}
-                              </strong>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                                {notif.emailAuditId && (
-                                  <strong
-                                    style={{
-                                      fontSize: '0.6rem',
-                                      fontWeight: 800,
-                                      color: isEmailGateway ? '#166534' : '#094E68',
-                                    }}
-                                  >
-                                    {isEmailGateway ? 'Email Gateway' : 'Outbox Tercatat'}
-                                  </strong>
-                                )}
-                                {!notif.isRead && (
-                                  <strong
-                                    style={{
-                                      fontSize: '0.6rem',
-                                      fontWeight: 800,
-                                      fontFamily: 'var(--ent-mono)',
-                                      color: '#B91C1C',
-                                    }}
-                                  >
-                                    BARU
-                                  </strong>
-                                )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                markNotificationRead(notif.id, currentUser?.email);
+                                if (needsBroadcastAck && linkedBroadcastId) {
+                                  acknowledgeRealtimeBroadcast(linkedBroadcastId, currentUser)
+                                    .then(() => setBroadcastTick((v) => v + 1))
+                                    .catch(() => undefined);
+                                }
+                                setNotifOpen(false);
+                                const rawUrl = notif.actionUrl || '/internal';
+                                const [pathnamePart, hashPart] = rawUrl.split('#');
+                                navigate(pathnamePart || '/internal');
+                                if (hashPart) {
+                                  window.setTimeout(() => {
+                                    const targetEl = document.getElementById(hashPart);
+                                    if (targetEl) {
+                                      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                    }
+                                  }, 220);
+                                }
+                              }}
+                              style={{
+                                width: '100%',
+                                textAlign: 'left',
+                                padding: '0.6rem 0.7rem',
+                                border: 'none',
+                                background: 'transparent',
+                                cursor: 'pointer',
+                                display: 'grid',
+                                gap: '0.25rem',
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                <strong
+                                  style={{
+                                    fontFamily: 'var(--ent-mono)',
+                                    fontSize: '0.62rem',
+                                    fontWeight: 800,
+                                    color: isRev ? '#92400E' : '#094E68',
+                                  }}
+                                >
+                                  {kindLabel}
+                                </strong>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                                  {notif.emailAuditId && (
+                                    <strong
+                                      style={{
+                                        fontSize: '0.6rem',
+                                        fontWeight: 800,
+                                        color: isEmailGateway ? '#166534' : '#094E68',
+                                      }}
+                                    >
+                                      {isEmailGateway ? 'Email Gateway' : 'Outbox Tercatat'}
+                                    </strong>
+                                  )}
+                                  {!notif.isRead && (
+                                    <strong
+                                      style={{
+                                        fontSize: '0.6rem',
+                                        fontWeight: 800,
+                                        fontFamily: 'var(--ent-mono)',
+                                        color: '#B91C1C',
+                                      }}
+                                    >
+                                      BARU
+                                    </strong>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                            <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#072534', lineHeight: 1.35 }}>
-                              {notif.title}
-                            </div>
-                            <div style={{ fontSize: '0.71rem', color: '#334155', lineHeight: 1.45 }}>
-                              {notif.message}
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.15rem', fontSize: '0.64rem', color: '#475569' }}>
-                              <span>{new Date(notif.createdAt).toLocaleString('id-ID')}</span>
-                              <span style={{ fontWeight: 700, color: '#094E68', display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
-                                {notif.actionLabel || 'Buka Tujuan'} <ArrowUpRight size={11} />
-                              </span>
-                            </div>
-                          </button>
+                              <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#072534', lineHeight: 1.35 }}>
+                                {notif.title}
+                              </div>
+                              <div style={{ fontSize: '0.71rem', color: '#334155', lineHeight: 1.45 }}>
+                                {notif.message}
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.15rem', fontSize: '0.64rem', color: '#475569' }}>
+                                <span>{new Date(notif.createdAt).toLocaleString('id-ID')}</span>
+                                <span style={{ fontWeight: 700, color: '#094E68', display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+                                  {notif.actionLabel || 'Buka Tujuan'} <ArrowUpRight size={11} />
+                                </span>
+                              </div>
+                            </button>
+                            {needsBroadcastAck && (
+                              <div style={{ padding: '0 0.7rem 0.55rem', display: 'flex', justifyContent: 'flex-end' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAcknowledgeBroadcastItem(notif, linkedBroadcastId)}
+                                  style={{
+                                    minHeight: '34px',
+                                    padding: '0.25rem 0.65rem',
+                                    borderRadius: '6px',
+                                    border: '1px solid #094E68',
+                                    background: '#094E68',
+                                    color: '#FFFFFF',
+                                    fontSize: '0.68rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.3rem',
+                                  }}
+                                >
+                                  <CheckCircle2 size={12} />
+                                  <span>Konfirmasi Dibaca</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         );
                       })}
                       {userNotifications.length > notifPopoverLimit && (
@@ -2433,7 +2556,6 @@ export default function InternalLayout() {
               </div>
             )}
 
-            <ActiveBroadcastBanner onOpenManager={() => setBroadcastModalOpen(true)} />
             <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
               <Outlet />
             </ErrorBoundary>
@@ -2445,6 +2567,7 @@ export default function InternalLayout() {
         items={cornerPopups}
         onDismiss={dismissCornerPopup}
         onOpen={handleOpenCornerPopup}
+        onAcknowledge={handleAcknowledgeBroadcastItem}
       />
 
       <BroadcastComposerModal open={broadcastModalOpen} onClose={handleCloseBroadcastModal} />
