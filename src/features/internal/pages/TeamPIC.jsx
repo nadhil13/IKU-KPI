@@ -5,7 +5,7 @@ import { readMergedUsers } from '../../auth/authAccounts';
 import { useAuth } from '../../auth/hooks/useAuth';
 import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
 import { runArchitecturalMotion } from '../../../lib/smoothScroll';
-import { MASTER_KPI_PICS, extractPicCodeFromOrgEntry } from '../../kpi/kpiSchema';
+import { MASTER_KPI_PICS, extractPicCodeFromOrgEntry, readMasterPicCatalog } from '../../kpi/kpiSchema';
 import { readOrganization, saveOrganization } from '../adminStore';
 import { syncActiveKpiFormUnits } from '../../kpi/kpiWorkflowStore';
 import { flushPendingStorePushNow } from '../../../lib/realtimeSync';
@@ -192,6 +192,32 @@ export default function TeamPIC() {
     setMessage('');
   };
 
+  const activePicCatalog = useMemo(() => {
+    const masterCodeSet = new Set(MASTER_KPI_PICS.map((m) => m.code.toLowerCase()));
+    const map = new Map(readMasterPicCatalog().map((entry) => [
+      entry.code.toLowerCase(),
+      { ...entry, isCustom: !masterCodeSet.has(entry.code.toLowerCase()) },
+    ]));
+    flatten(organization).forEach((item) => {
+      const code = String(item.code || '').trim() || extractPicCodeFromOrgEntry(item.name);
+      if (!code) return;
+      const key = code.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          code,
+          name: item.name || code,
+          category: item.type || 'units',
+          isCustom: !masterCodeSet.has(key),
+        });
+      }
+    });
+    return [...map.values()];
+  }, [organization]);
+  const customPicCount = useMemo(
+    () => activePicCatalog.filter((entry) => entry.isCustom).length,
+    [activePicCatalog],
+  );
+
   const handleSeedMasterPics = () => {
     if (!canEdit) return;
     const latest = loadOrganization();
@@ -371,25 +397,27 @@ export default function TeamPIC() {
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.55rem' }}>
           <strong style={{ fontSize: '0.8rem', color: '#072534', fontFamily: 'Outfit, sans-serif' }}>
-            Katalog Kode PIC Resmi Tabel KPI ITPLN ({MASTER_KPI_PICS.length} Kode Master)
+            {customPicCount > 0
+              ? `Katalog Kode PIC Tabel KPI ITPLN (${activePicCatalog.length} Kode: ${MASTER_KPI_PICS.length} Master + ${customPicCount} Organisasi Baru)`
+              : `Katalog Kode PIC Resmi Tabel KPI ITPLN (${activePicCatalog.length} Kode Master)`}
           </strong>
           <span style={{ fontSize: '0.73rem', color: '#475569' }}>
-            Setiap kode organisasi baru yang ditambahkan di halaman ini otomatis tersedia pada kolom PIC Desainer Tabel KPI.
+            Setiap kode organisasi baru yang ditambahkan di halaman ini langsung masuk ke katalog dan tersedia pada kolom PIC Desainer Tabel KPI.
           </span>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem 0.85rem' }}>
-          {MASTER_KPI_PICS.map((entry) => (
+          {activePicCatalog.map((entry) => (
             <strong
               key={entry.code}
-              title={entry.name}
+              title={entry.isCustom ? `${entry.name} (Kode Organisasi Baru)` : entry.name}
               style={{
                 fontFamily: 'var(--ent-mono)',
                 fontSize: '0.72rem',
                 fontWeight: 800,
-                color: '#094E68',
+                color: entry.isCustom ? '#166534' : '#094E68',
               }}
             >
-              {entry.code}
+              {entry.code}{entry.isCustom ? ' (Baru)' : ''}
             </strong>
           ))}
         </div>

@@ -299,13 +299,42 @@ export default function Login() {
     });
   };
 
+  const isAutofillNoiseEmail = (rawValue) => {
+    const trimmed = String(rawValue ?? '').trim();
+    return Boolean(trimmed && /\s/.test(trimmed) && !trimmed.includes('@'));
+  };
+
+  // Penjaga sinkronisasi DOM pasca-mount dan perpindahan unit terhadap injeksi autofill browser non-email (mis. kata tersimpan)
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const enforceCleanDomEmail = () => {
+      const domEl = emailInputRef.current;
+      if (!domEl) return;
+      const domVal = String(domEl.value || '');
+      if (isAutofillNoiseEmail(domVal) && email && !isAutofillNoiseEmail(email)) {
+        domEl.value = email;
+      }
+    };
+    const timers = [120, 400, 900].map((ms) => window.setTimeout(enforceCleanDomEmail, ms));
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [email, selectedUnitKey]);
+
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     clearRevokedNotice?.();
     setErrorMessage('');
 
-    const resolvedEmail = String(emailInputRef.current?.value ?? email ?? '').trim();
+    const rawDomEmail = String(emailInputRef.current?.value ?? '').trim();
+    const fallbackStateEmail = String(email ?? '').trim();
+    const resolvedEmail = isAutofillNoiseEmail(rawDomEmail) && fallbackStateEmail && !isAutofillNoiseEmail(fallbackStateEmail)
+      ? fallbackStateEmail
+      : (rawDomEmail || fallbackStateEmail);
     const resolvedPassword = String(passwordInputRef.current?.value ?? password ?? '');
+    if (emailInputRef.current && emailInputRef.current.value !== resolvedEmail) {
+      emailInputRef.current.value = resolvedEmail;
+    }
     if (resolvedEmail !== email) setEmail(resolvedEmail);
     if (resolvedPassword !== password) setPassword(resolvedPassword);
 
@@ -1202,6 +1231,24 @@ export default function Login() {
               onSubmit={handleLoginSubmit}
               style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}
             >
+              {/* Perangkap autofill tersembunyi agar pengelola sandi browser tidak menimpa kolom Email Unit Kerja yang dipilih */}
+              <div
+                aria-hidden="true"
+                style={{
+                  position: 'fixed',
+                  left: '-9999px',
+                  top: '-9999px',
+                  width: '1px',
+                  height: '1px',
+                  overflow: 'hidden',
+                  opacity: 0,
+                  pointerEvents: 'none',
+                }}
+              >
+                <input type="text" name="username" autoComplete="username" tabIndex={-1} defaultValue="" />
+                <input type="password" name="password" autoComplete="current-password" tabIndex={-1} defaultValue="" />
+              </div>
+
               <div className="stagger-right">
                 <label
                   htmlFor="email-input"
@@ -1221,13 +1268,13 @@ export default function Login() {
                   <input
                     ref={emailInputRef}
                     id="email-input"
-                    name="email"
-                    type="email"
+                    name="unit_login_identifier"
+                    type="text"
                     inputMode="email"
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
-                    autoComplete="off"
+                    autoComplete="one-time-code"
                     data-lpignore="true"
                     data-1p-ignore="true"
                     data-form-type="other"
@@ -1239,11 +1286,11 @@ export default function Login() {
                     onBlur={() => setFocusedField(null)}
                     onChange={(e) => {
                       const nextVal = e.target.value;
-                      const isSilentAutofillNoise = typeof document !== 'undefined'
-                        && document.activeElement !== emailInputRef.current
-                        && /\s/.test(nextVal)
-                        && !nextVal.includes('@');
-                      if (isSilentAutofillNoise) {
+                      const nativeInputType = e.nativeEvent?.inputType;
+                      const isLikelyBrowserAutofill = !nativeInputType
+                        || nativeInputType === 'insertReplacementText'
+                        || (typeof document !== 'undefined' && document.activeElement !== emailInputRef.current);
+                      if (isAutofillNoiseEmail(nextVal) && isLikelyBrowserAutofill) {
                         if (emailInputRef.current) {
                           emailInputRef.current.value = email;
                         }
@@ -1281,9 +1328,9 @@ export default function Login() {
                   <input
                     ref={passwordInputRef}
                     id="pass-input"
-                    name="password"
+                    name="unit_access_secret"
                     type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
+                    autoComplete="one-time-code"
                     data-lpignore="true"
                     data-1p-ignore="true"
                     data-form-type="other"

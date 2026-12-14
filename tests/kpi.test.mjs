@@ -2316,3 +2316,65 @@ test('Regresi Batch 13 (#2 merge horizontal + validasi blok A-C/F-K, #5d catatan
   const latestHist = approvedSub.history[approvedSub.history.length - 1];
   assert.equal(latestHist.note, 'Disahkan dan terverifikasi oleh Admin');
 });
+
+test('Regresi Batch 14 (#4b nama periode pada banner distribusi & #4d konsolidasi notifikasi verifikasi+persetujuan)', () => {
+  memory.clear();
+  const adminUser = { email: 'admin@itpln.ac.id', name: 'Admin', role: 'superadmin_prp', status: 'Aktif' };
+  const ppaUser = { email: 'ppa@itpln.ac.id', name: 'PPA', unit: 'PPA', role: 'kpi_only', status: 'Aktif', picCodes: ['PPA'] };
+  localStorage.setItem('prp_users', JSON.stringify([adminUser, ppaUser]));
+
+  const sections = [
+    {
+      code: 'A',
+      title: 'Perspektif QA14',
+      totalWeight: 100,
+      items: [
+        {
+          id: 'Q14_1',
+          no: '1',
+          indikator: 'Indikator QA14',
+          primaryPic: 'PPA',
+          bobot: 100,
+          targetNum: 100,
+          satuan: '%',
+          calcType: 'single_target',
+          subrows: [{ key: 'q14_in_1', label: 'Realisasi' }],
+        },
+      ],
+    },
+  ];
+
+  // #4b: Distribusi memakai periodId kode internal PER-QA14 harus menampilkan nama periode manusiawi pada judul & pesan
+  const form = store.distributeKpiForm(sections, {
+    period: 'PER-QA14',
+    periodId: 'PER-QA14',
+    periodLabel: 'Periode Uji QA14',
+    actor: adminUser,
+  });
+  const notifsAfterDist = JSON.parse(memory.get('prp_notifications_v1') || '[]');
+  const distNotif = notifsAfterDist.find((n) => n.kind === 'STRUCTURE_SYNC');
+  assert.ok(distNotif, 'Notifikasi distribusi wajib dibuat');
+  assert.ok(distNotif.title.includes('Periode Uji QA14'), `Judul notifikasi distribusi wajib menyebut nama periode, aktual: ${distNotif.title}`);
+  assert.equal(distNotif.title.includes('PER-QA14'), false, 'Judul notifikasi distribusi tidak boleh menampilkan kode mentah PER-QA14');
+  assert.equal(distNotif.message.includes('PER-QA14'), false, 'Pesan notifikasi distribusi tidak boleh menampilkan kode mentah PER-QA14');
+
+  // #4d: Verifikasi Semua Bukti diikuti Setujui hanya menghasilkan 1 notifikasi belum dibaca untuk PIC (bukan dobel +2)
+  memory.set('prp_notifications_v1', '[]');
+  store.addUnitEvidence(form.id, ppaUser, { indicatorId: 'Q14_1', kind: 'link', label: 'Eviden QA14', url: 'https://itpln.ac.id/qa14' });
+  store.submitUnitKpi(form.id, ppaUser, { q14_in_1: '90' });
+  store.verifyAllPendingUnitEvidence(form.id, ppaUser.email, adminUser);
+
+  const notifsAfterVerify = JSON.parse(memory.get('prp_notifications_v1') || '[]')
+    .filter((n) => Array.isArray(n.targetEmails) && n.targetEmails.includes(ppaUser.email));
+  assert.equal(notifsAfterVerify.length, 1, 'Verifikasi massal mandiri wajib mengirim tepat 1 notifikasi ringkas ke PIC');
+
+  store.reviewUnitKpi(form.id, ppaUser.email, 'APPROVED', '', adminUser);
+  const notifsForPicAfterApprove = JSON.parse(memory.get('prp_notifications_v1') || '[]')
+    .filter((n) => Array.isArray(n.targetEmails) && n.targetEmails.includes(ppaUser.email));
+  assert.equal(
+    notifsForPicAfterApprove.length,
+    1,
+    'Persetujuan setelah Verifikasi Semua Bukti wajib mengonsolidasikan notifikasi PIC menjadi tepat 1 (bukan dobel +2)',
+  );
+  assert.ok(notifsForPicAfterApprove[0].title.includes('Disahkan Admin'));
+});

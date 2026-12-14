@@ -6067,6 +6067,192 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
       pdfText.includes('SPI: Belum') && pdfText.includes('Diperiksa'),
       'PDF wajib menampilkan status SPI: Belum Diperiksa secara terpisah dari validasi Admin',
     );
+
+    // Regresi Batch 14:
+    // (1) LOGIN_GAGAL & LOGIN_TERKUNCI dari uji brute-force 5x lintas kontainer di atas WAJIB bertahan di Turso audit_logs
+    // bahkan setelah kontainer ini sempat menjalankan /realtime/digest (includeAudit: false) sebelum menulis audit baru!
+    const digestBeforeMaint = await invokeApi('GET', '/api/v1/realtime/digest', {
+      token: adminLoginB.json.accessToken,
+    });
+    assert.equal(digestBeforeMaint.status, 200);
+
+    // Nyalakan maintenance AKTIF lalu matikan NONAKTIF setelah digest (skenario tepat Batch 14)
+    const maintOnRes = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        stores: {
+          prp_system_config: {
+            institutionName: 'Institut Teknologi PLN',
+            maintenanceMode: true,
+            maintenanceMessage: 'Uji Maintenance Batch 14',
+          },
+        },
+      },
+    });
+    assert.equal(maintOnRes.status, 200);
+    const maintOffRes = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        stores: {
+          prp_system_config: {
+            institutionName: 'Institut Teknologi PLN',
+            maintenanceMode: false,
+            maintenanceMessage: 'Uji Maintenance Batch 14',
+          },
+        },
+      },
+    });
+    assert.equal(maintOffRes.status, 200);
+
+    const auditAll14 = await invokeApi('GET', '/api/v1/audit?limit=200', {
+      token: adminLoginB.json.accessToken,
+    });
+    assert.equal(auditAll14.status, 200);
+    const auditEntries14 = auditAll14.json.entries || [];
+    assert.ok(
+      auditEntries14.some((e) => e.action === 'LOGIN_GAGAL' && String(e.actor).toLowerCase() === targetEmail),
+      'Audit Turso wajib menyimpan entri LOGIN_GAGAL dari uji brute-force (tidak boleh terhapus oleh split-audit sync)',
+    );
+    assert.ok(
+      auditEntries14.some((e) => e.action === 'LOGIN_TERKUNCI' && String(e.actor).toLowerCase() === targetEmail),
+      'Audit Turso wajib menyimpan entri LOGIN_TERKUNCI dari lockout 5x gagal',
+    );
+    assert.ok(
+      auditEntries14.some((e) => e.action === 'MAINTENANCE_MODE_DIPERBARUI' && String(e.detail).includes('AKTIF')),
+      'Audit Turso wajib mempertahankan entri MAINTENANCE_MODE_DIPERBARUI (AKTIF)',
+    );
+    assert.ok(
+      auditEntries14.some((e) => e.action === 'MAINTENANCE_MODE_DIPERBARUI' && String(e.detail).includes('NONAKTIF')),
+      'Audit Turso wajib mencatat entri MAINTENANCE_MODE_DIPERBARUI (NONAKTIF)',
+    );
+
+    // (2) Filter pelaku GET /api/v1/audit?actor=spi@itpln.ac.id wajib hanya mengembalikan entri pelaku tersebut
+    const auditSpiOnly = await invokeApi('GET', '/api/v1/audit?actor=spi%40itpln.ac.id&limit=200', {
+      token: adminLoginB.json.accessToken,
+    });
+    assert.equal(auditSpiOnly.status, 200);
+    assert.ok((auditSpiOnly.json.entries || []).length > 0, 'Filter pelaku SPI wajib mengembalikan minimal 1 entri');
+    assert.equal(
+      (auditSpiOnly.json.entries || []).every((e) => String(e.actor || '').toLowerCase() === 'spi@itpln.ac.id'),
+      true,
+      'Filter pelaku Audit Trail tidak boleh menyertakan pelaku lain',
+    );
+
+    // (3) PDF resmi Admin (dengan custom body.rows) & SPI wajib menampilkan "SPI: Sesuai Bukti" bila SPI sudah menyimpan pemeriksaan
+    const spiSaveFormId = 'form-qa14-pdf';
+    const seedWfRes = await invokeApi('POST', '/api/v1/sync/push', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        stores: {
+          prp_kpi_distribution_v1: {
+            activeFormId: spiSaveFormId,
+            forms: [
+              {
+                id: 'form-qa14-old',
+                period: 'QA14',
+                periodId: 'QA14',
+                periodLabel: 'Periode Uji QA14',
+                sections: [
+                  {
+                    code: 'A',
+                    title: 'Perspektif QA14',
+                    totalWeight: 100,
+                    items: [{ id: 'Q14_A1', no: '1', indikator: 'Indikator Lama', primaryPic: 'PPA', pics: ['PPA'], bobot: 100, targetNum: 100, satuan: '%', calcType: 'single_target', subrows: [{ key: 'q14_k1', label: 'Realisasi' }] }],
+                  },
+                ],
+                units: [{ email: 'ppa@itpln.ac.id', unit: 'PPA', picCodes: ['PPA'] }],
+              },
+              {
+                id: spiSaveFormId,
+                period: 'QA14',
+                periodId: 'QA14',
+                periodLabel: 'Periode Uji QA14',
+                sections: [
+                  {
+                    code: 'A',
+                    title: 'Perspektif QA14',
+                    totalWeight: 100,
+                    items: [{ id: 'Q14_A1', no: '1', indikator: 'Indikator QA14 Terbaru', primaryPic: 'PPA', pics: ['PPA'], bobot: 100, targetNum: 100, satuan: '%', calcType: 'single_target', subrows: [{ key: 'q14_k1', label: 'Realisasi' }] }],
+                  },
+                ],
+                units: [{ email: 'ppa@itpln.ac.id', unit: 'PPA', picCodes: ['PPA'] }],
+              },
+            ],
+            submissions: {
+              [`${spiSaveFormId}:ppa@itpln.ac.id`]: {
+                formId: spiSaveFormId,
+                email: 'ppa@itpln.ac.id',
+                unit: 'PPA',
+                picCodes: ['PPA'],
+                status: 'APPROVED',
+                values: { q14_k1: '90' },
+                notes: {},
+                totalScore: 90,
+                submittedAt: new Date().toISOString(),
+                reviewedAt: new Date().toISOString(),
+              },
+            },
+            drafts: {},
+            evidence: {},
+            adminOverrides: {},
+            revisions: {},
+          },
+        },
+      },
+    });
+    assert.equal(seedWfRes.status, 200);
+
+    const spiInspectRes = await invokeApi('POST', '/api/v1/spi/inspection', {
+      token: spiLoginB.json.accessToken,
+      body: {
+        formId: spiSaveFormId,
+        period: 'QA14',
+        indicatorId: 'Q14_A1',
+        verificationStatus: 'SESUAI_BUKTI',
+        auditNote: 'Bukti lengkap QA14',
+      },
+    });
+    assert.equal(spiInspectRes.status, 200);
+
+    const adminCustomPdfRes = await invokeApi('POST', '/api/v1/reports/kpi/pdf', {
+      token: adminLoginB.json.accessToken,
+      body: {
+        period: 'QA14',
+        confirmedOnly: true,
+        title: 'Laporan Admin QA14',
+        rows: [
+          {
+            excelCoord: 'E3',
+            sectionCode: 'A',
+            sectionTitle: 'Perspektif QA14',
+            code: 'A.1',
+            indikator: 'Indikator QA14 Terbaru',
+            picLabel: 'PPA',
+            realisasiSummary: '[E3] 90',
+            bobot: 100,
+            targetLabel: '100 %',
+            ratioPercent: 90,
+            weightedScore: 90,
+            evidences: [],
+          },
+        ],
+      },
+    });
+    assert.equal(adminCustomPdfRes.status, 200);
+    const adminPdfStr = adminCustomPdfRes.buffer.toString('latin1');
+    assert.ok(adminPdfStr.includes('SPI: Sesuai Bukti'), 'PDF Admin dengan custom rows wajib menampilkan SPI: Sesuai Bukti');
+
+    const spiServerPdfRes = await invokeApi('POST', '/api/v1/reports/kpi/pdf', {
+      token: spiLoginB.json.accessToken,
+      body: {
+        period: 'QA14',
+        confirmedOnly: true,
+        title: 'Laporan SPI QA14',
+      },
+    });
+    assert.equal(spiServerPdfRes.status, 200);
+    const spiPdfStr = spiServerPdfRes.buffer.toString('latin1');
+    assert.ok(spiPdfStr.includes('SPI: Sesuai Bukti'), 'PDF SPI wajib membaca form terbaru dan menampilkan SPI: Sesuai Bukti');
   } finally {
     if (prevKvUrl === undefined) delete process.env.KV_REST_API_URL; else process.env.KV_REST_API_URL = prevKvUrl;
     if (prevKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = prevKvTok;

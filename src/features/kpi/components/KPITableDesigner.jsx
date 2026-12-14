@@ -1544,7 +1544,7 @@ export default function KPITableDesigner() {
         openPeriod: syncOpenPeriod,
         lockPreviousPeriods: syncLockPrevious,
         tableConfig,
-        note: `Sinkronisasi Master Tabel Periode ${clean}`,
+        note: `Sinkronisasi Master Tabel Periode ${selectedPeriodDisplayName}`,
       });
       if (getAccessToken()) {
         const pushRes = await flushPendingStorePushNow();

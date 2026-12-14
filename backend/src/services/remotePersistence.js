@@ -31,6 +31,7 @@ const TURSO_EPHEMERAL_TABLE = '_performa_remote_ephemeral';
 
 let lastSyncedRev = '';
 let lastSyncedAuditHead = '';
+let lastSeenRemoteAuditHead = '';
 let lastFlushedCoreHash = '';
 let lastSyncedAt = null;
 let lastSyncError = '';
@@ -128,6 +129,7 @@ export function getRemotePersistenceStatus() {
 export function resetRemoteSyncCache() {
   lastSyncedRev = '';
   lastSyncedAuditHead = '';
+  lastSeenRemoteAuditHead = '';
   lastFlushedCoreHash = '';
   lastSyncedAt = null;
   lastSyncError = '';
@@ -137,6 +139,8 @@ export function resetRemoteSyncCache() {
 
 export function invalidateRemoteSyncCache() {
   lastSyncedRev = '';
+  lastSyncedAuditHead = '';
+  lastSeenRemoteAuditHead = '';
   lastFlushedCoreHash = '';
 }
 
@@ -318,13 +322,27 @@ function computeAuditHeadSignature(auditRows = []) {
 }
 
 async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeAudit = true } = {}) {
+  const isAuditInSync = Boolean(
+    lastSyncedAuditHead
+    && lastSeenRemoteAuditHead
+    && lastSyncedAuditHead === lastSeenRemoteAuditHead,
+  );
   if (cfg.provider === 'remote-kv-synced') {
     const rev = await kvCommand(cfg, ['GET', REMOTE_REV_KEY], 5000);
     const remoteRev = rev ? String(rev) : '';
     if (!remoteRev) return { rev: '', snapshot: null, unchanged: false };
     const revMatches = Boolean(onlyIfChangedFrom && remoteRev === onlyIfChangedFrom);
-    if (revMatches && (!includeAudit || lastSyncedAuditHead)) {
+    if (revMatches && (!includeAudit || isAuditInSync)) {
       return { rev: remoteRev, snapshot: null, unchanged: true };
+    }
+    if (revMatches && includeAudit && !isAuditInSync) {
+      const rawAudit = await kvCommand(cfg, ['GET', REMOTE_AUDIT_KEY], 9000).catch(() => null);
+      if (rawAudit && typeof rawAudit === 'string') {
+        const decodedAudit = decodeSnapshotPayload(rawAudit);
+        if (Array.isArray(decodedAudit)) {
+          return { rev: remoteRev, snapshot: null, auditOnlyRows: decodedAudit, unchanged: false };
+        }
+      }
     }
     const raw = await kvCommand(cfg, ['GET', REMOTE_STATE_KEY], 9000);
     if (!raw || typeof raw !== 'string') {
@@ -333,7 +351,8 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
     const snapshot = decodeSnapshotPayload(raw);
     if (snapshot && snapshot.auditSplit === true) {
       const remoteAuditHead = String(snapshot.auditHead || '');
-      if (includeAudit && remoteAuditHead && remoteAuditHead !== lastSyncedAuditHead) {
+      lastSeenRemoteAuditHead = remoteAuditHead;
+      if (includeAudit && (!lastSyncedAuditHead || !remoteAuditHead || remoteAuditHead !== lastSyncedAuditHead)) {
         const rawAudit = await kvCommand(cfg, ['GET', REMOTE_AUDIT_KEY], 9000).catch(() => null);
         if (rawAudit && typeof rawAudit === 'string') {
           const decodedAudit = decodeSnapshotPayload(rawAudit);
@@ -353,8 +372,20 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
   const remoteRev = String(tursoFirstCell(revRes) || '');
   if (!remoteRev) return { rev: '', snapshot: null, unchanged: false };
   const revMatches = Boolean(onlyIfChangedFrom && remoteRev === onlyIfChangedFrom);
-  if (revMatches && (!includeAudit || lastSyncedAuditHead)) {
+  if (revMatches && (!includeAudit || isAuditInSync)) {
     return { rev: remoteRev, snapshot: null, unchanged: true };
+  }
+  if (revMatches && includeAudit && !isAuditInSync) {
+    const [auditRes] = await tursoPipeline(cfg, [
+      { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'audit_logs' LIMIT 1` },
+    ]).catch(() => [null]);
+    const rawAudit = tursoFirstCell(auditRes);
+    if (rawAudit && typeof rawAudit === 'string') {
+      const decodedAudit = decodeSnapshotPayload(rawAudit);
+      if (Array.isArray(decodedAudit)) {
+        return { rev: remoteRev, snapshot: null, auditOnlyRows: decodedAudit, unchanged: false };
+      }
+    }
   }
   const [snapRes] = await tursoPipeline(cfg, [
     { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'primary' LIMIT 1` },
@@ -366,7 +397,8 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
   const snapshot = decodeSnapshotPayload(raw);
   if (snapshot && snapshot.auditSplit === true) {
     const remoteAuditHead = String(snapshot.auditHead || '');
-    if (includeAudit && remoteAuditHead && remoteAuditHead !== lastSyncedAuditHead) {
+    lastSeenRemoteAuditHead = remoteAuditHead;
+    if (includeAudit && (!lastSyncedAuditHead || !remoteAuditHead || remoteAuditHead !== lastSyncedAuditHead)) {
       const [auditRes] = await tursoPipeline(cfg, [
         { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'audit_logs' LIMIT 1` },
       ]).catch(() => [null]);
@@ -1242,6 +1274,30 @@ export function importOperationalSnapshot(db, snapshot) {
   }
 }
 
+function importAuditLogsOnly(db, auditRows) {
+  if (!db || !Array.isArray(auditRows)) return false;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec('DELETE FROM audit_logs;');
+    const insAudit = db.prepare(`
+      INSERT INTO audit_logs (seq, id, action, detail, actor, ip, at, prev_hash, entry_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const al of auditRows) {
+      insAudit.run(al.seq, al.id, al.action, al.detail, al.actor, al.ip ?? '', al.at, al.prev_hash, al.entry_hash);
+    }
+    db.exec('COMMIT');
+    return true;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Abaikan rollback error
+    }
+    throw err;
+  }
+}
+
 export async function syncFromRemoteIfNeeded(db, { force = false, insideWriteLock = false, includeAudit = true } = {}) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !db) return { synced: false, enabled: false };
@@ -1266,7 +1322,7 @@ export async function syncFromRemoteIfNeeded(db, { force = false, insideWriteLoc
   const epochBeforeFetch = localWriteEpoch;
   const runPromise = (async () => {
     try {
-      const { rev, snapshot, unchanged } = await fetchRemoteRevAndSnapshot(cfg, lastSyncedRev, { includeAudit });
+      const { rev, snapshot, auditOnlyRows, unchanged } = await fetchRemoteRevAndSnapshot(cfg, lastSyncedRev, { includeAudit });
       // Bila ada mutasi lokal yang baru ter-commit selama fetch berlangsung, jangan timpa SQLite dengan snapshot lebih tua
       if (!insideWriteLock && localWriteEpoch !== epochBeforeFetch) {
         return { synced: true, enabled: true, changed: false, rev: lastSyncedRev };
@@ -1275,10 +1331,22 @@ export async function syncFromRemoteIfNeeded(db, { force = false, insideWriteLoc
         lastSyncError = '';
         return { synced: true, enabled: true, changed: false, rev };
       }
+      if (Array.isArray(auditOnlyRows)) {
+        importAuditLogsOnly(db, auditOnlyRows);
+        const syncedHead = computeAuditHeadSignature(auditOnlyRows);
+        lastSyncedAuditHead = syncedHead;
+        lastSeenRemoteAuditHead = syncedHead;
+        lastSyncedRev = rev;
+        lastSyncedAt = new Date().toISOString();
+        lastSyncError = '';
+        return { synced: true, enabled: true, changed: true, rev };
+      }
       if (snapshot && Array.isArray(snapshot.users) && snapshot.users.length > 0) {
         importOperationalSnapshot(db, snapshot);
         if (Array.isArray(snapshot.audit_logs)) {
-          lastSyncedAuditHead = snapshot.auditHead || computeAuditHeadSignature(snapshot.audit_logs);
+          const syncedHead = snapshot.auditHead || computeAuditHeadSignature(snapshot.audit_logs);
+          lastSyncedAuditHead = syncedHead;
+          lastSeenRemoteAuditHead = syncedHead;
         }
         if (typeof postImportMigrationHook === 'function') {
           try {
@@ -1300,6 +1368,8 @@ export async function syncFromRemoteIfNeeded(db, { force = false, insideWriteLoc
         auditHead: split.auditHead,
       });
       lastSyncedRev = initialRev;
+      lastSyncedAuditHead = split.auditHead;
+      lastSeenRemoteAuditHead = split.auditHead;
       lastSyncedAt = new Date().toISOString();
       lastSyncError = '';
       return { synced: true, enabled: true, changed: true, rev: initialRev, seededRemote: true };
@@ -1351,6 +1421,8 @@ export async function flushDatabaseToRemote(db, { expectedRev = '', lockToken = 
       onLockReleasedAtomically();
     }
     lastSyncedRev = nextRev;
+    lastSyncedAuditHead = auditHead;
+    lastSeenRemoteAuditHead = auditHead;
     lastFlushedCoreHash = nextCoreHash;
     lastSyncedAt = new Date().toISOString();
     lastSyncError = '';
@@ -1358,6 +1430,8 @@ export async function flushDatabaseToRemote(db, { expectedRev = '', lockToken = 
     return { flushed: true, enabled: true, rev: nextRev, lockReleasedAtomically: Boolean(writeRes?.lockReleasedAtomically) };
   } catch (err) {
     lastSyncedRev = '';
+    lastSyncedAuditHead = '';
+    lastSeenRemoteAuditHead = '';
     lastFlushedCoreHash = '';
     lastSyncError = err?.message || 'Gagal menulis state ke remote persistence.';
     return {

@@ -507,12 +507,24 @@ export default function PRPGovernance() {
     };
   }, []);
 
+  const currentAuditFilterKey = useMemo(
+    () => JSON.stringify({
+      action: auditFilter.action,
+      actor: String(auditFilter.actor || '').trim().toLowerCase(),
+      q: search.trim().toLowerCase(),
+      from: auditFilter.from,
+      to: auditFilter.to,
+    }),
+    [auditFilter.action, auditFilter.actor, auditFilter.from, auditFilter.to, search],
+  );
+
   useEffect(() => {
     if (activeTab !== 'audit') return undefined;
     let active = true;
     const hasActiveAuditFilter = Boolean(
       auditFilter.action || auditFilter.actor || search.trim() || auditFilter.from || auditFilter.to,
     );
+    const requestFilterKey = currentAuditFilterKey;
     fetchAuditFromBackend({
       action: auditFilter.action,
       actor: auditFilter.actor,
@@ -529,8 +541,8 @@ export default function PRPGovernance() {
         setAudit(res.entries);
         setServerFilteredAudit(null);
       } else if (Array.isArray(res.entries)) {
-        // Simpan hasil filter server secara terpisah agar entri tanggal lama tidak terbuang oleh .slice(0, 500)
-        setServerFilteredAudit(res.entries);
+        // Simpan hasil filter server lengkap dengan kunci filternya agar hasil filter lama tidak pernah tampil saat filter berubah
+        setServerFilteredAudit({ key: requestFilterKey, entries: res.entries });
       }
       if (Array.isArray(res.availableActions)) {
         setServerAuditActions(res.availableActions);
@@ -545,7 +557,7 @@ export default function PRPGovernance() {
     return () => {
       active = false;
     };
-  }, [activeTab, auditFilter.action, auditFilter.actor, auditFilter.from, auditFilter.to, search, auditReloadNonce]);
+  }, [activeTab, auditFilter.action, auditFilter.actor, auditFilter.from, auditFilter.to, search, currentAuditFilterKey, auditReloadNonce]);
 
   const loginSummaryRows = useMemo(() => {
     void usersTick;
@@ -648,12 +660,17 @@ export default function PRPGovernance() {
     auditFilter.action || auditFilter.actor || search.trim() || auditFilter.from || auditFilter.to,
   );
   const filteredAudit = useMemo(() => {
-    if (hasAuditFilter && Array.isArray(serverFilteredAudit)) {
-      return serverFilteredAudit;
-    }
+    const sourceRows = (
+      hasAuditFilter
+      && serverFilteredAudit
+      && serverFilteredAudit.key === currentAuditFilterKey
+      && Array.isArray(serverFilteredAudit.entries)
+    )
+      ? serverFilteredAudit.entries
+      : audit;
     const actorFilterLower = String(auditFilter.actor || '').trim().toLowerCase();
     const qLower = search.trim().toLowerCase();
-    return audit.filter((item) => {
+    return sourceRows.filter((item) => {
       const localDay = toLocalDateKey(item.at);
       return (
         (!qLower || [item.action, item.detail, item.actor, item.at].join(' ').toLowerCase().includes(qLower)) &&
@@ -663,7 +680,7 @@ export default function PRPGovernance() {
         (!auditFilter.to || localDay <= auditFilter.to)
       );
     });
-  }, [audit, auditFilter.action, auditFilter.actor, auditFilter.from, auditFilter.to, hasAuditFilter, search, serverFilteredAudit]);
+  }, [audit, auditFilter.action, auditFilter.actor, auditFilter.from, auditFilter.to, currentAuditFilterKey, hasAuditFilter, search, serverFilteredAudit]);
 
   /** Unduh audit terfilter sebagai berkas CSV siap buka di Microsoft Excel (aman terhadap koma/kutip & formula injection). */
   const downloadAuditCsv = () => {
@@ -2133,7 +2150,7 @@ export default function PRPGovernance() {
                   >
                     <option value="">Semua aksi</option>
                     {auditActions.map((a) => (
-                      <option key={a}>{a}</option>
+                      <option key={a} value={a}>{a}</option>
                     ))}
                   </select>
                 </label>
@@ -2149,7 +2166,7 @@ export default function PRPGovernance() {
                   >
                     <option value="">Semua pelaku</option>
                     {auditActors.map((a) => (
-                      <option key={a}>{a}</option>
+                      <option key={a} value={a}>{a}</option>
                     ))}
                   </select>
                 </label>

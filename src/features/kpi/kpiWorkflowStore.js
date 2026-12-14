@@ -328,6 +328,7 @@ function dispatchWorkflowNotification({
   emailRecipients = [],
   emailSubject = '',
   emailBody = '',
+  supersedePredicate = null,
 } = {}) {
   try {
     if (typeof localStorage === 'undefined') return null;
@@ -390,6 +391,10 @@ function dispatchWorkflowNotification({
     const effectiveIncludeSuperadmin = actorIsAdmin ? false : Boolean(includeSuperadmin);
 
     const existing = readNotifScopedJson(NOTIF_KEY, []);
+    const baseExisting = Array.isArray(existing) ? existing : [];
+    const keptExisting = typeof supersedePredicate === 'function'
+      ? baseExisting.filter((item) => !supersedePredicate(item))
+      : baseExisting;
     const entry = {
       id: createId('notif'),
       ...(meta?.dedupeKey ? { dedupeKey: String(meta.dedupeKey) } : {}),
@@ -418,7 +423,7 @@ function dispatchWorkflowNotification({
       emailRecordId: emailRecord?.id || null,
       emailRecipients: recipients,
     };
-    writeNotifScopedJson(NOTIF_KEY, [entry, ...(Array.isArray(existing) ? existing : [])].slice(0, 250));
+    writeNotifScopedJson(NOTIF_KEY, [entry, ...keptExisting].slice(0, 250));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('prp-notifications-updated'));
     }
@@ -1246,11 +1251,12 @@ export function verifyAllPendingUnitEvidence(formId, targetEmail, actor) {
   );
 
   if (cleanEmail) {
+    const verifyPeriodLabel = formatPeriodDisplayName(form || '2026');
     dispatchWorkflowNotification({
       kind: 'SYSTEM',
       priority: 'NORMAL',
       title: `Bukti Capaian Terverifikasi (${pendingItems.length} Dokumen)`,
-      message: `Admin telah memverifikasi ${pendingItems.length} dokumen bukti capaian (${summaryTags}) pada periode ${form?.period || '2026'}.`,
+      message: `Admin telah memverifikasi ${pendingItems.length} dokumen bukti capaian (${summaryTags}) pada periode ${verifyPeriodLabel}.`,
       targetType: 'USER',
       targetEmails: [cleanEmail],
       includeSuperadmin: false,
@@ -1879,12 +1885,18 @@ export function syncPeriodMasterTable(sections, {
     }
   }
 
+  const syncDisplayLabel = formatPeriodDisplayName({
+    id: resolvedPeriodId,
+    year: targetPeriod,
+    label: resolvedPeriodLabel,
+  });
+
   write(
     { ...state, ...(openPeriod ? { activeFormId: syncedForm.id } : {}), forms: nextForms },
     {
       auditEntry: {
         action: 'KPI_WORKFLOW',
-        detail: `Sinkronisasi Master Tabel KPI periode ${resolvedPeriodLabel}`,
+        detail: `Sinkronisasi Master Tabel KPI periode ${syncDisplayLabel}`,
         actor: actor?.email || 'admin@itpln.ac.id',
       },
     },
@@ -1895,19 +1907,19 @@ export function syncPeriodMasterTable(sections, {
       snapshot: true,
       period: targetPeriod,
       tableConfig: cleanTableConfig,
-      note: note || `Sinkronisasi Master Tabel Periode ${resolvedPeriodLabel} (${syncedForm.id})`,
+      note: note || `Sinkronisasi Master Tabel Periode ${syncDisplayLabel} (${syncedForm.id})`,
     });
   }
 
   dispatchWorkflowNotification({
     kind: 'STRUCTURE_SYNC',
-    title: `Master Tabel KPI Periode ${resolvedPeriodLabel} Disinkronkan`,
+    title: `Master Tabel KPI Periode ${syncDisplayLabel} Disinkronkan`,
     message: note
-      || `Admin PRP telah menyinkronkan struktur Master Tabel KPI untuk periode ${resolvedPeriodLabel} (${openPeriod ? 'Status: AKTIF / Terbuka untuk Diisi' : resolvedNextStatus === 'Draft' ? 'Status: DRAFT (Belum Diaktifkan)' : 'Status: TERKUNCI / Arsip'}). Data historis periode sebelumnya tetap tersimpan utuh.`,
+      || `Admin PRP telah menyinkronkan struktur Master Tabel KPI untuk periode ${syncDisplayLabel} (${openPeriod ? 'Status: AKTIF / Terbuka untuk Diisi' : resolvedNextStatus === 'Draft' ? 'Status: DRAFT (Belum Diaktifkan)' : 'Status: TERKUNCI / Arsip'}). Data historis periode sebelumnya tetap tersimpan utuh.`,
     targetType: 'ALL',
     actionUrl: `/internal/kpi?period=${encodeURIComponent(targetYear)}`,
-    actionLabel: `Buka Tabel Periode ${resolvedPeriodLabel}`,
-    meta: { formId: syncedForm.id, period: targetPeriod, periodLabel: resolvedPeriodLabel, openPeriod, status: resolvedNextStatus },
+    actionLabel: `Buka Tabel Periode ${syncDisplayLabel}`,
+    meta: { formId: syncedForm.id, period: targetPeriod, periodLabel: syncDisplayLabel, openPeriod, status: resolvedNextStatus },
     actor,
   });
 
@@ -2188,12 +2200,18 @@ export function distributeKpiForm(sections, {
     }
   }
 
+  const distPeriodDisplay = formatPeriodDisplayName({
+    id: resolvedPeriodId,
+    year: cleanPeriod,
+    label: resolvedPeriodLabel,
+  });
+
   write(
     { ...state, activeFormId: form.id, forms: nextForms },
     {
       auditEntry: {
         action: 'KPI_WORKFLOW',
-        detail: `Formulir Evaluasi KPI periode ${cleanPeriod} didistribusikan`,
+        detail: `Formulir Evaluasi KPI periode ${distPeriodDisplay} didistribusikan`,
         actor: actor?.email || 'admin@itpln.ac.id',
       },
     },
@@ -2203,16 +2221,16 @@ export function distributeKpiForm(sections, {
     snapshot: true,
     period: cleanPeriod,
     tableConfig: cleanTableConfig,
-    note: `Distribusi periode ${cleanPeriod} (${form.id})`,
+    note: `Distribusi periode ${distPeriodDisplay} (${form.id})`,
   });
   dispatchWorkflowNotification({
     kind: 'STRUCTURE_SYNC',
-    title: `Formulir Evaluasi KPI Periode ${cleanPeriod} Didistribusikan`,
-    message: `Admin PRP telah mendistribusikan struktur tabel KPI periode ${cleanPeriod} ke seluruh unit kerja PIC. Silakan buka lembar kerja untuk mengisi capaian unit Anda.`,
+    title: `Formulir Evaluasi KPI Periode ${distPeriodDisplay} Didistribusikan`,
+    message: `Admin PRP telah mendistribusikan struktur tabel KPI periode ${distPeriodDisplay} ke seluruh unit kerja PIC. Silakan buka lembar kerja untuk mengisi capaian unit Anda.`,
     targetType: 'ALL',
     actionUrl: `/internal/kpi?period=${encodeURIComponent(cleanPeriod)}`,
     actionLabel: 'Buka Lembar Kerja KPI',
-    meta: { formId: form.id, period: cleanPeriod },
+    meta: { formId: form.id, period: cleanPeriod, periodLabel: distPeriodDisplay },
     actor,
   });
   return form;
@@ -3653,6 +3671,7 @@ export function reviewUnitKpi(formId, email, status, note = '', actor, { deferEm
 
   if (email) {
     const isRev = ['NEEDS_REVISION', 'REJECTED'].includes(status);
+    const targetEmailLower = String(email || '').trim().toLowerCase();
     const statusLabelMap = {
       APPROVED: 'Disahkan Admin (Approved)',
       NEEDS_REVISION: 'Perlu Revisi (Needs Revision)',
@@ -3660,13 +3679,30 @@ export function reviewUnitKpi(formId, email, status, note = '', actor, { deferEm
       LOCKED: 'Dikunci Permanen (Locked)',
     };
     const statusLabel = statusLabelMap[status] || status;
+    // Saat pengajuan disahkan (APPROVED), gabungkan notifikasi "Bukti Capaian Terverifikasi" yang masih belum dibaca
+    // pada formulir & unit yang sama agar lonceng PIC naik 1 (bukan dobel: verifikasi + persetujuan).
+    const supersedeUnreadVerify = status === 'APPROVED'
+      ? (existingNotif) => {
+          if (!existingNotif || typeof existingNotif !== 'object') return false;
+          const nFormId = String(existingNotif.meta?.formId || '');
+          const nEmail = String(existingNotif.meta?.email || '').trim().toLowerCase();
+          const nTitle = String(existingNotif.title || '');
+          if (nFormId !== String(formId) || nEmail !== targetEmailLower) return false;
+          if (!/^Bukti Capaian Terverifikasi/i.test(nTitle)) return false;
+          const alreadyRead = Array.isArray(existingNotif.readBy)
+            && existingNotif.readBy.some((r) => String(r || '').trim().toLowerCase() === targetEmailLower);
+          return !alreadyRead;
+        }
+      : null;
     dispatchWorkflowNotification({
       kind: isRev ? 'REVISION' : 'SYSTEM',
       priority: isRev ? 'URGENT' : 'NORMAL',
       title: `Status Pengajuan KPI: ${statusLabel}`,
       message: isRev
         ? `Admin meminta revisi pada pengajuan KPI unit ${record.unit || email}: "${effectiveActionNote}"`
-        : `Pengajuan evaluasi KPI unit ${record.unit || email} telah diperbarui menjadi ${statusLabel}.${effectiveActionNote ? ` Catatan: ${effectiveActionNote}` : ''}`,
+        : status === 'APPROVED'
+          ? `Bukti dukung terverifikasi dan pengajuan evaluasi KPI unit ${record.unit || email} telah diperbarui menjadi ${statusLabel}.${effectiveActionNote ? ` Catatan: ${effectiveActionNote}` : ''}`
+          : `Pengajuan evaluasi KPI unit ${record.unit || email} telah diperbarui menjadi ${statusLabel}.${effectiveActionNote ? ` Catatan: ${effectiveActionNote}` : ''}`,
       targetType: 'USER',
       targetEmails: [email],
       includeSuperadmin: true,
@@ -3674,6 +3710,7 @@ export function reviewUnitKpi(formId, email, status, note = '', actor, { deferEm
       actionLabel: isRev ? 'Buka & Perbaiki Isian KPI' : 'Lihat Hasil Evaluasi KPI',
       meta: { formId, period: form?.period || '2026', email, unit: record.unit, status, note: effectiveActionNote },
       actor,
+      supersedePredicate: supersedeUnreadVerify,
       sendEmail: true,
       deferEmailDispatch,
       emailRecipients: [email],

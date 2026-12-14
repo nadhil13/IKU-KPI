@@ -705,6 +705,12 @@ function enrichReportRowsWithServerEvidence(customRows, serverRows, ctx) {
 
     return {
       ...row,
+      ...(matchedServer ? {
+        adminValidated: Boolean(matchedServer.adminValidated),
+        spiStatusCode: matchedServer.spiStatusCode || row.spiStatusCode,
+        spiStatusLabel: matchedServer.spiStatusLabel || row.spiStatusLabel,
+        spiAuditNote: matchedServer.spiAuditNote ?? row.spiAuditNote ?? '',
+      } : {}),
       evidences: enriched,
     };
   });
@@ -715,9 +721,10 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
   const filteredWorkflow = filterKpiWorkflowForCaller(rawWorkflow, caller);
   const forms = Array.isArray(filteredWorkflow?.forms) ? filteredWorkflow.forms : [];
   const requestedPeriod = String(params.period || '2026').trim();
-  const targetForm = forms.find(
+  const targetForm = [...forms].reverse().find(
     (f) => doesServerFormMatchPeriodObj(f, { id: requestedPeriod, label: requestedPeriod })
       || String(f?.period || '').trim() === requestedPeriod
+      || String(f?.periodId || '').trim() === requestedPeriod
       || String(f?.id || '') === requestedPeriod,
   )
     || forms[forms.length - 1]
@@ -887,10 +894,37 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
     }
   }
   const spiAuditStore = canIncludeSpiStatus ? readSpiAuditRecords() : { byForm: {} };
-  const spiFormRec = (targetForm?.id && spiAuditStore?.byForm?.[targetForm.id])
-    || Object.values(spiAuditStore?.byForm || {}).find((r) => String(r?.period || '') === String(targetForm?.period || requestedPeriod))
-    || null;
-  const spiItemsMap = spiFormRec?.items && typeof spiFormRec.items === 'object' ? spiFormRec.items : {};
+  const spiItemsMap = {};
+  if (canIncludeSpiStatus) {
+    const allSpiFormRecs = Object.values(spiAuditStore?.byForm || {});
+    const targetPeriodTokens = new Set(
+      [
+        targetForm?.period,
+        targetForm?.periodId,
+        targetForm?.periodLabel,
+        requestedPeriod,
+      ]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const matchingPeriodRecs = allSpiFormRecs
+      .filter((r) => {
+        if (!r || typeof r !== 'object') return false;
+        if (targetForm?.id && String(r.formId || '') === String(targetForm.id)) return false;
+        const rPeriod = String(r.period || '').trim().toLowerCase();
+        return Boolean(rPeriod && targetPeriodTokens.has(rPeriod));
+      })
+      .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
+    matchingPeriodRecs.forEach((rec) => {
+      if (rec?.items && typeof rec.items === 'object') {
+        Object.assign(spiItemsMap, rec.items);
+      }
+    });
+    const directRec = targetForm?.id ? spiAuditStore?.byForm?.[targetForm.id] : null;
+    if (directRec?.items && typeof directRec.items === 'object') {
+      Object.assign(spiItemsMap, directRec.items);
+    }
+  }
   const SPI_STATUS_LABELS = {
     BELUM_DIPERIKSA: 'Belum Diperiksa',
     SESUAI_BUKTI: 'Sesuai Bukti',
@@ -1388,7 +1422,10 @@ export async function handleApiRequest(req, res) {
       || pathname === '/api/v1/bootstrap'
       || pathname === '/api/v1/health'
       || pathname === '/api/v1/system/status';
-    await syncFromRemoteIfNeeded(getDatabase(), { includeAudit: needsAuditRead });
+    const needsFreshExportSync = pathname === '/api/v1/reports/kpi/pdf'
+      || pathname === '/api/v1/reports/kpi/excel'
+      || pathname === '/api/v1/evidence/zip';
+    await syncFromRemoteIfNeeded(getDatabase(), { force: needsFreshExportSync || needsAuditRead, includeAudit: needsAuditRead });
     req._remotePreSynced = true;
   }
 
@@ -1674,10 +1711,10 @@ export async function handleApiRequest(req, res) {
       // Tarik state terbaru dari penyimpanan cloud TANPA mengunci transaksi global terlebih dahulu
       // agar proses login (termasuk Admin) tidak pernah macet oleh transaksi latar belakang.
       if (isRemotePersistenceEnabled()) {
-        let freshRead = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+        let freshRead = await syncFromRemoteIfNeeded(getDatabase(), { force: true, includeAudit: false });
         if (!freshRead?.synced) {
           await new Promise((resolve) => setTimeout(resolve, 250));
-          freshRead = await syncFromRemoteIfNeeded(getDatabase(), { force: true });
+          freshRead = await syncFromRemoteIfNeeded(getDatabase(), { force: true, includeAudit: false });
         }
         req._remotePreSynced = true;
       }
@@ -1685,29 +1722,41 @@ export async function handleApiRequest(req, res) {
       const bestEffortPersistSecurityAudit = async (action, detail, actorEmail) => {
         if (!isRemotePersistenceEnabled()) {
           appendAuditLog(action, detail, actorEmail, ip);
+          publishAuditLogEvent(listAuditLogs(25));
           return;
         }
-        const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 1500 });
-        if (!lock.acquired) {
-          appendAuditLog(action, detail, actorEmail, ip);
-          return;
-        }
-        try {
-          const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
-          if (preSync?.synced) {
-            appendAuditLog(action, detail, actorEmail, ip);
-            await flushDatabaseToRemote(getDatabase(), {
-              expectedRev: String(preSync.rev || ''),
-              lockToken: lock.token || '',
-              onLockReleasedAtomically: () => lock.markReleased?.(),
-            });
-          } else {
-            appendAuditLog(action, detail, actorEmail, ip);
+        const retryDelaysMs = [0, 180];
+        let persisted = false;
+        for (let attempt = 0; attempt < retryDelaysMs.length && !persisted; attempt += 1) {
+          if (retryDelaysMs[attempt] > 0) {
+            await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
           }
-        } catch {
-          // Abaikan kegagalan audit non-kritis agar respon penolakan autentikasi tetap cepat & tepat
-        } finally {
-          await lock.release();
+          const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 3000 });
+          if (!lock.acquired) continue;
+          try {
+            const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
+            if (preSync?.synced) {
+              appendAuditLog(action, detail, actorEmail, ip);
+              const flushRes = await flushDatabaseToRemote(getDatabase(), {
+                expectedRev: String(preSync.rev || ''),
+                lockToken: lock.token || '',
+                onLockReleasedAtomically: () => lock.markReleased?.(),
+              });
+              if (flushRes?.flushed) {
+                persisted = true;
+                publishAuditLogEvent(listAuditLogs(25));
+              } else if (flushRes?.fatalStorageError) {
+                break;
+              }
+            }
+          } catch {
+            // Coba ulang pada iterasi berikutnya agar LOGIN_GAGAL / LOGIN_TERKUNCI tetap tercatat persisten
+          } finally {
+            await lock.release();
+          }
+        }
+        if (!persisted) {
+          appendAuditLog(action, detail, actorEmail, ip);
         }
       };
 
