@@ -663,12 +663,34 @@ export default function Login() {
           color: #ffffff !important;
         }
         a.mobile-back-link {
-          display: none;
-          color: #072534 !important;
+          display: inline-flex;
+          align-items: center;
+          gap: 0.45rem;
+          min-height: 44px;
+          padding: 0.48rem 0.9rem;
+          border-radius: 8px;
+          border: 1px solid rgba(197, 222, 232, 0.45);
+          background: rgba(6, 44, 61, 0.78);
+          color: #ffffff !important;
+          text-decoration: none;
+          font-size: 0.74rem;
+          font-weight: 700;
+          letter-spacing: 0.05em;
+          text-transform: uppercase;
+          transition: background-color 0.2s ease, border-color 0.2s ease;
+        }
+        a.mobile-back-link * {
+          color: #ffffff !important;
         }
         a.mobile-back-link:hover {
-          background: #EDF3F6 !important;
-          color: #094E68 !important;
+          background: #094E68;
+          border-color: #ffffff;
+          color: #ffffff !important;
+        }
+        .login-mobile-bg,
+        .login-mobile-scrim,
+        .login-mobile-hero {
+          display: none;
         }
         @keyframes loginSpin {
           from { transform: rotate(0deg); }
@@ -705,7 +727,8 @@ export default function Login() {
           .corp-field-line,
           .pw-toggle-btn,
           .submit-corp-btn,
-          a.login-back-pill {
+          a.login-back-pill,
+          a.mobile-back-link {
             transition: none !important;
           }
           .login-spin-icon,
@@ -721,14 +744,95 @@ export default function Login() {
           .login-left-pane {
             display: none !important;
           }
-          .mobile-back-link {
-            display: inline-flex !important;
-            top: max(1rem, env(safe-area-inset-top, 0px)) !important;
-          }
           .login-right-pane {
-            padding-top: max(5rem, calc(env(safe-area-inset-top, 0px) + 4.25rem)) !important;
-            padding-bottom: max(1.75rem, calc(env(safe-area-inset-bottom, 0px) + 1.25rem)) !important;
-            align-items: flex-start !important;
+            background: #062C3D !important;
+            flex-direction: column !important;
+            align-items: center !important;
+            justify-content: flex-start !important;
+            padding: max(1.25rem, calc(env(safe-area-inset-top, 0px) + 0.85rem)) 1.5rem max(2.25rem, calc(env(safe-area-inset-bottom, 0px) + 1.5rem)) !important;
+            min-height: 100dvh;
+            box-sizing: border-box;
+          }
+          .login-mobile-bg {
+            display: block !important;
+            position: fixed;
+            inset: 0;
+            background-image: url(/pln_view.jpg);
+            background-size: cover;
+            background-position: center 22%;
+            z-index: 0;
+            pointer-events: none;
+          }
+          .login-mobile-scrim {
+            display: block !important;
+            position: fixed;
+            inset: 0;
+            background: linear-gradient(
+              180deg,
+              rgba(6, 44, 61, 0.56) 0%,
+              rgba(6, 44, 61, 0.78) 28%,
+              rgba(6, 44, 61, 0.93) 58%,
+              rgba(5, 32, 46, 0.98) 100%
+            );
+            z-index: 1;
+            pointer-events: none;
+          }
+          .login-mobile-hero {
+            display: flex !important;
+            flex-direction: column;
+            gap: 1.05rem;
+            width: 100%;
+            max-width: 520px;
+            position: relative;
+            z-index: 2;
+            padding: 0.15rem 0.1rem 1.2rem;
+            color: #ffffff;
+            box-sizing: border-box;
+          }
+          .login-desktop-brand {
+            display: none !important;
+          }
+          .right-inner-wrap {
+            position: relative;
+            z-index: 2;
+            width: 100% !important;
+            max-width: 520px !important;
+            margin: 0 !important;
+            background: #ffffff;
+            border: 1px solid rgba(197, 222, 232, 0.34);
+            border-radius: 16px;
+            padding: 1.9rem 1.85rem 1.65rem;
+            box-shadow: 0 22px 48px rgba(4, 24, 34, 0.34);
+            box-sizing: border-box;
+          }
+        }
+        @media (max-width: 640px) {
+          .login-right-pane {
+            padding: max(0.85rem, calc(env(safe-area-inset-top, 0px) + 0.65rem)) 0.85rem max(1.65rem, calc(env(safe-area-inset-bottom, 0px) + 1.15rem)) !important;
+          }
+          .login-mobile-hero {
+            gap: 0.8rem;
+            padding: 0.1rem 0.15rem 0.95rem;
+            max-width: 100%;
+          }
+          .login-mobile-tagline {
+            font-size: 0.79rem !important;
+          }
+          .right-inner-wrap {
+            max-width: 100% !important;
+            border-radius: 14px;
+            padding: 1.35rem 1.1rem 1.3rem;
+          }
+          .login-heading {
+            font-size: clamp(1.42rem, 6vw, 1.8rem) !important;
+          }
+          .login-subtitle {
+            font-size: 0.84rem !important;
+            margin-bottom: 1.05rem !important;
+          }
+          .login-unit-select {
+            font-size: 1rem !important;
+            min-height: 46px !important;
           }
         }
       `}</style>
@@ -1097,35 +1201,110 @@ export default function Login() {
             </div>
           </div>
         )}
-        <Link
-          to="/"
-          className="mobile-back-link"
-          style={{
-            position: 'absolute',
-            top: '1rem',
-            left: 'clamp(1.25rem, 4vw, 2rem)',
-            minHeight: '44px',
-            padding: '0.5rem 0.85rem',
-            borderRadius: '6px',
-            border: '1px solid #64748B',
-            background: '#F7FAFB',
-            alignItems: 'center',
-            gap: '0.5rem',
-            color: '#072534',
-            textDecoration: 'none',
-            fontSize: '0.75rem',
-            fontWeight: 700,
-            letterSpacing: '0.05em',
-            textTransform: 'uppercase',
-          }}
-        >
-          <ArrowLeft size={15} />
-          <span>Beranda</span>
-        </Link>
+        <div className="login-mobile-bg" aria-hidden="true" />
+        <div className="login-mobile-scrim" aria-hidden="true" />
+
+        <div className="login-mobile-hero">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <Link to="/" className="mobile-back-link">
+              <ArrowLeft size={15} />
+              <span>Beranda</span>
+            </Link>
+            <span
+              style={{
+                fontFamily: 'var(--ent-mono)',
+                fontSize: '0.67rem',
+                fontWeight: 700,
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                color: '#C5DEE8',
+                textAlign: 'right',
+              }}
+            >
+              {serverMeta.activePeriodLabel || 'Portal Internal'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
+            <div
+              style={{
+                width: '46px',
+                height: '46px',
+                borderRadius: '10px',
+                background: '#FFFFFF',
+                padding: '5px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+                boxShadow: '0 6px 16px rgba(4, 24, 34, 0.28)',
+              }}
+            >
+              <img
+                src="/logo_pln.png"
+                alt={`Logo ${serverMeta.institutionName || 'Institut Teknologi PLN'}`}
+                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+              />
+            </div>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <span
+                  style={{
+                    fontFamily: "'Outfit', sans-serif",
+                    fontSize: '1.15rem',
+                    fontWeight: 800,
+                    letterSpacing: '-0.02em',
+                    color: '#FFFFFF',
+                    lineHeight: 1.15,
+                  }}
+                >
+                  PERFORMA ITPLN
+                </span>
+                <span
+                  style={{
+                    fontFamily: 'var(--ent-mono)',
+                    fontSize: '0.62rem',
+                    fontWeight: 700,
+                    letterSpacing: '0.07em',
+                    textTransform: 'uppercase',
+                    color: '#C5DEE8',
+                  }}
+                >
+                  PORTAL INTERNAL
+                </span>
+              </div>
+              <div
+                style={{
+                  fontSize: '0.69rem',
+                  fontWeight: 600,
+                  letterSpacing: '0.05em',
+                  textTransform: 'uppercase',
+                  color: '#C5DEE8',
+                  marginTop: '3px',
+                }}
+              >
+                {serverMeta.institutionName || 'Institut Teknologi PLN'}
+              </div>
+            </div>
+          </div>
+
+          <p
+            className="login-mobile-tagline"
+            style={{
+              margin: 0,
+              fontSize: '0.84rem',
+              lineHeight: 1.5,
+              color: '#E2F0F6',
+              fontWeight: 500,
+            }}
+          >
+            Satu akun per Unit Kerja, tanggung jawab terukur untuk evaluasi capaian KPI institusi.
+          </p>
+        </div>
 
         <div className="right-inner-wrap" style={{ width: '100%', maxWidth: '456px', margin: 'auto 0' }}>
           <div
-            className="stagger-right login-stagger"
+            className="stagger-right login-stagger login-desktop-brand"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -1177,7 +1356,7 @@ export default function Login() {
 
           <div>
             <h1
-              className="stagger-right login-stagger"
+              className="stagger-right login-stagger login-heading"
               style={{
                 fontFamily: "'Outfit', sans-serif",
                 fontSize: 'clamp(1.9rem, 3vw, 2.35rem)',
@@ -1191,7 +1370,7 @@ export default function Login() {
               Masuk per Unit Kerja.
             </h1>
             <p
-              className="stagger-right login-stagger"
+              className="stagger-right login-stagger login-subtitle"
               style={{
                 color: '#334155',
                 fontSize: '0.9rem',
@@ -1272,11 +1451,11 @@ export default function Login() {
                 id="unit-kerja-select"
                 name="unitKerja"
                 autoComplete="off"
-                className="ent-select"
+                className="ent-select login-unit-select"
                 disabled={loading}
                 value={matchedByEmail ? matchedByEmail.email : '__custom__'}
                 onChange={(e) => handleSelectUnitWorkAccount(e.target.value)}
-                style={{ minHeight: '44px', background: '#FFFFFF', fontSize: '0.83rem', fontWeight: 700 }}
+                style={{ minHeight: '44px', background: '#FFFFFF', fontSize: '0.83rem', fontWeight: 700, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}
               >
                 <option value="__custom__">
                   Input Email Manual...
@@ -1571,7 +1750,9 @@ export default function Login() {
               {serverMeta.checked && (
                 <div
                   style={{
-                    marginTop: '0.85rem',
+                    marginTop: '0.55rem',
+                    paddingTop: '0.75rem',
+                    borderTop: '1px solid #E2ECF0',
                     fontFamily: 'var(--ent-mono)',
                     fontSize: '0.67rem',
                     color: '#475569',

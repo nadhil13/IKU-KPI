@@ -407,6 +407,11 @@ export default function KPITableDesigner() {
     return String(periodString || '').trim() || '-';
   }, [selectedPeriodMeta, periodString]);
 
+  const isArchivedPeriod = Boolean(
+    selectedPeriodMeta && String(selectedPeriodMeta.status || '').trim().toLowerCase() === 'archived',
+  );
+  const isArchiveReadOnly = isArchivedPeriod || missingArchivedTable;
+
   const normalized = useMemo(() => normalizeKpiSections(sections), [sections]);
   const excelRowMap = useMemo(() => computeKpiExcelRowMap(normalized), [normalized]);
   const validation = useMemo(() => validateKpiSections(normalized, validationRules), [normalized, validationRules]);
@@ -752,6 +757,7 @@ export default function KPITableDesigner() {
   }, [handleUndo, handleRedo]);
 
   const applySectionsMutation = (computeNext) => {
+    if (isArchiveReadOnly) return;
     hasUserEditedRef.current = true;
     setHasUnsavedChanges(true);
     recordUndoPoint(sections, tableConfig);
@@ -762,6 +768,7 @@ export default function KPITableDesigner() {
   };
 
   const handleColumnHeaderChange = (colLetter, rawValue) => {
+    if (isArchiveReadOnly) return;
     recordCellEditUndoPoint(`colHeader:${colLetter}`);
     hasUserEditedRef.current = true;
     setHasUnsavedChanges(true);
@@ -775,6 +782,7 @@ export default function KPITableDesigner() {
   };
 
   const resetColumnHeaders = () => {
+    if (isArchiveReadOnly) return;
     hasUserEditedRef.current = true;
     setHasUnsavedChanges(true);
     recordUndoPoint(sections, tableConfig);
@@ -1278,6 +1286,7 @@ export default function KPITableDesigner() {
   };
 
   const updateSection = (si, patch) => {
+    if (isArchiveReadOnly) return;
     const fieldKey = Object.keys(patch || {}).sort().join(',');
     recordCellEditUndoPoint(`sec:${si}:${fieldKey}`);
     hasUserEditedRef.current = true;
@@ -1287,6 +1296,7 @@ export default function KPITableDesigner() {
     )));
   };
   const editItems = (si, transform, immediateSyncNote = '') => {
+    if (isArchiveReadOnly) return;
     applySectionsMutation((current) => current.map((section, index) => (
       index === si ? { ...section, items: transform(section.items, section) } : section
     )));
@@ -1295,6 +1305,7 @@ export default function KPITableDesigner() {
     }
   };
   const updateItem = (si, ii, patch) => {
+    if (isArchiveReadOnly) return;
     const fieldKey = Object.keys(patch || {}).sort().join(',');
     recordCellEditUndoPoint(`item:${si}:${ii}:${fieldKey}`);
     hasUserEditedRef.current = true;
@@ -1306,6 +1317,7 @@ export default function KPITableDesigner() {
     )));
   };
   const patchItemById = (id, patch) => {
+    if (isArchiveReadOnly) return;
     const fieldKey = Object.keys(patch || {}).sort().join(',');
     recordCellEditUndoPoint(`itemId:${id}:${fieldKey}`);
     hasUserEditedRef.current = true;
@@ -1319,6 +1331,7 @@ export default function KPITableDesigner() {
     index === ii ? { ...item, subrows: transform(item.subrows) } : item
   )));
   const updateSubInline = (si, ii, subi, patch) => {
+    if (isArchiveReadOnly) return;
     const fieldKey = Object.keys(patch || {}).sort().join(',');
     recordCellEditUndoPoint(`sub:${si}:${ii}:${subi}:${fieldKey}`);
     hasUserEditedRef.current = true;
@@ -1774,7 +1787,7 @@ export default function KPITableDesigner() {
   };
 
   const handleSyncPeriodMaster = () => {
-    if (sendingRef.current) return;
+    if (sendingRef.current || isArchiveReadOnly) return;
     const clean = String(periodString || '').trim();
     if (!clean || hasBlockingError) {
       notify('Perbaiki error validasi wajib dan pastikan tahun periode terisi sebelum menyinkronkan master tabel.');
@@ -2050,7 +2063,7 @@ export default function KPITableDesigner() {
   };
 
   const handleSyncStructureRealtime = async () => {
-    if (sendingRef.current) return;
+    if (sendingRef.current || isArchiveReadOnly) return;
     if (hasBlockingError) {
       notify('Perbaiki error validasi wajib sebelum menyinkronkan struktur ke unit kerja.');
       setShowPanel(true);
@@ -2158,7 +2171,7 @@ export default function KPITableDesigner() {
   };
 
   const distribute = () => {
-    if (sendingRef.current) return;
+    if (sendingRef.current || isArchiveReadOnly) return;
     const clean = String(periodString || '').trim();
     if (hasBlockingError || !clean) {
       notify('Perbaiki error validasi wajib dan isi periode sebelum mendistribusikan ke unit kerja.');
@@ -2280,10 +2293,10 @@ export default function KPITableDesigner() {
                   ? `Periode ${selectedPeriodDisplayName}: Draft (Belum Aktif)`
                   : (selectedPeriodMeta.isOpenForInput
                       ? `Periode ${selectedPeriodDisplayName}: Aktif (Terbuka)`
-                      : `Periode ${selectedPeriodDisplayName}: Arsip (Terkunci)`))
+                      : `Periode ${selectedPeriodDisplayName}: Arsip (Terkunci · Hanya Lihat)`))
               : `Periode ${selectedPeriodDisplayName}: Siap Buat Baru`}
           </span>
-          {hasUnsavedChanges && (
+          {hasUnsavedChanges && !isArchiveReadOnly && (
             <span
               role="status"
               style={{
@@ -2309,89 +2322,103 @@ export default function KPITableDesigner() {
           >
             <CalendarPlus size={15} /> + Periode / Tahun Baru
           </button>
+          {!isArchiveReadOnly && (
+            <button
+              type="button"
+              className="danger-outline"
+              disabled={sending}
+              title="Kosongkan isi tabel KPI periode ini dengan tetap menyisakan struktur 11 kolom baku (A..K) dan 1 perspektif awal siap susun"
+              onClick={() => {
+                if (isArchiveReadOnly) return;
+                setConfirmState({
+                  title: `Reset & Kosongkan Tabel KPI (${selectedPeriodDisplayName})`,
+                  message: [
+                    'Aksi ini akan mengosongkan seluruh perspektif lama, daftar indikator, merge sel, dan angka simulasi pada draft periode ini agar Anda bisa menyusun tabel dari nol.',
+                    '',
+                    'Yang TETAP DISISAKAN (tidak dihapus):',
+                    '- Struktur baku 11 kolom Excel (A s.d. K: No, Indikator Kinerja, PIC, Rumusan Isian, Isian Simulasi, Bobot, Target, Satuan, Rumus, Capaian, Skor).',
+                    '- 1 baris header Perspektif awal (A) dan 1 baris indikator kosong siap diisi.',
+                    '',
+                    'Data periode tahun sebelumnya tetap utuh, dan Anda bisa mengembalikan templat standar kapan saja lewat tombol "Balikkan Struktur Default" atau Undo (Ctrl+Z).',
+                  ].join('\n'),
+                  confirmLabel: 'Ya, Kosongkan Tabel',
+                  danger: true,
+                  onConfirm: () => {
+                    const blank = buildBlankKpiTableStructure();
+                    recordUndoPoint(sections, tableConfig);
+                    setMissingArchivedTable(false);
+                    hasUserEditedRef.current = true;
+                    setHasUnsavedChanges(true);
+                    setSections(blank.sections);
+                    setTableConfig(blank.tableConfig);
+                    setSimValues({});
+                    setSelectedId(blank.sections[0]?.items?.[0]?.id || null);
+                    setSelectedCell(null);
+                    setRangeEndCell(null);
+                    notify(
+                      `Tabel periode ${selectedPeriodDisplayName} berhasil dikosongkan. Struktur kolom baku A..K dan 1 perspektif awal disisakan siap susun. Gunakan "Balikkan Struktur Default" atau Undo (Ctrl+Z) untuk mengembalikan struktur standar ITPLN.`,
+                    );
+                  },
+                });
+              }}
+            >
+              <Eraser size={15} /> Reset Tabel (Kosongkan)
+            </button>
+          )}
+          {!isArchiveReadOnly && (
+            <button
+              type="button"
+              disabled={sending}
+              title="Kembalikan seluruh struktur tabel KPI (Perspektif A-D, 30 indikator, bobot 100%, rumus, PIC, dan judul kolom baku A..K) ke templat default ITPLN saat ini"
+              onClick={() => {
+                if (isArchiveReadOnly) return;
+                setConfirmState({
+                  title: 'Balikkan ke Struktur Tabel Default ITPLN',
+                  message: [
+                    `Kembalikan struktur tabel periode ${selectedPeriodDisplayName} ke struktur tabel default resmi ITPLN saat ini (Perspektif A-D, 30 indikator kinerja, total bobot 100%, penalti kepatuhan, pemetaan PIC default, rumus resmi, dan judul kolom baku A..K)?`,
+                    '',
+                    'Data periode tahun sebelumnya tidak akan terubah, dan aksi ini juga dapat dibatalkan dengan Undo (Ctrl+Z).',
+                  ].join('\n'),
+                  confirmLabel: 'Ya, Balikkan Struktur Default',
+                  danger: false,
+                  onConfirm: () => {
+                    const defaults = migrate(KPI_SECTIONS_CONFIG);
+                    const defaultCfg = normalizeKpiTableConfig(null);
+                    recordUndoPoint(sections, tableConfig);
+                    setMissingArchivedTable(false);
+                    hasUserEditedRef.current = true;
+                    setHasUnsavedChanges(true);
+                    setSections(defaults);
+                    setTableConfig(defaultCfg);
+                    setSimValues({});
+                    setSelectedId(null);
+                    setSelectedCell(null);
+                    setRangeEndCell(null);
+                    notify(
+                      `Struktur tabel periode ${selectedPeriodDisplayName} dikembalikan ke templat default ITPLN di draf lokal (Perspektif A-D, 30 indikator). Tekan "Sinkronkan Master Tabel" atau "Buka & Kirim" untuk menyimpan ke server, atau Undo untuk membatalkan.`,
+                    );
+                  },
+                });
+              }}
+            >
+              <RotateCcw size={15} /> Balikkan Struktur Default
+            </button>
+          )}
           <button
             type="button"
-            className="danger-outline"
-            title="Kosongkan isi tabel KPI periode ini dengan tetap menyisakan struktur 11 kolom baku (A..K) dan 1 perspektif awal siap susun"
-            onClick={() => {
-              setConfirmState({
-                title: `Reset & Kosongkan Tabel KPI (${selectedPeriodDisplayName})`,
-                message: [
-                  'Aksi ini akan mengosongkan seluruh perspektif lama, daftar indikator, merge sel, dan angka simulasi pada draft periode ini agar Anda bisa menyusun tabel dari nol.',
-                  '',
-                  'Yang TETAP DISISAKAN (tidak dihapus):',
-                  '- Struktur baku 11 kolom Excel (A s.d. K: No, Indikator Kinerja, PIC, Rumusan Isian, Isian Simulasi, Bobot, Target, Satuan, Rumus, Capaian, Skor).',
-                  '- 1 baris header Perspektif awal (A) dan 1 baris indikator kosong siap diisi.',
-                  '',
-                  'Data periode tahun sebelumnya tetap utuh, dan Anda bisa mengembalikan templat standar kapan saja lewat tombol "Balikkan Struktur Default" atau Undo (Ctrl+Z).',
-                ].join('\n'),
-                confirmLabel: 'Ya, Kosongkan Tabel',
-                danger: true,
-                onConfirm: () => {
-                  const blank = buildBlankKpiTableStructure();
-                  recordUndoPoint(sections, tableConfig);
-                  setMissingArchivedTable(false);
-                  hasUserEditedRef.current = true;
-                  setHasUnsavedChanges(true);
-                  setSections(blank.sections);
-                  setTableConfig(blank.tableConfig);
-                  setSimValues({});
-                  setSelectedId(blank.sections[0]?.items?.[0]?.id || null);
-                  setSelectedCell(null);
-                  setRangeEndCell(null);
-                  notify(
-                    `Tabel periode ${selectedPeriodDisplayName} berhasil dikosongkan. Struktur kolom baku A..K dan 1 perspektif awal disisakan siap susun. Gunakan "Balikkan Struktur Default" atau Undo (Ctrl+Z) untuk mengembalikan struktur standar ITPLN.`,
-                  );
-                },
-              });
-            }}
-          >
-            <Eraser size={15} /> Reset Tabel (Kosongkan)
-          </button>
-          <button
-            type="button"
-            title="Kembalikan seluruh struktur tabel KPI (Perspektif A-D, 30 indikator, bobot 100%, rumus, PIC, dan judul kolom baku A..K) ke templat default ITPLN saat ini"
-            onClick={() => {
-              setConfirmState({
-                title: 'Balikkan ke Struktur Tabel Default ITPLN',
-                message: [
-                  `Kembalikan struktur tabel periode ${selectedPeriodDisplayName} ke struktur tabel default resmi ITPLN saat ini (Perspektif A-D, 30 indikator kinerja, total bobot 100%, penalti kepatuhan, pemetaan PIC default, rumus resmi, dan judul kolom baku A..K)?`,
-                  '',
-                  'Data periode tahun sebelumnya tidak akan terubah, dan aksi ini juga dapat dibatalkan dengan Undo (Ctrl+Z).',
-                ].join('\n'),
-                confirmLabel: 'Ya, Balikkan Struktur Default',
-                danger: false,
-                onConfirm: () => {
-                  const defaults = migrate(KPI_SECTIONS_CONFIG);
-                  const defaultCfg = normalizeKpiTableConfig(null);
-                  recordUndoPoint(sections, tableConfig);
-                  setMissingArchivedTable(false);
-                  hasUserEditedRef.current = true;
-                  setHasUnsavedChanges(true);
-                  setSections(defaults);
-                  setTableConfig(defaultCfg);
-                  setSimValues({});
-                  setSelectedId(null);
-                  setSelectedCell(null);
-                  setRangeEndCell(null);
-                  notify(
-                    `Struktur tabel periode ${selectedPeriodDisplayName} dikembalikan ke templat default ITPLN di draf lokal (Perspektif A-D, 30 indikator). Tekan "Sinkronkan Master Tabel" atau "Buka & Kirim" untuk menyimpan ke server, atau Undo untuk membatalkan.`,
-                  );
-                },
-              });
-            }}
-          >
-            <RotateCcw size={15} /> Balikkan Struktur Default
-          </button>
-          <button
-            type="button"
-            disabled={sending || hasBlockingError || !periodString.trim() || missingArchivedTable || normalized.length === 0}
+            disabled={sending || hasBlockingError || !periodString.trim() || isArchiveReadOnly || normalized.length === 0}
             onClick={handleSyncPeriodMaster}
-            title="Sinkronkan desain master tabel ke periode terpilih dan simpan struktur historis periode sebelumnya secara utuh"
+            title={isArchiveReadOnly ? 'Periode arsip bersifat hanya lihat (read-only) dan tidak dapat disinkronkan ulang' : 'Sinkronkan desain master tabel ke periode terpilih dan simpan struktur historis periode sebelumnya secara utuh'}
           >
             <Radio size={15} /> {sending ? 'Menyimpan...' : `Sinkronkan Master Tabel (${selectedPeriodDisplayName})`}
           </button>
-          <button type="button" className="primary" disabled={sending || hasBlockingError || !periodString.trim() || missingArchivedTable || normalized.length === 0} onClick={distribute}>
+          <button
+            type="button"
+            className="primary"
+            disabled={sending || hasBlockingError || !periodString.trim() || isArchiveReadOnly || normalized.length === 0}
+            onClick={distribute}
+            title={isArchiveReadOnly ? 'Periode arsip bersifat hanya lihat (read-only) dan tidak dapat dibuka ulang dari Desainer' : 'Buka dan distribusikan formulir KPI ke seluruh akun unit kerja'}
+          >
             <Send size={15} /> {sending ? 'Mengirim...' : `Buka & Kirim (${selectedPeriodDisplayName})`}
           </button>
         </div>
@@ -2408,40 +2435,46 @@ export default function KPITableDesigner() {
           {validation.penaltyTotal > 0 && <> · Penalti maks -{formatIndonesianNumber(validation.penaltyTotal, 4)}</>}
         </span>
         <div className="designer-actions">
-          <label className="designer-check" title="Saat aktif, penambahan atau perubahan baris otomatis muncul di form unit secara realtime">
-            <input
-              type="checkbox"
-              name="designer_live_sync"
-              checked={liveSync}
-              onChange={(event) => {
-                setLiveSync(event.target.checked);
-                localStorage.setItem(KPI_LIVE_SYNC_KEY, String(event.target.checked));
-              }}
-            /> Live sync ke unit
-          </label>
-          <label className="designer-check" title="Buka periode target untuk pengisian unit saat sinkronisasi periode">
-            <input
-              type="checkbox"
-              name="designer_sync_open_period"
-              checked={syncOpenPeriod}
-              onChange={(event) => setSyncOpenPeriod(event.target.checked)}
-            /> Buka periode saat sync
-          </label>
-          <label className="designer-check" title="Kunci periode tahun sebelumnya agar data historis tetap utuh dan tidak berubah">
-            <input
-              type="checkbox"
-              name="designer_sync_lock_previous"
-              checked={syncLockPrevious}
-              onChange={(event) => setSyncLockPrevious(event.target.checked)}
-            /> Kunci periode lama (Arsip utuh)
-          </label>
-          <button type="button" onClick={handleSyncStructureRealtime} disabled={sending || hasBlockingError || missingArchivedTable || normalized.length === 0}>
-            <Radio size={14} /> {sending ? 'Menyimpan...' : 'Sync Baris Aktif'}
-          </button>
+          {!isArchiveReadOnly && (
+            <>
+              <label className="designer-check" title="Saat aktif, penambahan atau perubahan baris otomatis muncul di form unit secara realtime">
+                <input
+                  type="checkbox"
+                  name="designer_live_sync"
+                  checked={liveSync}
+                  onChange={(event) => {
+                    setLiveSync(event.target.checked);
+                    localStorage.setItem(KPI_LIVE_SYNC_KEY, String(event.target.checked));
+                  }}
+                /> Live sync ke unit
+              </label>
+              <label className="designer-check" title="Buka periode target untuk pengisian unit saat sinkronisasi periode">
+                <input
+                  type="checkbox"
+                  name="designer_sync_open_period"
+                  checked={syncOpenPeriod}
+                  onChange={(event) => setSyncOpenPeriod(event.target.checked)}
+                /> Buka periode saat sync
+              </label>
+              <label className="designer-check" title="Kunci periode tahun sebelumnya agar data historis tetap utuh dan tidak berubah">
+                <input
+                  type="checkbox"
+                  name="designer_sync_lock_previous"
+                  checked={syncLockPrevious}
+                  onChange={(event) => setSyncLockPrevious(event.target.checked)}
+                /> Kunci periode lama (Arsip utuh)
+              </label>
+              <button type="button" onClick={handleSyncStructureRealtime} disabled={sending || hasBlockingError || normalized.length === 0}>
+                <Radio size={14} /> {sending ? 'Menyimpan...' : 'Sync Baris Aktif'}
+              </button>
+            </>
+          )}
           <button type="button" onClick={handleExportDesignerExcel} disabled={missingArchivedTable || normalized.length === 0} title="Ekspor struktur tabel desainer dengan pemetaan kolom A-K dan baris Excel 1:1">
             <FileSpreadsheet size={14} /> Template Excel (A-K)
           </button>
-          <button type="button" onClick={() => setSimValues({})}><RotateCcw size={14} /> Kosongkan simulasi</button>
+          {!isArchiveReadOnly && (
+            <button type="button" onClick={() => setSimValues({})}><RotateCcw size={14} /> Kosongkan simulasi</button>
+          )}
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}
@@ -2486,7 +2519,33 @@ export default function KPITableDesigner() {
       ) : (
         <div className={`designer-layout ${showPanel ? 'with-panel' : ''}`}>
           <div className="sheet-shell">
-            <div className="merge-toolbar-bar" role="toolbar" aria-label="Toolbar Spreadsheet, Merge Cell, dan Undo Redo">
+            {isArchivedPeriod && !missingArchivedTable && normalized.length > 0 && (
+              <div
+                role="status"
+                data-archive-readonly-banner="true"
+                style={{
+                  marginBottom: '0.75rem',
+                  padding: '0.75rem 1rem',
+                  borderRadius: '6px',
+                  background: '#FEF2F2',
+                  border: '1px solid #FCA5A5',
+                  color: '#991B1B',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                }}
+              >
+                <Lock size={15} style={{ flexShrink: 0 }} />
+                <span>
+                  Mode Arsip (Hanya Lihat): struktur tabel historis periode {selectedPeriodDisplayName} bersifat read-only dan tidak dapat diubah, direset, maupun disinkronkan ulang.
+                </span>
+              </div>
+            )}
+            {!isArchiveReadOnly && (
+              <>
+                <div className="merge-toolbar-bar" role="toolbar" aria-label="Toolbar Spreadsheet, Merge Cell, dan Undo Redo">
               <button
                 type="button"
                 onClick={handleUndo}
@@ -2883,6 +2942,8 @@ export default function KPITableDesigner() {
                 </div>
               )}
             </div>
+              </>
+            )}
 
             {missingArchivedTable || normalized.length === 0 ? (
               <div
@@ -2923,22 +2984,24 @@ export default function KPITableDesigner() {
                       </button>
                     );
                   })()}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const blank = buildBlankKpiTableStructure();
-                      setMissingArchivedTable(false);
-                      setSections(blank.sections);
-                      setTableConfig(blank.tableConfig);
-                      setSimValues({});
-                      setSelectedId(blank.sections[0]?.items?.[0]?.id || null);
-                      hasUserEditedRef.current = true;
-                      setHasUnsavedChanges(true);
-                      notify(`Tabel kosong dibuat khusus untuk periode ${selectedPeriodDisplayName}. Simpan secara eksplisit bila memang ingin menambahkan struktur historis.`);
-                    }}
-                  >
-                    Buat Tabel Historis Kosong Khusus Periode Ini
-                  </button>
+                  {!isArchivedPeriod && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blank = buildBlankKpiTableStructure();
+                        setMissingArchivedTable(false);
+                        setSections(blank.sections);
+                        setTableConfig(blank.tableConfig);
+                        setSimValues({});
+                        setSelectedId(blank.sections[0]?.items?.[0]?.id || null);
+                        hasUserEditedRef.current = true;
+                        setHasUnsavedChanges(true);
+                        notify(`Tabel kosong dibuat khusus untuk periode ${selectedPeriodDisplayName}. Simpan secara eksplisit bila memang ingin menambahkan struktur.`);
+                      }}
+                    >
+                      Buat Tabel Kosong Khusus Periode Ini
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (
@@ -2952,6 +3015,7 @@ export default function KPITableDesigner() {
               aria-label="Lembar Desainer KPI"
               tabIndex={0}
             >
+              <fieldset disabled={isArchiveReadOnly} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
               <table className="sheet">
                 <colgroup>
                   <col className="c-gutter" />
@@ -3708,9 +3772,10 @@ export default function KPITableDesigner() {
                   </tr>
                 </tfoot>
               </table>
+              </fieldset>
             </HorizontalTableViewport>
             )}
-            {!(missingArchivedTable || normalized.length === 0) && (
+            {!(isArchiveReadOnly || normalized.length === 0) && (
               <button type="button" className="designer-add" onClick={addSection}><Plus size={15} /> Tambah bagian KPI</button>
             )}
           </div>
@@ -3866,8 +3931,8 @@ export default function KPITableDesigner() {
                     <button
                       type="button"
                       className="ghost"
-                      title={`Pulihkan v${snapshot.version} ke draft`}
-                      disabled={!snapshot.sections}
+                      title={isArchiveReadOnly ? 'Periode arsip bersifat hanya lihat (read-only)' : `Pulihkan v${snapshot.version} ke draft`}
+                      disabled={!snapshot.sections || isArchiveReadOnly}
                       onClick={() => {
                         setConfirmState({
                           title: `Pulihkan Snapshot Konfigurasi v${snapshot.version}`,
