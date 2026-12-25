@@ -1,3 +1,4 @@
+import './setupEnv.mjs';
 import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -186,7 +187,7 @@ test('Anti-brute-force login lockout dan Anti-Overload concurrency shield', asyn
 
   const lockedRes = await invokeApi('POST', '/api/v1/auth/login', {
     ip: '10.0.0.77',
-    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(lockedRes.status, 429);
   assert.ok(lockedRes.headers['retry-after']);
@@ -206,13 +207,13 @@ test('Anti-brute-force login lockout dan Anti-Overload concurrency shield', asyn
 
 test('Otorisasi server ketat per baris PIC KPI, proteksi lintas unit, dan rantai hash audit anti-manipulasi', async () => {
   const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'admin@itpln.ac.id', password: 'password' },
+    body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(adminLogin.status, 200);
   const adminToken = adminLogin.json.accessToken;
 
   const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(baktLogin.status, 200);
   const baktToken = baktLogin.json.accessToken;
@@ -292,7 +293,7 @@ test('Otorisasi server ketat per baris PIC KPI, proteksi lintas unit, dan rantai
 
   // 2b. Co-PIC (BAG pada A_1b, di mana primaryPic adalah BAKT) dilarang menginput angka A_1b (403)
   const bagLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bag@itpln.ac.id', password: 'password' },
+    body: { email: 'bag@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(bagLogin.status, 200);
   const bagCoPicPush = await invokeApi('POST', '/api/v1/sync/push', {
@@ -355,18 +356,18 @@ test('Otorisasi server ketat per baris PIC KPI, proteksi lintas unit, dan rantai
 
 test('Broadcast Realtime Superadmin PRP: penargetan ALL, ROLE, PIC, USER serta konfirmasi baca', async () => {
   const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'admin@itpln.ac.id', password: 'password' },
+    body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const adminToken = adminLogin.json.accessToken;
 
   const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const baktToken = baktLogin.json.accessToken;
   const baktUser = baktLogin.json.user;
 
   const ppaLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'ppa@itpln.ac.id', password: 'password' },
+    body: { email: 'ppa@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const ppaUser = ppaLogin.json.user;
 
@@ -536,13 +537,13 @@ test('Hosting Production Gate: Vercel Serverless Gateway, PWA Manifest & Service
 
 test('Keamanan Profil, Kata Sandi, Hapus User, Isolasi Role dual, dan Sanitasi Bootstrap prp_users', async () => {
   const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'admin@itpln.ac.id', password: 'password' },
+    body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(adminLogin.status, 200);
   const adminToken = adminLogin.json.accessToken;
 
   const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(baktLogin.status, 200);
   const baktToken = baktLogin.json.accessToken;
@@ -557,12 +558,12 @@ test('Keamanan Profil, Kata Sandi, Hapus User, Isolasi Role dual, dan Sanitasi B
 
   const pwRes = await invokeApi('POST', '/api/v1/auth/password', {
     token: baktToken,
-    body: { currentPassword: 'password', newPassword: 'BaktBaru#2026' },
+    body: { currentPassword: 'uji-lokal-saja', newPassword: 'BaktBaru#2026' },
   });
   assert.equal(pwRes.status, 200);
 
   const oldPwLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(oldPwLogin.status, 401);
 
@@ -672,25 +673,25 @@ test('Keamanan Profil, Kata Sandi, Hapus User, Isolasi Role dual, dan Sanitasi B
 
 test('Isolasi Privasi Data Antar-Unit (Unit Data Privacy), Otoritas Read-Only Auditor SPI, serta Sinkronisasi Notifikasi & Email Audit', async () => {
   const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'admin@itpln.ac.id', password: 'password' },
+    body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(adminLogin.status, 200);
   const adminToken = adminLogin.json.accessToken;
 
   const ppaLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'ppa@itpln.ac.id', password: 'password' },
+    body: { email: 'ppa@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(ppaLogin.status, 200);
   const ppaToken = ppaLogin.json.accessToken;
 
   const bpkaLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bpka@itpln.ac.id', password: 'password' },
+    body: { email: 'bpka@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(bpkaLogin.status, 200);
   const bpkaToken = bpkaLogin.json.accessToken;
 
   const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'spi@itpln.ac.id', password: 'password' },
+    body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(spiLogin.status, 200);
   assert.equal(spiLogin.json.user.role, 'spi');
@@ -950,13 +951,13 @@ test('Digest realtime stateless & endpoint audit email merespons instan serta me
   assert.equal(unauthDigest.status, 401);
 
   const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'admin@itpln.ac.id', password: 'password' },
+    body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(adminLogin.status, 200);
   const adminToken = adminLogin.json.accessToken;
 
   const bpkaLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bpka@itpln.ac.id', password: 'password' },
+    body: { email: 'bpka@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(bpkaLogin.status, 200);
   const bpkaToken = bpkaLogin.json.accessToken;
@@ -1177,7 +1178,7 @@ test('Proteksi endpoint /api/v1/bootstrap & SSE tanpa login (401), wajib current
 test('Deteksi Login Sesi Ganda Realtime, Pemutusan Sesi Lain (revoke-others), Ekspor PDF/Excel Backend, dan Verifikasi Tautan Eviden', async () => {
   // 1. Login Admin di Tab A dan Unit BPTI di Tab B (dua akun berbeda tidak saling menendang)
   const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'admin@itpln.ac.id', password: 'password' },
+    body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(adminLogin.status, 200);
   assert.equal(adminLogin.json.user.name, 'Admin');
@@ -1186,7 +1187,7 @@ test('Deteksi Login Sesi Ganda Realtime, Pemutusan Sesi Lain (revoke-others), Ek
   const adminToken = adminLogin.json.accessToken;
 
   const bptiSession1 = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bpti@itpln.ac.id', password: 'password' },
+    body: { email: 'bpti@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(bptiSession1.status, 200);
   assert.equal(bptiSession1.json.concurrentSessions.detected, false);
@@ -1194,7 +1195,7 @@ test('Deteksi Login Sesi Ganda Realtime, Pemutusan Sesi Lain (revoke-others), Ek
 
   // 2. BPTI login kedua kali di sesi/perangkat lain -> langsung terdeteksi sesi ganda secara realtime
   const bptiSession2 = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bpti@itpln.ac.id', password: 'password' },
+    body: { email: 'bpti@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(bptiSession2.status, 200);
   assert.equal(bptiSession2.json.concurrentSessions.detected, true);
@@ -1303,7 +1304,7 @@ test('Deteksi Login Sesi Ganda Realtime, Pemutusan Sesi Lain (revoke-others), Ek
 
   // SPI mengunduh Excel & PDF: hanya boleh memuat data unit yang sudah APPROVED (PPA), bukan BPTI yang masih SUBMITTED
   const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'spi@itpln.ac.id', password: 'password' },
+    body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const spiToken = spiLogin.json.accessToken;
 
@@ -1352,13 +1353,13 @@ test('Deteksi Login Sesi Ganda Realtime, Pemutusan Sesi Lain (revoke-others), Ek
   assert.equal(confirmedXlsxAll.includes("'-"), false);
 
   const tempLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bag@itpln.ac.id', password: 'password' },
+    body: { email: 'bag@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const revokedToken = tempLogin.json.accessToken;
   await invokeApi('POST', '/api/v1/auth/logout', { token: revokedToken });
   // Login akun lain tidak boleh menghapus catatan pencabutan token yang belum kedaluwarsa
   await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'ppa@itpln.ac.id', password: 'password' },
+    body: { email: 'ppa@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const useRevokedAfterLogin = await invokeApi('GET', '/api/v1/bootstrap', { token: revokedToken });
   assert.equal(useRevokedAfterLogin.status, 401);
@@ -1412,7 +1413,7 @@ test('Fullstack Alpha Readiness: Persistensi SQLite WAL di Disk Lintas Restart S
     getDatabase(diskDbPath);
 
     const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'admin@itpln.ac.id', password: 'password' },
+      body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(adminLogin.status, 200);
     const adminToken = adminLogin.json.accessToken;
@@ -1469,16 +1470,16 @@ test('Keamanan & Penyimpanan Berkas Privat Terstruktur (<periode>/<UNIT>/<INDIKA
     getDatabase(':memory:');
 
     const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'admin@itpln.ac.id', password: 'password' },
+      body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     const ppaLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+      body: { email: 'ppa@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'bakt@itpln.ac.id', password: 'password' },
+      body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'spi@itpln.ac.id', password: 'password' },
+      body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(adminLogin.status, 200);
     assert.equal(ppaLogin.status, 200);
@@ -1867,31 +1868,31 @@ test('Regresi Putaran 1 & 2 (B1-B8, Temuan 1-6): Multi-unit bukti PNG/PDF/Drive,
   try {
     // 1. Verifikasi 23 akun (1 Admin + 22 entitas Master PIC) aktif 1-to-1 termasuk 5 akun baru (BKM, BSAR, BPAD, BSDM, Akuntansi)
     const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'admin@itpln.ac.id', password: 'password' },
+      body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(adminLogin.status, 200);
     const adminToken = adminLogin.json.accessToken;
 
     const ppaLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+      body: { email: 'ppa@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(ppaLogin.status, 200);
     const ppaToken = ppaLogin.json.accessToken;
 
     const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'bakt@itpln.ac.id', password: 'password' },
+      body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(baktLogin.status, 200);
     const baktToken = baktLogin.json.accessToken;
 
     const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'spi@itpln.ac.id', password: 'password' },
+      body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(spiLogin.status, 200);
     const spiToken = spiLogin.json.accessToken;
 
     const bkmLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'bkm@itpln.ac.id', password: 'password' },
+      body: { email: 'bkm@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(bkmLogin.status, 200);
     assert.deepEqual(bkmLogin.json.user.picCodes, ['BKM']);
@@ -2199,7 +2200,7 @@ test('Regresi Revisi A1-A3, C2, C5, D5: anti-reseed login, persistensi POST /api
   closeDatabase();
   getDatabase(':memory:');
 
-  const loginToken = async (email, password = 'password') => {
+  const loginToken = async (email, password = 'uji-lokal-saja') => {
     const res = await invokeApi('POST', '/api/v1/auth/login', { body: { email, password } });
     assert.equal(res.status, 200, `Login ${email} gagal: ${JSON.stringify(res.json)}`);
     return res.json.accessToken;
@@ -2437,7 +2438,7 @@ test('Regresi Revisi A1-A3, C2, C5, D5: anti-reseed login, persistensi POST /api
 test('Regresi Batch 3 (R1, R3, R9): Persistensi antar-kontainer Serverless via Remote KV Sync (BKU LOCKED, qatest3, reset sandi, berkas eviden & broadcast)', async () => {
   const { default: http } = await import('node:http');
   const { resetRemoteSyncCache } = await import('../backend/src/services/remotePersistence.js');
-  const loginToken = async (email, password = 'password') => {
+  const loginToken = async (email, password = 'uji-lokal-saja') => {
     const res = await invokeApi('POST', '/api/v1/auth/login', { body: { email, password } });
     assert.equal(res.status, 200, `Login ${email} gagal: ${JSON.stringify(res.json)}`);
     return res.json.accessToken;
@@ -2502,7 +2503,7 @@ test('Regresi Batch 3 (R1, R3, R9): Persistensi antar-kontainer Serverless via R
     closeDatabase();
     getDatabase(dbPathA);
 
-    const adminTokenA = await loginToken('admin@itpln.ac.id', 'password');
+    const adminTokenA = await loginToken('admin@itpln.ac.id', 'uji-lokal-saja');
     assert.ok(adminTokenA);
 
     // 1. Admin membuat akun qatest3@itpln.ac.id di Kontainer A
@@ -2521,7 +2522,7 @@ test('Regresi Batch 3 (R1, R3, R9): Persistensi antar-kontainer Serverless via R
     assert.equal(createQa3.status, 201);
 
     // 2. BKU unggah bukti PNG & kirim pengajuan di Kontainer A, lalu Admin kunci final (LOCKED)
-    const bkuTokenA = await loginToken('bku@itpln.ac.id', 'password');
+    const bkuTokenA = await loginToken('bku@itpln.ac.id', 'uji-lokal-saja');
     const validPng = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
       'base64',
@@ -2622,7 +2623,7 @@ test('Regresi Batch 3 (R1, R3, R9): Persistensi antar-kontainer Serverless via R
     assert.equal(qa3LoginB.json.ok, true);
 
     // 5. Admin bootstrap di Kontainer B -> BKU tetap LOCKED, 24 akun bertahan, broadcast bertahan!
-    const adminTokenB = await loginToken('admin@itpln.ac.id', 'password');
+    const adminTokenB = await loginToken('admin@itpln.ac.id', 'uji-lokal-saja');
     const adminBootB = await invokeApi('GET', '/api/v1/bootstrap', { token: adminTokenB });
     assert.equal(adminBootB.status, 200);
     assert.equal(adminBootB.json.stores.prp_kpi_distribution_v1.submissions[bkuKey]?.status, 'LOCKED', 'R1: Status LOCKED BKU harus bertahan antar-kontainer/sesi');
@@ -2677,7 +2678,7 @@ test('Regresi Batch 3 (R1, R3, R9): Persistensi antar-kontainer Serverless via R
 });
 
 test('Audit Keamanan Anti-Jebol (Batch 3): Zero leak VAPID/Push/Outbox/Notif, blokir ?token= non-SSE, blokir periode arsip/tenggat, blokir .txt & self-demotion', async () => {
-  const loginToken = async (email, password = 'password') => {
+  const loginToken = async (email, password = 'uji-lokal-saja') => {
     const res = await invokeApi('POST', '/api/v1/auth/login', { body: { email, password } });
     assert.equal(res.status, 200, `Login ${email} gagal: ${JSON.stringify(res.json)}`);
     return res.json.accessToken;
@@ -2689,9 +2690,9 @@ test('Audit Keamanan Anti-Jebol (Batch 3): Zero leak VAPID/Push/Outbox/Notif, bl
   process.env.PERFORMA_UPLOADS_DIR = tmpSecUploads;
 
   try {
-    const adminToken = await loginToken('admin@itpln.ac.id', 'password');
-    const bkuToken = await loginToken('bku@itpln.ac.id', 'password');
-    const ppaToken = await loginToken('ppa@itpln.ac.id', 'password');
+    const adminToken = await loginToken('admin@itpln.ac.id', 'uji-lokal-saja');
+    const bkuToken = await loginToken('bku@itpln.ac.id', 'uji-lokal-saja');
+    const ppaToken = await loginToken('ppa@itpln.ac.id', 'uji-lokal-saja');
 
     // Paksa pembuatan VAPID key di kv_store
     const vapidRes = await invokeApi('GET', '/api/v1/push/vapid-public-key');
@@ -2901,13 +2902,13 @@ test('Regresi Batch 4 (#1 Kritis, #3 SPI, #4-#6 .xlsx/Konteks/Skor 102, #9 Sesi 
     getDatabase(dbPathA);
 
     const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'admin@itpln.ac.id', password: 'password' },
+      body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'bakt@itpln.ac.id', password: 'password' },
+      body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'spi@itpln.ac.id', password: 'password' },
+      body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(adminLogin.status, 200);
     assert.equal(baktLogin.status, 200);
@@ -2918,7 +2919,7 @@ test('Regresi Batch 4 (#1 Kritis, #3 SPI, #4-#6 .xlsx/Konteks/Skor 102, #9 Sesi 
 
     // 1. Cek #6 konsistensi istilah "Belum Mengirim" (bukan "Draft Unit") untuk unit kosong di ekspor .xlsx & .pdf
     const bagLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'bag@itpln.ac.id', password: 'password' },
+      body: { email: 'bag@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(bagLogin.status, 200);
     const emptyUnitXlsx = await invokeApi('GET', '/api/v1/reports/kpi/excel?period=2026', { token: bagLogin.json.accessToken });
@@ -3128,7 +3129,7 @@ test('Regresi Batch 4 (#1 Kritis, #3 SPI, #4-#6 .xlsx/Konteks/Skor 102, #9 Sesi 
     await flushDatabaseToRemote(dbB);
 
     const spiSession2Login = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'spi@itpln.ac.id', password: 'password' },
+      body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(spiSession2Login.status, 200);
     assert.equal(
@@ -3139,7 +3140,7 @@ test('Regresi Batch 4 (#1 Kritis, #3 SPI, #4-#6 .xlsx/Konteks/Skor 102, #9 Sesi 
 
     // Sementara login Sesi 3 secara bersamaan (Sesi 2 baru saja aktif < 75 dtk) WAJIB mendeteksi sesi ganda!
     const spiSession3Login = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'spi@itpln.ac.id', password: 'password' },
+      body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(spiSession3Login.status, 200);
     assert.equal(
@@ -3168,13 +3169,13 @@ test('Regresi Batch 5 (#2 sleep/logout sesi ganda, #3 anti duplikasi submit, #7/
   getDatabase(':memory:');
 
   const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'admin@itpln.ac.id', password: 'password' },
+    body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(adminLogin.status, 200);
   const adminToken = adminLogin.json.accessToken;
 
   const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(baktLogin.status, 200);
   const baktToken = baktLogin.json.accessToken;
@@ -3280,7 +3281,7 @@ test('Regresi Batch 5 (#2 sleep/logout sesi ganda, #3 anti duplikasi submit, #7/
   assert.equal(pubMeta.json.maintenanceMode, true);
 
   const spiMaintLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'spi@itpln.ac.id', password: 'password' },
+    body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(spiMaintLogin.status, 503);
   assert.equal(spiMaintLogin.json.maintenanceMode, true);
@@ -3309,7 +3310,7 @@ test('Regresi Batch 5 (#2 sleep/logout sesi ganda, #3 anti duplikasi submit, #7/
   const baktOldTokenCheck = await invokeApi('GET', '/api/v1/auth/me', { token: baktToken });
   assert.equal(baktOldTokenCheck.status, 401);
   const baktRelogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(baktRelogin.status, 200);
   const freshBaktToken = baktRelogin.json.accessToken;
@@ -3396,7 +3397,7 @@ test('Regresi Batch 6 (#1 periode aktif, #2 sesi & revoke-others, #3 audit WIB s
   const { getDatabase, writeKvStore } = await import('../backend/src/services/database.js');
   const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
     ip: '10.6.0.1',
-    body: { email: 'admin@itpln.ac.id', password: 'password' },
+    body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(adminLogin.status, 200);
   const adminToken = adminLogin.json.accessToken;
@@ -3443,7 +3444,7 @@ test('Regresi Batch 6 (#1 periode aktif, #2 sesi & revoke-others, #3 audit WIB s
   // #2: Konsistensi hitungan sesi aktif vs revoke-others & anti positif palsu login ulang di tab yang sama
   const bkuLogin1 = await invokeApi('POST', '/api/v1/auth/login', {
     ip: '10.6.0.2',
-    body: { email: 'bku@itpln.ac.id', password: 'password' },
+    body: { email: 'bku@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(bkuLogin1.status, 200);
   const bkuToken1 = bkuLogin1.json.accessToken;
@@ -3454,7 +3455,7 @@ test('Regresi Batch 6 (#1 periode aktif, #2 sesi & revoke-others, #3 audit WIB s
   // Login baru #2 (harus 1 sesi aktif, tanpa positif palsu dari sesi #1 yang tidur)
   const bkuLogin2 = await invokeApi('POST', '/api/v1/auth/login', {
     ip: '10.6.0.3',
-    body: { email: 'bku@itpln.ac.id', password: 'password' },
+    body: { email: 'bku@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(bkuLogin2.status, 200);
   assert.equal(bkuLogin2.json.concurrentSessions?.detected, false, '#2: Sesi tidur tidak boleh memicu banner sesi ganda palsu');
@@ -3464,7 +3465,7 @@ test('Regresi Batch 6 (#1 periode aktif, #2 sesi & revoke-others, #3 audit WIB s
   // Login ulang di tab yang sama dengan priorAccessToken -> sesi lama dicabut otomatis, tetap 1 sesi
   const bkuReloginSameTab = await invokeApi('POST', '/api/v1/auth/login', {
     ip: '10.6.0.3',
-    body: { email: 'bku@itpln.ac.id', password: 'password', priorAccessToken: bkuToken2 },
+    body: { email: 'bku@itpln.ac.id', password: 'uji-lokal-saja', priorAccessToken: bkuToken2 },
   });
   assert.equal(bkuReloginSameTab.status, 200);
   assert.equal(bkuReloginSameTab.json.concurrentSessions?.detected, false, '#2: Login ulang di tab sama wajib mencabut token lama');
@@ -3473,7 +3474,7 @@ test('Regresi Batch 6 (#1 periode aktif, #2 sesi & revoke-others, #3 audit WIB s
   // Buka sesi aktif sejati #3 -> banner harus 2 sesi aktif, dan revoke-others melaporkan tepat 1 sesi aktif diakhiri
   const bkuLogin3 = await invokeApi('POST', '/api/v1/auth/login', {
     ip: '10.6.0.4',
-    body: { email: 'bku@itpln.ac.id', password: 'password' },
+    body: { email: 'bku@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(bkuLogin3.status, 200);
   assert.equal(bkuLogin3.json.concurrentSessions?.detected, true);
@@ -3550,7 +3551,7 @@ test('Regresi Batch 6 (#1 periode aktif, #2 sesi & revoke-others, #3 audit WIB s
   // #7: Submit ulang dalam < 60 detik wajib menghasilkan notifikasi baru yang BELUM dibaca Admin dan tidak menghapus notifikasi submit ke-1
   const lppmLogin = await invokeApi('POST', '/api/v1/auth/login', {
     ip: '10.6.0.6',
-    body: { email: 'lppm@itpln.ac.id', password: 'password' },
+    body: { email: 'lppm@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(lppmLogin.status, 200);
   const lppmToken = lppmLogin.json.accessToken;
@@ -3774,7 +3775,7 @@ test('Regresi Batch 6 (#1 periode aktif, #2 sesi & revoke-others, #3 audit WIB s
   // #6: SPI menyimpan catatan tanpa mengubah status BELUM_DIPERIKSA -> status wajib tetap BELUM_DIPERIKSA
   const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
     ip: '10.6.0.7',
-    body: { email: 'spi@itpln.ac.id', password: 'password' },
+    body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(spiLogin.status, 200);
   const spiToken = spiLogin.json.accessToken;
@@ -3875,7 +3876,7 @@ test('Regresi Batch 7 (#1 SPI lock/archive guard, #2 merge bukti Bagian D, #3 ta
     });
 
   const login = async (email, ip) => {
-    const r = await invokeApi('POST', '/api/v1/auth/login', { ip, body: { email, password: 'password' } });
+    const r = await invokeApi('POST', '/api/v1/auth/login', { ip, body: { email, password: 'uji-lokal-saja' } });
     assert.equal(r.status, 200, `Login ${email} harus berhasil`);
     return r.json;
   };
@@ -4355,10 +4356,10 @@ test('Regresi Batch 8 (#1 H1 SPI edge bypasses & auditNote, #2 H4 BROADCAST_ACK 
   };
 
   try {
-    const adminAuth = await loginApi('admin@itpln.ac.id', 'password', '10.8.0.10');
-    const spiAuth = await loginApi('spi@itpln.ac.id', 'password', '10.8.0.11');
-    const baktAuth = await loginApi('bakt@itpln.ac.id', 'password', '10.8.0.12');
-    const bkuAuth = await loginApi('bku@itpln.ac.id', 'password', '10.8.0.13');
+    const adminAuth = await loginApi('admin@itpln.ac.id', 'uji-lokal-saja', '10.8.0.10');
+    const spiAuth = await loginApi('spi@itpln.ac.id', 'uji-lokal-saja', '10.8.0.11');
+    const baktAuth = await loginApi('bakt@itpln.ac.id', 'uji-lokal-saja', '10.8.0.12');
+    const bkuAuth = await loginApi('bku@itpln.ac.id', 'uji-lokal-saja', '10.8.0.13');
 
     const initBoot = await invokeApi('GET', '/api/v1/bootstrap', { token: adminAuth.accessToken });
     assert.equal(initBoot.status, 200);
@@ -4701,9 +4702,9 @@ test('Regresi Batch 9 (#2 rotasi periode 2026/2027, #3 penghentian siaran tertar
   };
 
   try {
-    const adminAuth = await loginApi('admin@itpln.ac.id', 'password', '10.9.0.10');
-    const spiAuth = await loginApi('spi@itpln.ac.id', 'password', '10.9.0.11');
-    const baktAuth = await loginApi('bakt@itpln.ac.id', 'password', '10.9.0.12');
+    const adminAuth = await loginApi('admin@itpln.ac.id', 'uji-lokal-saja', '10.9.0.10');
+    const spiAuth = await loginApi('spi@itpln.ac.id', 'uji-lokal-saja', '10.9.0.11');
+    const baktAuth = await loginApi('bakt@itpln.ac.id', 'uji-lokal-saja', '10.9.0.12');
 
     // 1. Uji #3: Buat 2 siaran tertarget (PIC: BAKT & ROLE: spi) + 1 global -> hentikan kedua tertarget -> reload beacon (sessions/sleep) 3x -> daftar aktif deterministik
     const bcBakt = await invokeApi('POST', '/api/v1/broadcasts', {
@@ -4872,7 +4873,7 @@ test('Persyaratan #1-#6 End-to-End: Akun Pimpinan (Rektor & WR1-4), Aturan 1 Sup
   try {
     // 1. Login Admin, BAKT, dan seluruh 5 akun Pimpinan (Rektor + WR 1-4)
     const loginAs = async (email) => {
-      const res = await invokeApi('POST', '/api/v1/auth/login', { body: { email, password: 'password' } });
+      const res = await invokeApi('POST', '/api/v1/auth/login', { body: { email, password: 'uji-lokal-saja' } });
       assert.equal(res.status, 200, `Login ${email} wajib berhasil`);
       return res.json;
     };
@@ -5221,7 +5222,7 @@ test('Regresi Lock Cloud Sibuk & 503: Login tetap lolos saat write_lock padat, e
     closeDatabase();
     getDatabase(path.join(tmpDirB, 'b.sqlite'));
     const wr1Login = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'wr1@itpln.ac.id', password: 'password' },
+      body: { email: 'wr1@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(wr1Login.status, 200, 'Akun Pimpinan WR 1 wajib otomatis termigrasi saat menarik snapshot cloud lama');
     assert.equal(wr1Login.json.user.role, 'pimpinan');
@@ -5229,7 +5230,7 @@ test('Regresi Lock Cloud Sibuk & 503: Login tetap lolos saat write_lock padat, e
     // 3. Simulasi write_lock sedang sibuk/dipegang kontainer lain: Admin login TETAP berhasil (200) & TIDAK ditolak 503
     holdLockForever = true;
     const adminLoginUnderLock = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'admin@itpln.ac.id', password: 'password' },
+      body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(adminLoginUnderLock.status, 200, 'Login Admin tidak boleh gagal 503 saat write_lock cloud sibuk');
     assert.ok(adminLoginUnderLock.json.accessToken);
@@ -5262,7 +5263,7 @@ test('Regresi Lock Cloud Sibuk & 503: Login tetap lolos saat write_lock padat, e
     });
     assert.equal(enableMaint.status, 200);
     const baktBlocked = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'bakt@itpln.ac.id', password: 'password' },
+      body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(baktBlocked.status, 503);
     assert.equal(baktBlocked.json.maintenanceMode, true);
@@ -5377,7 +5378,7 @@ test('Regresi Batch 11 (K1 anti-rollback 409 VERSION_CONFLICT, CAS remote persis
 
     // 1. Login Admin -> bootstrap -> buat periode baru QA11 + form distribusi secara persisten
     const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'admin@itpln.ac.id', password: 'password' },
+      body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(adminLogin.status, 200);
     const adminToken = adminLogin.json.accessToken;
@@ -5474,7 +5475,7 @@ test('Regresi Batch 11 (K1 anti-rollback 409 VERSION_CONFLICT, CAS remote persis
     closeDatabase();
     getDatabase(path.join(tmpDirB, 'b.sqlite'));
     const prpLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'prp.unit@itpln.ac.id', password: 'password' },
+      body: { email: 'prp.unit@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(prpLogin.status, 200);
     const prpToken = prpLogin.json.accessToken;
@@ -5656,7 +5657,7 @@ test('Regresi Batch 12 (K1 pelepasan lock atomik & split audit, K2 idempotensi l
 
     // 1. Login Admin -> buat periode blank QA12, aktifkan, buat akun pimpinan uji, kirim broadcast, toggle maintenance beruntun (0x 503!)
     const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'admin@itpln.ac.id', password: 'password' },
+      body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(adminLogin.status, 200);
     const adminToken = adminLogin.json.accessToken;
@@ -5735,8 +5736,8 @@ test('Regresi Batch 12 (K1 pelepasan lock atomik & split audit, K2 idempotensi l
     resetRemoteSyncCache();
     closeDatabase();
     getDatabase(path.join(tmpDirB, 'b.sqlite'));
-    const spi1 = await invokeApi('POST', '/api/v1/auth/login', { body: { email: 'spi@itpln.ac.id', password: 'password' } });
-    const spi2 = await invokeApi('POST', '/api/v1/auth/login', { body: { email: 'spi@itpln.ac.id', password: 'password' } });
+    const spi1 = await invokeApi('POST', '/api/v1/auth/login', { body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' } });
+    const spi2 = await invokeApi('POST', '/api/v1/auth/login', { body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' } });
     assert.equal(spi1.status, 200);
     assert.equal(spi2.status, 200);
 
@@ -5874,7 +5875,7 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
 
     // 1. Login Admin di Kontainer A -> membuat 4 tabel Turso termasuk _performa_remote_ephemeral + atomic unlock
     const adminLoginA = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'admin@itpln.ac.id', password: 'password' },
+      body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(adminLoginA.status, 200);
     const adminTokenA = adminLoginA.json.accessToken;
@@ -5928,7 +5929,7 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
 
     // Login Admin kedua di Kontainer B (tanpa logout Kontainer A) -> HARUS mendeteksi sesi ganda dari _performa_remote_ephemeral!
     const adminLoginB = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'admin@itpln.ac.id', password: 'password' },
+      body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(adminLoginB.status, 200);
     assert.equal(adminLoginB.json.concurrentSessions?.detected, true, 'Turso wajib mendeteksi sesi ganda aktif lintas kontainer lewat _performa_remote_ephemeral');
@@ -5957,7 +5958,7 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
 
     // Sandi benar selama masa kunci di Kontainer B tetap ditolak 429 karena tersimpan di Turso!
     const blockedValid = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: targetEmail, password: 'password' },
+      body: { email: targetEmail, password: 'uji-lokal-saja' },
     });
     assert.equal(blockedValid.status, 429, 'Sandi benar selama lockout Turso wajib tetap ditolak 429 lintas kontainer');
 
@@ -5971,11 +5972,11 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
     // Regresi Batch 13:
     // (1) Login SPI & Admin wajib tercatat di loginSummary & availableActors (tidak lagi "Belum tercatat login")
     const spiLoginB = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'spi@itpln.ac.id', password: 'password' },
+      body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(spiLoginB.status, 200);
     const picLoginB = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+      body: { email: 'ppa@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(picLoginB.status, 200);
 
@@ -6217,7 +6218,7 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
     assert.equal(seedWfRes.status, 200);
 
     const spiRelogin14 = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'spi@itpln.ac.id', password: 'password' },
+      body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(spiRelogin14.status, 200);
     const spiToken14 = spiRelogin14.json.accessToken;
@@ -6311,7 +6312,7 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
     });
     assert.equal(pushDraftPeriod15.status, 200);
     const rektorLogin15 = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'rektor@itpln.ac.id', password: 'password' },
+      body: { email: 'rektor@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(rektorLogin15.status, 200);
     const rektorBoot15 = await invokeApi('GET', '/api/v1/bootstrap', { token: rektorLogin15.json.accessToken });
@@ -6380,7 +6381,7 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
 
     // (16.2) Pengeluaran sesi non-Admin yang sudah login saat Mode Pemeliharaan diaktifkan
     const ppaPreMaint = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+      body: { email: 'ppa@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(ppaPreMaint.status, 200);
     const ppaPreToken = ppaPreMaint.json.accessToken;
@@ -6429,7 +6430,7 @@ test('Turso Full Parity E2E: split gzip audit, atomic CAS unlock, cross-containe
     const ppaOldAfterOff = await invokeApi('GET', '/api/v1/auth/me', { token: ppaPreToken });
     assert.equal(ppaOldAfterOff.status, 401, 'Sesi non-Admin yang dicabut saat maintenance wajib tetap tidak berlaku setelah maintenance selesai');
     const ppaNewAfterOff = await invokeApi('POST', '/api/v1/auth/login', {
-      body: { email: 'ppa@itpln.ac.id', password: 'password' },
+      body: { email: 'ppa@itpln.ac.id', password: 'uji-lokal-saja' },
     });
     assert.equal(ppaNewAfterOff.status, 200, 'Login baru non-Admin wajib kembali berhasil setelah maintenance dinonaktifkan');
   } finally {
@@ -6454,28 +6455,28 @@ test('Regresi Batch 17 (#1 hapus berkas draf yatim, #5 dedup unit SPI, #6 status
   getDatabase(':memory:');
 
   const adminLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'admin@itpln.ac.id', password: 'password' },
+    body: { email: 'admin@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(adminLogin.status, 200);
   const adminToken = adminLogin.json.accessToken;
 
   const ppaLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'ppa@itpln.ac.id', password: 'password' },
+    body: { email: 'ppa@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const baktLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bakt@itpln.ac.id', password: 'password' },
+    body: { email: 'bakt@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const bagLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bag@itpln.ac.id', password: 'password' },
+    body: { email: 'bag@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const wbsLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'wbs@itpln.ac.id', password: 'password' },
+    body: { email: 'wbs@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const bkuLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'bku@itpln.ac.id', password: 'password' },
+    body: { email: 'bku@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   const spiLogin = await invokeApi('POST', '/api/v1/auth/login', {
-    body: { email: 'spi@itpln.ac.id', password: 'password' },
+    body: { email: 'spi@itpln.ac.id', password: 'uji-lokal-saja' },
   });
   assert.equal(ppaLogin.status, 200);
   assert.equal(baktLogin.status, 200);

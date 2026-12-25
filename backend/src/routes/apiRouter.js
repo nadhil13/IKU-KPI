@@ -4244,7 +4244,7 @@ export async function handleApiRequest(req, res) {
                   prior
                   && rawPw
                   && rawPw !== '********'
-                  && (u.passwordUpdatedByAdmin === true || rawPw !== 'password' || (u.mustChangePassword === true && !prior.mustChangePassword)),
+                  && (u.passwordUpdatedByAdmin === true || (u.mustChangePassword === true && !prior.mustChangePassword)),
                 );
                 if (u._deleted === true || u.deleted === true || u.status === 'Nonaktif' || pwReset) {
                   listActiveSessionsForEmail(em).forEach((s) => revokedTargetJtis.push(s.jti));
@@ -4263,7 +4263,7 @@ export async function handleApiRequest(req, res) {
                   prior
                   && rawPw
                   && rawPw !== '********'
-                  && (u.passwordUpdatedByAdmin === true || rawPw !== 'password' || (u.mustChangePassword === true && !prior.mustChangePassword)),
+                  && (u.passwordUpdatedByAdmin === true || (u.mustChangePassword === true && !prior.mustChangePassword)),
                 );
                 if (u._deleted === true || u.deleted === true) {
                   notifyRevokedSessions(email, null, 'Akun pengguna telah dihapus oleh Administrator.');
@@ -5260,7 +5260,7 @@ export async function handleApiRequest(req, res) {
         priorUser
         && rawPw
         && rawPw !== '********'
-        && (userPayload.passwordUpdatedByAdmin === true || rawPw !== 'password' || (userPayload.mustChangePassword === true && !priorUser.mustChangePassword)),
+        && (userPayload.passwordUpdatedByAdmin === true || (userPayload.mustChangePassword === true && !priorUser.mustChangePassword)),
       );
 
       const targetSessionsBeforeSave = (userPayload.status === 'Nonaktif' || pwResetByAdmin)
