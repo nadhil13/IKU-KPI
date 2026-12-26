@@ -3,6 +3,11 @@
  * Menghasilkan dokumen biner application/pdf A4 Landscape berstandar ISO 32000-1
  * lengkap dengan anotasi tautan klik langsung (/URI) untuk bukti pendukung (eviden).
  */
+import {
+  UNSUPPORTED_EVIDENCE_PROVIDER,
+  UNSUPPORTED_EVIDENCE_REASON,
+  resolveApprovedEvidenceProvider,
+} from '../../../../src/lib/evidenceLinkPolicy.js';
 
 function toAsciiSafe(input) {
   return String(input ?? '')
@@ -203,7 +208,6 @@ export function classifyEvidenceLink(rawUrl = '', kind = 'link', fileName = '') 
     };
   }
 
-  const isExactOrSubdomain = (hostname, domain) => hostname === domain || hostname.endsWith(`.${domain}`);
   const isGoogleDriveHost = host === 'drive.google.com' || host === 'drive.usercontent.google.com';
   const isGoogleDocsHost = host === 'docs.google.com' || host === 'sheets.google.com' || host === 'slides.google.com';
 
@@ -264,13 +268,21 @@ export function classifyEvidenceLink(rawUrl = '', kind = 'link', fileName = '') 
     };
   }
 
-  let provider = 'Tautan Web Eksternal';
-  if (isExactOrSubdomain(host, 'sharepoint.com') || isExactOrSubdomain(host, 'onedrive.live.com') || host === '1drv.ms') {
-    provider = 'Microsoft OneDrive / SharePoint';
-  } else if (isExactOrSubdomain(host, 'dropbox.com')) {
-    provider = 'Dropbox Cloud';
-  } else if (isExactOrSubdomain(host, 'itpln.ac.id')) {
-    provider = 'Repositori Resmi ITPLN';
+  const provider = resolveApprovedEvidenceProvider(host);
+  if (!provider) {
+    return {
+      valid: false,
+      https: true,
+      category: UNSUPPORTED_EVIDENCE_PROVIDER,
+      provider: UNSUPPORTED_EVIDENCE_PROVIDER,
+      domain: host,
+      statusLabel: 'Layanan Tidak Didukung',
+      reachable: false,
+      probeNote: UNSUPPORTED_EVIDENCE_REASON,
+      reason: UNSUPPORTED_EVIDENCE_REASON,
+      normalizedUrl: '',
+      canOpenDirectly: false,
+    };
   }
 
   return {

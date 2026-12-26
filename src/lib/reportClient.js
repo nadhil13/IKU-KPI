@@ -5,6 +5,11 @@
  */
 import { readTabAccessToken } from './sessionIsolation.js';
 import { apiUrl } from './apiConfig.js';
+import {
+  UNSUPPORTED_EVIDENCE_PROVIDER,
+  UNSUPPORTED_EVIDENCE_REASON,
+  resolveApprovedEvidenceProvider,
+} from './evidenceLinkPolicy.js';
 
 function sanitizeFileSlug(text) {
   return String(text || 'KPI')
@@ -267,7 +272,6 @@ export function verifyEvidenceLinkLocally(rawUrl = '', kindOrOpts = 'link', file
     };
   }
 
-  const isExactOrSubdomain = (hostname, domain) => hostname === domain || hostname.endsWith(`.${domain}`);
   const isGoogleDriveHost = host === 'drive.google.com' || host === 'drive.usercontent.google.com';
   const isGoogleDocsHost = host === 'docs.google.com' || host === 'sheets.google.com' || host === 'slides.google.com';
 
@@ -330,13 +334,22 @@ export function verifyEvidenceLinkLocally(rawUrl = '', kindOrOpts = 'link', file
     };
   }
 
-  let provider = 'Tautan Penyimpanan Web';
-  if (isExactOrSubdomain(host, 'sharepoint.com') || isExactOrSubdomain(host, 'onedrive.live.com') || host === '1drv.ms') {
-    provider = 'Microsoft OneDrive / SharePoint';
-  } else if (isExactOrSubdomain(host, 'dropbox.com')) {
-    provider = 'Dropbox Cloud';
-  } else if (isExactOrSubdomain(host, 'itpln.ac.id')) {
-    provider = 'Repositori Resmi ITPLN';
+  const provider = resolveApprovedEvidenceProvider(host);
+  if (!provider) {
+    return {
+      ok: false,
+      valid: false,
+      https: true,
+      category: UNSUPPORTED_EVIDENCE_PROVIDER,
+      provider: UNSUPPORTED_EVIDENCE_PROVIDER,
+      domain: host,
+      statusLabel: 'Layanan Tidak Didukung',
+      reachable: false,
+      probeNote: UNSUPPORTED_EVIDENCE_REASON,
+      reason: UNSUPPORTED_EVIDENCE_REASON,
+      normalizedUrl: '',
+      canOpenDirectly: false,
+    };
   }
 
   return {

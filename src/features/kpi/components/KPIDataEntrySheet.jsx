@@ -881,7 +881,7 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null, s
                     onChange={(e) => setEditKind(e.target.value)}
                   >
                     <option value="file">Berkas Gambar / PDF</option>
-                    <option value="link">Tautan HTTPS / Drive</option>
+                    <option value="link">Tautan Penyimpanan</option>
                   </select>
                 </div>
                 {editKind === 'link' ? (
@@ -1435,7 +1435,7 @@ function RowEvidenceAndNotesCell({
                       onChange={(e) => setActiveEvPanel((prev) => ({ ...prev, kind: e.target.value }))}
                     >
                       <option value="file">Berkas Gambar / PDF</option>
-                      <option value="link">Tautan HTTPS / Drive</option>
+                      <option value="link">Tautan Penyimpanan</option>
                     </select>
                     {activeEvPanel.kind === 'link' ? (
                       <input
@@ -1530,7 +1530,7 @@ function RowEvidenceAndNotesCell({
             }}
           >
             {canEditRow && !isLocked
-              ? 'Wajib lampirkan bukti dokumen (PDF/Gambar) atau tautan Drive.'
+              ? 'Wajib lampirkan bukti dokumen (PDF/Gambar) atau tautan penyimpanan.'
               : 'Belum ada bukti capaian yang diunggah PIC Utama.'}
           </div>
         )}
@@ -1562,7 +1562,7 @@ function RowEvidenceAndNotesCell({
                 }}
               >
                 <Link2 size={12} />
-                <span>Tautkan Link Drive</span>
+                <span>Tautkan Link Bukti</span>
               </button>
             </div>
           ) : (
@@ -1588,7 +1588,7 @@ function RowEvidenceAndNotesCell({
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
                 <strong style={{ fontSize: '0.69rem', color: '#072534' }}>
-                  {composerMode === 'file' ? 'Unggah Dokumen (PDF/PNG/JPG/WEBP maks. 2 MB · >2 MB gunakan Tautan Link)' : 'Tautkan Penyimpanan HTTPS / Google Drive (Untuk Dokumen > 2 MB)'}
+                  {composerMode === 'file' ? 'Unggah Dokumen (PDF/PNG/JPG/WEBP maks. 2 MB · >2 MB gunakan Tautan Link)' : 'Tautkan Link Bukti (Google Drive, OneDrive, SharePoint, Dropbox, atau itpln.ac.id)'}
                 </strong>
                 <button
                   type="button"
