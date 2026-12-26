@@ -1,0 +1,1153 @@
+.guide-page {
+  color: #072534;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 1rem;
+  line-height: 1.65;
+  padding-bottom: 3rem;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.guide-page *,
+.guide-page *::before,
+.guide-page *::after {
+  box-sizing: border-box;
+}
+
+.guide-shell {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 68ch);
+  gap: 2.75rem;
+  align-items: start;
+  max-width: 1060px;
+}
+
+.guide-main {
+  min-width: 0;
+  max-width: 68ch;
+  width: 100%;
+}
+
+/* Daftar isi desktop */
+.guide-toc {
+  min-width: 0;
+}
+
+.guide-toc-sticky {
+  position: sticky;
+  top: 1rem;
+  padding-right: 1rem;
+  border-right: 1px solid #CBD5E1;
+}
+
+.guide-toc-heading {
+  font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #072534;
+  margin-bottom: 0.65rem;
+}
+
+.guide-toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.guide-toc-link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.35rem 0.65rem;
+  border-left: 2px solid transparent;
+  color: #334155;
+  text-decoration: none;
+  font-size: 0.9rem;
+  line-height: 1.35;
+  font-weight: 500;
+  border-radius: 0 6px 6px 0;
+}
+
+.guide-toc-link:hover {
+  color: #072534;
+  background: #F7FAFB;
+}
+
+.guide-toc-link.is-active {
+  color: #094E68;
+  font-weight: 700;
+  border-left-color: #094E68;
+  background: #F7FAFB;
+}
+
+.guide-toc-actions {
+  margin-top: 1.15rem;
+  padding-top: 1rem;
+  border-top: 1px solid #CBD5E1;
+}
+
+/* Daftar isi mobile */
+.guide-mobile-toc {
+  display: none;
+  margin-bottom: 1.25rem;
+}
+
+.guide-mobile-toc-toggle {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.65rem 0.9rem;
+  border: 1px solid #64748B;
+  border-radius: 6px;
+  background: #F7FAFB;
+  color: #072534;
+  font-size: 0.95rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.guide-mobile-toc-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.guide-mobile-toc-panel {
+  margin-top: 0.45rem;
+  padding: 0.5rem;
+  border: 1px solid #CBD5E1;
+  border-radius: 6px;
+  background: #FFFFFF;
+}
+
+/* Pembuka & kontrol Admin */
+.guide-admin-switcher {
+  margin-bottom: 1.5rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid #CBD5E1;
+  border-radius: 6px;
+  background: #F7FAFB;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.guide-admin-switcher-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem 0.9rem;
+}
+
+.guide-admin-switcher-label {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: #072534;
+}
+
+.guide-admin-select {
+  min-height: 44px;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid #64748B;
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #072534;
+  font-size: 0.94rem;
+  font-weight: 600;
+  flex: 1 1 260px;
+  max-width: 100%;
+}
+
+.guide-preview-notice {
+  margin: 0;
+  font-size: 0.92rem;
+  color: #92400E;
+  font-weight: 600;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.85rem;
+}
+
+.guide-opening {
+  padding-bottom: 2rem;
+  border-bottom: 2px solid #094E68;
+}
+
+.guide-h1 {
+  margin: 0;
+  font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(1.75rem, 3.2vw, 2.35rem);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: #072534;
+  overflow-wrap: break-word;
+}
+
+.guide-lead {
+  margin: 0.85rem 0 0;
+  font-size: 1.0625rem;
+  line-height: 1.65;
+  color: #072534;
+  font-weight: 500;
+}
+
+.guide-meta-strip {
+  margin: 1.25rem 0 0;
+  padding: 0.9rem 0;
+  border-top: 1px solid #CBD5E1;
+  border-bottom: 1px solid #CBD5E1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 0.75rem 1.25rem;
+}
+
+.guide-meta-item dt {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #475569;
+  margin: 0 0 0.15rem;
+}
+
+.guide-meta-item dd {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: #072534;
+  overflow-wrap: break-word;
+}
+
+.guide-next-box {
+  margin-top: 1.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.guide-next-text {
+  margin: 0;
+  font-size: 1.05rem;
+  line-height: 1.6;
+  color: #072534;
+  font-weight: 600;
+}
+
+.guide-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.guide-btn-primary,
+.guide-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.65rem 1.15rem;
+  border-radius: 6px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  line-height: 1.25;
+}
+
+.guide-btn-primary {
+  background: #094E68;
+  color: #FFFFFF;
+  border: 1px solid #094E68;
+}
+
+.guide-btn-primary:hover {
+  background: #072534;
+  border-color: #072534;
+  color: #FFFFFF;
+}
+
+.guide-btn-secondary {
+  background: #FFFFFF;
+  color: #072534;
+  border: 1px solid #64748B;
+}
+
+.guide-btn-secondary:hover {
+  background: #F7FAFB;
+  color: #072534;
+}
+
+/* Seksi bacaan */
+.guide-section {
+  padding-top: 2.5rem;
+  margin-top: 2.5rem;
+  border-top: 1px solid #CBD5E1;
+  scroll-margin-top: 1.5rem;
+}
+
+.guide-section-first {
+  margin-top: 0;
+  border-top: none;
+}
+
+.guide-h2 {
+  margin: 0 0 0.85rem;
+  font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: clamp(1.35rem, 2.2vw, 1.65rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.22;
+  color: #072534;
+}
+
+.guide-subheading {
+  margin: 1.5rem 0 0.6rem;
+  font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: #072534;
+  line-height: 1.3;
+}
+
+.guide-assign-group:first-child .guide-subheading,
+.guide-legend-block:first-child .guide-subheading {
+  margin-top: 0.25rem;
+}
+
+.guide-body-text {
+  margin: 0 0 1rem;
+  font-size: 1rem;
+  line-height: 1.68;
+  color: #334155;
+}
+
+.guide-muted-note {
+  margin: 0 0 0.85rem;
+  font-size: 0.96rem;
+  line-height: 1.6;
+  color: #475569;
+}
+
+.guide-plain-list {
+  margin: 0 0 1rem;
+  padding-left: 1.35rem;
+  list-style: decimal;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  color: #334155;
+  font-size: 1rem;
+  line-height: 1.65;
+}
+
+.guide-inline-link-wrap {
+  margin: 0.5rem 0 0;
+}
+
+.guide-inline-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: #094E68;
+  font-weight: 700;
+  font-size: 0.96rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.guide-inline-link:hover {
+  color: #072534;
+}
+
+/* Buku besar daftar indikator (tabel di desktop, daftar di HP) */
+.guide-ledger {
+  border-top: 2px solid #094E68;
+  border-bottom: 1px solid #CBD5E1;
+  margin-bottom: 1.25rem;
+}
+
+.guide-ledger-head,
+.guide-ledger-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1.15fr) minmax(0, 1.15fr) minmax(0, 1.15fr);
+  gap: 0.85rem;
+  padding: 0.85rem 0;
+}
+
+.guide-ledger-compact .guide-ledger-head,
+.guide-ledger-compact .guide-ledger-row {
+  grid-template-columns: 88px minmax(0, 1.45fr) minmax(0, 1fr);
+}
+
+.guide-ledger-head {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #475569;
+  border-bottom: 1px solid #CBD5E1;
+}
+
+.guide-ledger-row {
+  border-top: 1px solid #E2E8F0;
+  font-size: 0.96rem;
+  line-height: 1.55;
+  color: #334155;
+}
+
+.guide-ledger-row:first-of-type {
+  border-top: none;
+}
+
+.guide-ledger-cell {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.guide-ledger-code strong {
+  display: block;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.95rem;
+  color: #094E68;
+}
+
+.guide-ledger-weight {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.82rem;
+  color: #475569;
+  font-weight: 600;
+}
+
+.guide-ledger-name {
+  font-weight: 700;
+  color: #072534;
+}
+
+.guide-ledger-meta {
+  margin-top: 0.25rem;
+  font-size: 0.88rem;
+  color: #475569;
+}
+
+.guide-field-list {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+/* Daftar langkah bernomor besar */
+.guide-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.guide-step {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 1.25rem;
+  padding: 1.65rem 0;
+  border-top: 1px solid #CBD5E1;
+}
+
+.guide-step:first-child {
+  border-top: none;
+  padding-top: 0.5rem;
+}
+
+.guide-step-num {
+  font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 2.1rem;
+  font-weight: 800;
+  line-height: 1;
+  color: #094E68;
+  font-variant-numeric: tabular-nums;
+  padding-top: 0.1rem;
+}
+
+.guide-step-body {
+  min-width: 0;
+}
+
+.guide-step-title {
+  margin: 0 0 0.55rem;
+  font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 1.18rem;
+  font-weight: 700;
+  color: #072534;
+  line-height: 1.3;
+}
+
+.guide-step-notes {
+  margin: 0.75rem 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.guide-step-note-row {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 0.35rem 0.85rem;
+  font-size: 0.95rem;
+  line-height: 1.55;
+}
+
+.guide-step-note-row dt {
+  font-weight: 700;
+  color: #072534;
+  margin: 0;
+}
+
+.guide-step-note-row dd {
+  margin: 0;
+  color: #334155;
+}
+
+/* Potongan tampilan asli (non-interaktif, aria-hidden) */
+.guide-snippet {
+  margin: 1.15rem 0 0;
+  padding: 1rem;
+  border: 1px solid #CBD5E1;
+  border-radius: 6px;
+  background: #F7FAFB;
+  pointer-events: none;
+  user-select: none;
+}
+
+.guide-snippet-mock {
+  background: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 6px;
+  padding: 0.8rem 0.9rem;
+  font-size: 0.86rem;
+  color: #072534;
+}
+
+.guide-mock-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+}
+
+.guide-mock-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.guide-mock-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.guide-mock-tab {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid #CBD5E1;
+  border-radius: 4px;
+  background: #F7FAFB;
+  color: #334155;
+  font-weight: 600;
+  font-size: 0.8rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.guide-mock-tab.is-on {
+  background: #094E68;
+  border-color: #094E68;
+  color: #FFFFFF;
+}
+
+.guide-mock-select {
+  padding: 0.32rem 0.6rem;
+  border: 1px solid #64748B;
+  border-radius: 4px;
+  background: #FFFFFF;
+  color: #072534;
+  font-weight: 600;
+  font-size: 0.8rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.guide-mock-row-preview {
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid #E2E8F0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.guide-mock-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.guide-mock-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.guide-mock-th {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.guide-mock-code {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-weight: 700;
+  color: #094E68;
+  font-size: 0.86rem;
+}
+
+.guide-mock-title {
+  font-weight: 700;
+  color: #072534;
+  line-height: 1.35;
+}
+
+.guide-mock-sub {
+  font-size: 0.8rem;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+
+.guide-mock-note {
+  margin-left: auto;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #094E68;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.guide-mock-field-label {
+  font-size: 0.78rem;
+  color: #334155;
+  line-height: 1.3;
+}
+
+.guide-mock-input {
+  padding: 0.38rem 0.55rem;
+  border: 1px solid #64748B;
+  border-radius: 4px;
+  background: #FFFFFF;
+  color: #475569;
+  font-size: 0.8rem;
+}
+
+.guide-mock-score {
+  font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: #072534;
+  font-variant-numeric: tabular-nums;
+}
+
+.guide-mock-status-green {
+  color: #166534;
+  font-weight: 700;
+  font-size: 0.82rem;
+}
+
+.guide-mock-status-yellow {
+  color: #92400E;
+  font-weight: 700;
+  font-size: 0.82rem;
+}
+
+.guide-mock-status-red {
+  color: #B91C1C;
+  font-weight: 700;
+  font-size: 0.82rem;
+}
+
+.guide-mock-status-navy {
+  color: #094E68;
+  font-weight: 700;
+  font-size: 0.84rem;
+}
+
+.guide-mock-ev-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.guide-mock-btn,
+.guide-mock-btn-sm,
+.guide-mock-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.36rem 0.65rem;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.guide-mock-btn,
+.guide-mock-btn-sm {
+  background: #FFFFFF;
+  border: 1px solid #64748B;
+  color: #072534;
+}
+
+.guide-mock-btn.is-selected {
+  background: #EDF3F6;
+  border-color: #094E68;
+  color: #094E68;
+}
+
+.guide-mock-btn-primary {
+  background: #094E68;
+  border: 1px solid #094E68;
+  color: #FFFFFF;
+}
+
+.guide-mock-composer {
+  margin-top: 0.6rem;
+  padding: 0.65rem;
+  border: 1px solid #CBD5E1;
+  border-radius: 4px;
+  background: #F7FAFB;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.guide-mock-composer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #072534;
+}
+
+.guide-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: #072534;
+  color: #FFFFFF;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.72rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.guide-callouts {
+  margin: 0.75rem 0 0;
+  padding-left: 1.35rem;
+  list-style: decimal;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: #334155;
+}
+
+/* Status & warna */
+.guide-legend-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.guide-dl-list {
+  margin: 0;
+  border-top: 1px solid #CBD5E1;
+}
+
+.guide-dl-row {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 0.35rem 1rem;
+  padding: 0.8rem 0;
+  border-bottom: 1px solid #E2E8F0;
+}
+
+.guide-dl-row dt {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.guide-dl-row dd {
+  margin: 0;
+  font-size: 0.96rem;
+  line-height: 1.6;
+  color: #334155;
+}
+
+.guide-dl-sub {
+  color: #475569;
+}
+
+.guide-tone {
+  font-weight: 700;
+  font-size: 0.96rem;
+}
+
+.guide-tone-green {
+  color: #166534;
+}
+
+.guide-tone-yellow {
+  color: #92400E;
+}
+
+.guide-tone-red {
+  color: #B91C1C;
+}
+
+.guide-tone-navy {
+  color: #094E68;
+}
+
+.guide-tone-neutral {
+  color: #334155;
+}
+
+.guide-tone-range {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.84rem;
+  color: #475569;
+  font-weight: 600;
+}
+
+/* Peringatan tindakan sulit dibatalkan */
+.guide-warning-group {
+  margin-top: 1.5rem;
+  padding: 1.15rem 1.25rem;
+  border: 1px solid #B91C1C;
+  border-radius: 6px;
+  background: #FEF2F2;
+}
+
+.guide-warning-heading {
+  margin-top: 0;
+  color: #7F1D1D;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.guide-warning-list {
+  margin: 0.65rem 0 0;
+  padding-left: 1.25rem;
+  list-style: disc;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  color: #7F1D1D;
+  font-size: 0.96rem;
+  line-height: 1.6;
+}
+
+/* Bagian sesekali & keamanan */
+.guide-topic-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.guide-topic-item {
+  padding-top: 1rem;
+  border-top: 1px solid #E2E8F0;
+}
+
+.guide-topic-item:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.guide-topic-title {
+  margin: 0 0 0.35rem;
+  font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: #072534;
+}
+
+/* Tanya jawab (<details>) */
+.guide-faq-list {
+  border-top: 1px solid #CBD5E1;
+}
+
+.guide-faq-item {
+  border-bottom: 1px solid #CBD5E1;
+}
+
+.guide-faq-summary {
+  min-height: 48px;
+  padding: 0.85rem 0;
+  font-weight: 700;
+  font-size: 1rem;
+  line-height: 1.45;
+  color: #072534;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.guide-faq-summary::-webkit-details-marker {
+  display: none;
+}
+
+.guide-faq-summary::after {
+  content: '+';
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: #094E68;
+  flex-shrink: 0;
+}
+
+.guide-faq-item[open] .guide-faq-summary::after {
+  content: '-';
+}
+
+.guide-faq-answer {
+  margin: 0 0 1rem;
+  font-size: 0.98rem;
+  line-height: 1.65;
+  color: #334155;
+}
+
+/* Fokus keyboard kontras ganda sesuai DESIGN.md */
+.guide-page a:focus-visible,
+.guide-page button:focus-visible,
+.guide-page select:focus-visible,
+.guide-page summary:focus-visible {
+  outline: 2px solid #072534;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #0E7480;
+}
+
+/* Tablet & layar menengah */
+@media (max-width: 1024px) {
+  .guide-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .guide-toc {
+    display: none;
+  }
+
+  .guide-mobile-toc {
+    display: block;
+  }
+
+  .guide-main {
+    max-width: 68ch;
+  }
+}
+
+/* Tabel tugas menjadi daftar rapi di bawah 720px */
+@media (max-width: 720px) {
+  .guide-ledger-head {
+    display: none;
+  }
+
+  .guide-ledger-row,
+  .guide-ledger-compact .guide-ledger-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.45rem;
+    padding: 1rem 0;
+  }
+
+  .guide-ledger-cell::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #475569;
+    margin-bottom: 0.15rem;
+  }
+
+  .guide-step {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.45rem;
+  }
+
+  .guide-step-num {
+    font-size: 1.65rem;
+  }
+
+  .guide-step-note-row,
+  .guide-dl-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .guide-mock-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .guide-action-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .guide-btn-primary,
+  .guide-btn-secondary {
+    width: 100%;
+  }
+
+  .guide-snippet {
+    padding: 0.75rem;
+  }
+
+  .guide-snippet-mock {
+    padding: 0.65rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guide-page * {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}
+
+/* Gaya cetak A4: buka wadah internal dan sembunyikan navigasi/tombol */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 15mm;
+  }
+
+  html,
+  body,
+  html:has(.internal-wrapper),
+  body:has(.internal-wrapper) {
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+    background: #FFFFFF !important;
+  }
+
+  .internal-wrapper,
+  #internal-main-content,
+  .internal-main-scroll {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .corp-sidebar,
+  header.header-stagger,
+  .skip-to-main,
+  [aria-label="Status wajib notifikasi sistem HP"],
+  [data-notification-corner-popup],
+  .guide-toc,
+  .guide-mobile-toc,
+  .guide-print-hide {
+    display: none !important;
+  }
+
+  .guide-page {
+    padding: 0 2mm;
+    max-width: 100%;
+    overflow-x: visible;
+    font-size: 10.5pt;
+    line-height: 1.5;
+    color: #000000;
+  }
+
+  .guide-shell {
+    display: block;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .guide-main {
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .guide-h1,
+  .guide-h2,
+  .guide-subheading,
+  .guide-step-title,
+  .guide-topic-title {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .guide-step,
+  .guide-snippet,
+  .guide-ledger-row,
+  .guide-dl-row,
+  .guide-faq-item,
+  .guide-warning-group,
+  .guide-topic-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .guide-section {
+    padding-top: 1.25rem;
+    margin-top: 1.25rem;
+  }
+
+  .guide-faq-summary::after {
+    display: none;
+  }
+
+  .guide-faq-answer {
+    display: block !important;
+  }
+}

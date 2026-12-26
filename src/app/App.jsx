@@ -181,7 +181,7 @@ function App() {
                 <Route path="/internal" element={<InternalLayout />}>
                   <Route index element={<InternalIndex />} />
                   <Route path="executive" element={<PimpinanOrAdmin><AdminPRPDashboard executiveOnly /></PimpinanOrAdmin>} />
-                  <Route path="guide" element={<NoPimpinanRoute><UserManual /></NoPimpinanRoute>} />
+                  <Route path="guide" element={<UserManual />} />
                   <Route path="dashboard" element={<KpiUnitDashboardRoute />} />
                   <Route path="kpi" element={<KpiUnitInputRoute />} />
                   <Route path="spi-kpi" element={<SpiOnly><Dashboard mode="spi-input" /></SpiOnly>} />
