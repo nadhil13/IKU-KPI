@@ -77,7 +77,7 @@ export const SUBMISSION_STATUSES = Object.freeze([
     tone: 'green',
     label: 'Dikunci Final',
     where: 'Tahap akhir setelah pemeriksaan selesai.',
-    meaning: 'Data dan bukti tersimpan tetap untuk periode ini dan tidak bisa diubah lagi.',
+    meaning: 'Data dan bukti tersimpan tetap untuk periode ini dan tidak bisa diubah lagi oleh unit.',
   },
   {
     key: 'OVERDUE',
@@ -132,6 +132,7 @@ export function getUnitNextStep({ statusKey, primaryItems = [], isCoPicOnly = fa
     };
   }
   const firstCode = primaryItems[0].code;
+  const isDateFirst = ['D.1', 'D.2', 'D.3'].includes(firstCode);
 
   switch (statusKey) {
     case 'NEEDS_REVISION':
@@ -173,7 +174,7 @@ export function getUnitNextStep({ statusKey, primaryItems = [], isCoPicOnly = fa
       };
     default:
       return {
-        summary: `Mulai dari indikator ${firstCode}. Isi angkanya, lalu lampirkan bukti.`,
+        summary: `Mulai dari indikator ${firstCode}. ${isDateFirst ? 'Isi tanggalnya' : 'Isi angkanya'}, lalu lampirkan bukti.`,
         ctaLabel: inputLabel,
         ctaTo: inputRoute,
       };
@@ -187,10 +188,10 @@ export function buildUnitPrimarySteps(sampleItem, { isSpi = false } = {}) {
   const isSectionD = code.startsWith('D.');
 
   const formatNote = hasB3OrB4
-    ? 'Gunakan tanda koma untuk desimal (contoh: 3,5). Indikator B.3 memakai skala 0 sampai 4, sedangkan B.4 memakai skala 0 sampai 5.'
+    ? 'Gunakan tanda koma untuk desimal (contoh: 3,5). Tulis angka ribuan tanpa titik (contoh: 1500, bukan 1.500). Indikator B.3 memakai skala 0 sampai 4, sedangkan B.4 memakai skala 0 sampai 5.'
     : isSectionD
-      ? 'Bagian D adalah pengurang nilai; penalti 0 berarti patuh penuh. Bila diminta tanggal kirim, tulis dengan format contoh 28-Nov-26. Untuk angka desimal, gunakan tanda koma (contoh: 3,5).'
-      : 'Gunakan tanda koma untuk angka desimal (contoh: 3,5). Bila ada kolom tanggal, isi dengan format contoh 28-Nov-26.';
+      ? 'Bagian D adalah pengurang nilai; penalti 0 berarti patuh penuh. Bila diminta tanggal kirim, tulis dengan format contoh 28-Nov-26. Untuk angka desimal, gunakan tanda koma (contoh: 3,5). Tulis angka ribuan tanpa titik (contoh: 1500, bukan 1.500).'
+      : 'Gunakan tanda koma untuk angka desimal (contoh: 3,5). Tulis angka ribuan tanpa titik (contoh: 1500, bukan 1.500). Bila ada kolom tanggal, isi dengan format contoh 28-Nov-26.';
 
   return [
     {
@@ -206,7 +207,7 @@ export function buildUnitPrimarySteps(sampleItem, { isSpi = false } = {}) {
       title: 'Isi angka pada kolom Isian',
       action: `Ketik angka realisasi sesuai label di setiap baris indikator Anda. ${formatNote} Draf tersimpan otomatis begitu Anda berhenti mengetik.`,
       successSign: 'Angka persentase capaian dan warna status langsung terhitung di sisi kanan baris tanpa perlu tombol simpan manual.',
-      commonMistake: 'Mengetik titik sebagai pemisah desimal, mengisi angka penyebut dengan 0, atau melewati salah satu sub-baris pada indikator yang punya dua isian.',
+      commonMistake: 'Menulis ribuan dengan titik seperti 1.500, mengisi angka penyebut dengan 0, atau melewati salah satu sub-baris pada indikator yang punya dua isian.',
       snippetType: 'unit-fill',
     },
     {
@@ -379,7 +380,7 @@ export const ADMIN_CYCLE_STEPS = Object.freeze([
   {
     number: '04',
     title: 'Sahkan pengajuan supaya SPI bisa memeriksa',
-    action: 'Tekan Sahkan Pengajuan pada unit yang sudah lengkap, atau tekan Sahkan Seluruh Pengajuan Terkirim untuk menyetujui seluruh pengajuan yang sudah masuk sekaligus. Jika masih ditemukan kesalahan sebelum dikunci permanen, gunakan Batal Sahkan.',
+    action: 'Tekan Sahkan Pengajuan pada unit yang sudah lengkap, atau tekan Sahkan Seluruh Pengajuan Terkirim untuk menyetujui seluruh pengajuan yang sudah masuk sekaligus. Jika masih ditemukan kesalahan, gunakan Batal Sahkan.',
     successSign: 'Status unit berubah menjadi Disahkan Admin dan datanya langsung muncul di Dashboard Rekapitulasi akun SPI.',
     commonMistake: 'Langsung menekan Kunci Final sebelum SPI selesai memeriksa bukti, padahal status Kunci Final menutup perubahan pemeriksaan SPI.',
     snippetType: 'admin-approve',
@@ -422,7 +423,7 @@ export const ADMIN_HIGH_RISK_WARNINGS = Object.freeze([
   },
   {
     title: 'Kunci Final',
-    detail: 'Mengunci permanen pengajuan unit serta menutup perubahan status pemeriksaan SPI pada indikator unit tersebut. Pastikan pemeriksaan SPI selesai sebelum menekan Kunci Final.',
+    detail: 'Mengunci pengajuan sehingga unit tidak bisa mengubahnya dan SPI tidak bisa mengubah status pemeriksaan. Pastikan pemeriksaan SPI selesai dulu. Bila terpaksa dibuka lagi, Admin dapat memakai Batal Sahkan.',
   },
   {
     title: 'Menghapus pengguna',
@@ -440,7 +441,7 @@ export const ADMIN_FAQS = Object.freeze([
     a: 'Pastikan Anda sudah menekan tombol Simpan Kebijakan Sistem di bagian bawah halaman Kebijakan Sistem. Mengubah sakelar saja tanpa menyimpan belum menerapkan Mode Pemeliharaan.',
   },
   {
-    q: 'Saya keliru menyahkan pengajuan unit yang ternyata masih perlu revisi.',
+    q: 'Saya keliru mengesahkan pengajuan unit yang ternyata masih perlu revisi.',
     a: 'Buka Pusat Review & Pengesahan lalu tekan Batal Sahkan pada unit tersebut. Data unit akan ditarik dari tampilan SPI dan formulir unit terbuka kembali untuk diperbaiki.',
   },
   {
@@ -483,7 +484,7 @@ export const PIMPINAN_GUIDE_STEPS = Object.freeze([
 export const PIMPINAN_FAQS = Object.freeze([
   {
     q: 'Kenapa skor institusi masih 0 atau masih berubah dari hari ke hari?',
-    a: 'Skor institusi bersifat sementara selama periode evaluasi masih berjalan. Nilai akan terus bergerak seiring unit kerja mengirim capaian dan Admin menyahkannya hingga seluruh pengajuan selesai dikunci final.',
+    a: 'Skor institusi bersifat sementara selama periode evaluasi masih berjalan. Nilai akan terus bergerak seiring unit kerja mengirim capaian dan Admin mengesahkannya hingga seluruh pengajuan selesai dikunci final.',
   },
   {
     q: 'Kenapa tidak ada tombol ubah angka atau berkas bukti di akun Pimpinan?',
@@ -517,7 +518,7 @@ export function buildAccountSecurityItems(role) {
     },
     {
       title: 'Keluar dari perangkat lain',
-      body: `Jika Anda pernah masuk di komputer lain atau melihat peringatan sesi ganda, buka ${profileLabel} lalu tekan Keluar dari Semua Sesi untuk memutus seluruh sesi lain yang masih aktif.`,
+      body: `Jika Anda pernah masuk di komputer lain atau melihat peringatan sesi ganda, buka ${profileLabel} lalu tekan Akhiri Sesi Perangkat Lain. Perangkat yang sedang Anda pakai tetap masuk. Tekan Keluar dari Semua Sesi hanya bila Anda ingin keluar dari semua perangkat, termasuk yang ini.`,
     },
   ];
 

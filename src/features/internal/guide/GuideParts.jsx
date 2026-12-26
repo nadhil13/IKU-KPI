@@ -228,6 +228,7 @@ export function GuideVisualSnippet({ type, sampleItem, unitLabel = '', isSpi = f
   }
 
   if (type === 'unit-fill') {
+    const isSectionD = code.startsWith('D.');
     const placeholder1 = isDateField ? 'Contoh: 28-Nov-26' : (code === 'B.3' || code === 'B.4' ? 'Contoh: 3,5' : 'Ketik angka realisasi');
     return (
       <figure className="guide-snippet" aria-hidden="true">
@@ -252,8 +253,8 @@ export function GuideVisualSnippet({ type, sampleItem, unitLabel = '', isSpi = f
             </div>
             <div className="guide-mock-col">
               <div className="guide-mock-th">Capaian <span className="guide-pin">2</span></div>
-              <div className="guide-mock-score">Contoh: 100%</div>
-              <div className="guide-mock-status-green">Hijau (Tercapai)</div>
+              <div className="guide-mock-score">{isSectionD ? 'Contoh: Penalti 0' : 'Contoh: 100%'}</div>
+              <div className="guide-mock-status-green">{isSectionD ? 'Patuh penuh' : 'Hijau (Tercapai)'}</div>
               <div className="guide-mock-sub"><span className="guide-pin">3</span> Tersimpan otomatis</div>
             </div>
           </div>
