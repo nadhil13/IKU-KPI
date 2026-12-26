@@ -344,7 +344,11 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           const evId = String(ev.id || `${ev.indicatorId}_${cleanEvList.length + 1}`);
           if (seenEvIds.has(evId)) continue;
           seenEvIds.add(evId);
-          if (ev.kind === 'link' || (!ev.fileId && !ev.dataUrl && ev.url)) {
+          const storedEv = prevEvById.get(evId);
+          const isStoredLink = Boolean(storedEv?.url)
+            && storedEv.indicatorId === ev.indicatorId
+            && String(storedEv.url) === String(ev.url || '');
+          if (!isStoredLink && (ev.kind === 'link' || (!ev.fileId && !ev.dataUrl && ev.url))) {
             const linkCheck = classifyEvidenceLink(ev.url || '', 'link', ev.fileName || '');
             if (!linkCheck.valid) {
               throw Object.assign(

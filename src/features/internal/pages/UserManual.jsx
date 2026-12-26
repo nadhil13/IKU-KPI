@@ -35,7 +35,7 @@ const EXCEL_COORD_GUIDE = [
   { col: 'H', name: 'Satuan', example: 'H3 = %', desc: 'Satuan pengukuran (%, Dokumen, Rasio, Hari, Miliar, Indeks).' },
   { col: 'I', name: 'Formula Excel', example: '=E3/E4*100', desc: 'Rumus dinamis berbasis koordinat sel Excel (khusus tampilan Admin & Desainer).' },
   { col: 'J - K', name: 'Capaian (%) & Skor', example: 'J3, K3', desc: 'Capaian >= 100% (Hijau), 90-99% (Kuning), < 90% (Merah / Perlu Evaluasi).' },
-  { col: 'L', name: 'Bukti Eviden & Catatan', example: 'L3', desc: 'Berkas PDF/PNG/JPG/WEBP maksimal 2 MB atau tautan penyimpanan HTTPS (Google Drive/OneDrive).' },
+  { col: 'L', name: 'Bukti Eviden & Catatan', example: 'L3', desc: 'Berkas PDF/PNG/JPG/WEBP maksimal 2 MB atau tautan penyimpanan HTTPS (Google Drive, OneDrive, SharePoint, Dropbox, atau itpln.ac.id).' },
 ];
 
 const ADMIN_MODULE_GUIDES = [
@@ -161,7 +161,7 @@ const UNIT_CORE_INPUT_GUIDES = [
     steps: [
       'Lampirkan bukti pendukung pada setiap indikator sebelum mengirim pengajuan (sesuai kebijakan wajib bukti).',
       'Format berkas yang diterima: PDF, PNG, JPG, dan WEBP dengan batas kapasitas maksimal 2 MB per berkas. Sistem otomatis menolak berkas melebihi 2 MB beserta peringatan batas kapasitas.',
-      'Untuk dokumen berukuran lebih dari 2 MB yang tidak memungkinkan dikompres, gunakan opsi Tautan (Link) Dokumen dengan memasukkan alamat HTTPS resmi (misalnya Google Drive, OneDrive, atau SharePoint institusi).',
+      'Untuk dokumen berukuran lebih dari 2 MB yang tidak memungkinkan dikompres, gunakan opsi Tautan (Link) Dokumen dengan memasukkan alamat HTTPS resmi (Google Drive, OneDrive, SharePoint, Dropbox, atau itpln.ac.id).',
     ],
   },
 ];
@@ -299,7 +299,7 @@ export default function UserManual() {
       ? 'Panduan khusus Auditor SPI untuk meninjau Rekapitulasi Seluruh Unit tervalidasi Admin, mencatat status pemeriksaan per indikator, mengunduh arsip ZIP eviden, serta mengelola Input Mandiri KPI SPI (PIC Utama D.6 & Co-PIC D.5).'
       : isShowingUnitWorkflowModule
         ? 'Panduan lanjutan Unit Kerja untuk mengirim pengajuan KPI ke Admin, menindaklanjuti catatan revisi hingga status Dikunci Final, menanggapi notifikasi & siaran realtime, mengekspor arsip laporan unit, serta mengelola keamanan sesi.'
-        : 'Panduan operasional pengisian KPI untuk Unit Kerja: memantau Dashboard Unit, mengisi nilai capaian sesuai PIC Utama & kolaborasi Co-PIC, serta melampirkan bukti eviden (maks. 2 MB atau tautan Google Drive/OneDrive).';
+        : 'Panduan operasional pengisian KPI untuk Unit Kerja: memantau Dashboard Unit, mengisi nilai capaian sesuai PIC Utama & kolaborasi Co-PIC, serta melampirkan bukti eviden (maks. 2 MB atau tautan Google Drive, OneDrive, SharePoint, Dropbox, atau itpln.ac.id).';
 
   return (
     <div ref={pageRef} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', paddingBottom: '2.5rem', color: '#072534' }}>
@@ -550,7 +550,7 @@ export default function UserManual() {
           <div>
             <strong style={{ fontSize: '0.86rem', display: 'block', color: '#072534' }}>Batas Unggah 2 MB &amp; Tautan Link</strong>
             <span style={{ fontSize: '0.78rem', color: '#334155', lineHeight: 1.55 }}>
-              Seluruh unggahan berkas PDF/PNG/JPG/WEBP dibatasi maksimal <strong>2 MB</strong>. Berkas yang lebih besar wajib ditautkan melalui <strong>opsi Tautan (Link) Dokumen</strong> berbasis HTTPS.
+              Seluruh unggahan berkas PDF/PNG/JPG/WEBP dibatasi maksimal <strong>2 MB</strong>. Berkas yang lebih besar wajib ditautkan melalui <strong>opsi Tautan (Link) Dokumen</strong> (Google Drive, OneDrive, SharePoint, Dropbox, atau itpln.ac.id).
             </span>
           </div>
         </div>

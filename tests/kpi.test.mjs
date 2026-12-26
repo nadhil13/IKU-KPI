@@ -2504,7 +2504,7 @@ test('Regresi Batch 15 (#2 clearUnitKpiDraft, #4a tableTemplate, #4b remapDuplic
   assert.equal(verifyEvidenceLinkLocally('https://drive.google.com/file/d/fake123/view', 'link').valid, false);
   assert.equal(verifyEvidenceLinkLocally('https://drive.google.com/file/d/aaaaaaaaaaaaaaaaaaaaaaaaaaa/view', 'link').valid, false);
   assert.equal(verifyEvidenceLinkLocally('https://drive.google.com/file/d/dummy-placeholder-1234567890123/view', 'link').valid, false);
-  assert.equal(verifyEvidenceLinkLocally('https://drive.google.com.evil.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/view', 'link').provider, 'Tautan Penyimpanan Web');
+  assert.equal(verifyEvidenceLinkLocally('https://drive.google.com.evil.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/view', 'link').valid, false);
   const goodDrive = verifyEvidenceLinkLocally('https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/view', 'link');
   assert.equal(goodDrive.valid, true);
   assert.equal(goodDrive.driveIdValid, true);

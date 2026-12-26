@@ -12,7 +12,7 @@
     "start": "node backend/src/server.js",
     "alpha": "vite build && node backend/src/server.js",
     "db:check": "node backend/src/scripts/dbCheck.js",
-    "test": "node --test tests/governance.test.mjs tests/kpi.test.mjs tests/backend.test.mjs"
+    "test": "node --test tests/governance.test.mjs tests/kpi.test.mjs tests/backend.test.mjs tests/evidenceLink.test.mjs"
   },
   "dependencies": {
     "@gsap/react": "^2.1.2",
