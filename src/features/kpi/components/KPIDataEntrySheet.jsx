@@ -1593,6 +1593,7 @@ function RowEvidenceAndNotesCell({
                 <button
                   type="button"
                   className="clean-mini-btn"
+                  style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
                   disabled={savingEvidence}
                   onClick={() => {
                     if (savingEvidence) return;
