@@ -65,6 +65,7 @@ function formatItemExcelCoord(itemExcelMeta) {
 
 const formatClock = () =>
   new Date().toLocaleTimeString('id-ID', {
+    timeZone: 'Asia/Jakarta',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
