@@ -1,646 +1,760 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, Navigate } from 'react-router-dom';
-import {
-  Bell,
-  BookOpen,
-  Calendar,
-  CheckCircle2,
-  ClipboardCheck,
-  FileSpreadsheet,
-  FileText,
-  History,
-  Layers,
-  Lock,
-  Printer,
-  Radio,
-  Settings2,
-  ShieldCheck,
-  Table2,
-  Undo2,
-  UploadCloud,
-  Users,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Printer } from 'lucide-react';
 import { useAuth } from '../../auth/hooks/useAuth';
-import HorizontalTableViewport from '../../../shared/components/HorizontalTableViewport';
-import { runArchitecturalMotion } from '../../../lib/smoothScroll';
+import { MOCK_ACCOUNTS, readMergedUsers } from '../../auth/authAccounts';
+import { KPI_SECTIONS_CONFIG } from '../../kpi/kpiTemplateConfig';
+import { getUserPicCodes } from '../../kpi/kpiSchema';
+import {
+  formatPeriodDisplayName,
+  getFormForPeriod,
+  getUnitKpiForm,
+  listKpiPeriodsWithStatus,
+  readKpiWorkflow,
+  readUnitSubmission,
+  subscribeKpiWorkflow,
+} from '../../kpi/kpiWorkflowStore';
+import { getGuideAssignments } from '../guide/guideAssignments';
+import {
+  ACHIEVEMENT_COLORS,
+  ADMIN_CYCLE_STEPS,
+  ADMIN_FAQS,
+  ADMIN_HIGH_RISK_WARNINGS,
+  ADMIN_OCCASIONAL_TASKS,
+  PIMPINAN_FAQS,
+  PIMPINAN_GUIDE_STEPS,
+  SPI_FAQS,
+  SPI_INSPECTION_STATUSES,
+  SPI_REVIEW_STEPS,
+  SUBMISSION_STATUSES,
+  UNIT_COPIC_FAQS,
+  UNIT_PRIMARY_FAQS,
+  UNIT_REVISION_STEPS,
+  buildAccountSecurityItems,
+  buildUnitPrimarySteps,
+  getUnitNextStep,
+} from '../guide/guideContent';
+import {
+  GuideAssignmentList,
+  GuideFaqList,
+  GuideLinkRow,
+  GuideStatusLegend,
+  GuideStepList,
+  GuideToc,
+  GuideVisualSnippet,
+  GuideWarningList,
+} from '../guide/GuideParts';
+import '../guide/guide.css';
 
-const EXCEL_COORD_GUIDE = [
-  { col: 'A', name: 'Nomor Indikator', example: 'A3 = 1a', desc: 'Kode urut indikator pada perspektif A, B, C, atau D (mendukung Merge/Unmerge sel).' },
-  { col: 'B', name: 'Indikator Kinerja', example: 'B3', desc: 'Pernyataan indikator KPI strategis atau operasional (mendukung Merge/Unmerge sel).' },
-  { col: 'C', name: 'Penanggung Jawab (PIC)', example: 'C3 = PPA', desc: 'PIC Utama penginput data dan Co-PIC kolaborasi (dapat disesuaikan di Desainer).' },
-  { col: 'D', name: 'Rumusan Capaian', example: 'D3, D4', desc: 'Label komponen pembilang, penyebut, atau realisasi sub-baris.' },
-  { col: 'E', name: 'Isian Realisasi', example: 'E3, E4', desc: 'Sel angka realisasi yang diacu langsung oleh rumus (misal E3/E4*100).', userDesc: 'Angka realisasi kinerja yang diisi oleh PIC unit kerja untuk perhitungan capaian otomatis.' },
-  { col: 'F', name: 'Bobot Poin', example: 'F3', desc: 'Bobot poin indikator terhadap total 100 poin institusi (atau bobot penalti pada bagian D).' },
-  { col: 'G', name: 'Target 100%', example: 'G3', desc: 'Standar target 100% capaian indikator pada periode terkait.' },
-  { col: 'H', name: 'Satuan', example: 'H3 = %', desc: 'Satuan pengukuran (%, Dokumen, Rasio, Hari, Miliar, Indeks).' },
-  { col: 'I', name: 'Formula Excel', example: '=E3/E4*100', desc: 'Rumus dinamis berbasis koordinat sel Excel (khusus tampilan Admin & Desainer).' },
-  { col: 'J - K', name: 'Capaian (%) & Skor', example: 'J3, K3', desc: 'Capaian >= 100% (Hijau), 90-99% (Kuning), < 90% (Merah / Perlu Evaluasi).' },
-  { col: 'L', name: 'Bukti Eviden & Catatan', example: 'L3', desc: 'Berkas PDF/PNG/JPG/WEBP maksimal 2 MB atau tautan penyimpanan HTTPS (Google Drive, OneDrive, SharePoint, Dropbox, atau itpln.ac.id).' },
-];
+function formatGuideDeadline(rawDate) {
+  if (!rawDate) return 'Belum ditetapkan';
+  const parsed = new Date(rawDate);
+  if (Number.isNaN(parsed.getTime())) return String(rawDate);
+  const rawStr = String(rawDate);
+  const hasClock = /T\d{2}:\d{2}/.test(rawStr);
+  return parsed.toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    ...(hasClock ? { hour: '2-digit', minute: '2-digit' } : {}),
+  });
+}
 
-const ADMIN_MODULE_GUIDES = [
-  {
-    code: 'ADM.01',
-    icon: Layers,
-    title: 'Dashboard Eksekutif KPI & Ekspor Laporan Resmi',
-    route: '/internal/admin',
-    routeLabel: 'Buka Dashboard Eksekutif',
-    steps: [
-      'Pantau skor institusi (0-100 poin), rata-rata capaian riil, progres keterisian indikator, serta sebaran status warna Hijau (>= 100%), Kuning (90-99%), dan Merah (< 90%).',
-      'Gunakan filter Periode/Tahun, filter Perspektif (A-D), dan filter Status Warna untuk membedah indikator yang perlu perhatian evaluasi.',
-      'Ekspor laporan resmi berformat Excel (.xlsx dua sheet dengan rumus SUM) atau PDF (.pdf) yang secara otomatis mencantumkan nama pencetak, tanggal cetak, dan waktu cetak di kanan bawah setiap halaman.',
-    ],
-  },
-  {
-    code: 'ADM.02',
-    icon: Table2,
-    title: 'Desainer Tabel KPI Dinamis (Multi-Periode & Merge Cell)',
-    route: '/internal/admin/governance?tab=kpi-builder',
-    routeLabel: 'Buka Desainer Tabel KPI',
-    steps: [
-      'Struktur 11 kolom utama (A s.d. K) tetap terjaga, sementara judul/label kolom dapat diubah namanya sesuai kebutuhan periode.',
-      'Tambah periode/tahun baru (misalnya 2027) dengan opsi menyalin struktur periode sebelumnya atau merancang tabel baru sepenuhnya tanpa mengubah maupun menghapus data historis tahun sebelumnya.',
-      'Kelola perspektif (tambah, ubah urutan naik/turun, atur bobot/penalti), sisipkan/duplikat/pindahkan/hapus baris indikator dan baris isian secara fleksibel, gunakan tombol Undo/Redo, serta aktifkan Merge Cell / Batal Merge Cell.',
-      'Tulis rumus ala Excel pada formula bar (mendukung SUM, AVERAGE/AVG, MIN, MAX, ROUND, IF, ABS, rentang E3:E8, dan klik langsung sel untuk menyisipkan koordinat) dengan penyesuaian koordinat otomatis saat baris berubah.',
-      'Gunakan tombol Reset Tabel (Kosongkan) untuk mengosongkan isi tabel sambil tetap menyisakan kerangka 11 kolom baku A..K dan 1 perspektif awal siap susun, atau tekan Balikkan Struktur Default untuk mengembalikan struktur resmi ITPLN (30 indikator, Perspektif A-D) kapan saja.',
-    ],
-  },
-  {
-    code: 'ADM.03',
-    icon: ClipboardCheck,
-    title: 'Pusat Review, Verifikasi Eviden, Sahkan, Batal Sahkan, & Kunci Final',
-    route: '/internal/admin/governance?tab=submissions',
-    routeLabel: 'Buka Pusat Review Admin',
-    steps: [
-      'Tinjau seluruh pengajuan unit kerja pada daftar konsolidasi dan filter berdasarkan status pengajuan.',
-      'Pratinjau dan verifikasi berkas eviden (satu per satu atau Verifikasi Semua Bukti), atau kirim catatan revisi spesifik per indikator/dokumen bila diperlukan perbaikan.',
-      'Tekan Sahkan Pengajuan agar data unit terbuka ke akun SPI, gunakan Batal Sahkan bila perlu menarik data kembali untuk revisi, atau tekan Kunci Final untuk penguncian permanen setelah pemeriksaan selesai.',
-      'Gunakan tombol Unduh Berkas Eviden untuk mengunduh satu arsip ZIP tunggal beserta MANIFEST_EVIDEN.csv.',
-    ],
-  },
-  {
-    code: 'ADM.04',
-    icon: Calendar,
-    title: 'Periode, Tenggat Pengisian, & Reset Data Periode',
-    route: '/internal/admin/governance?tab=periods',
-    routeLabel: 'Buka Periode & Tenggat',
-    steps: [
-      'Buat, edit, aktifkan, atau arsipkan siklus evaluasi tahunan. Mengaktifkan periode baru akan otomatis menyediakan distribusi formulir KPI sehingga seluruh unit langsung dapat mengisi.',
-      'Tetapkan tanggal dan jam tenggat pengisian; saat melewati tenggat, formulir unit terkunci otomatis secara realtime.',
-      'Gunakan kontrol Reset Data Periode (berkonfirmasi) khusus saat pembersihan uji coba atau inisialisasi ulang siklus.',
-    ],
-  },
-  {
-    code: 'ADM.05',
-    icon: Radio,
-    title: 'Siaran Instruksi Realtime & Panel Notifikasi Global',
-    route: '/internal/admin/governance?tab=notifications',
-    routeLabel: 'Buka Panel Notifikasi',
-    steps: [
-      'Klik tombol Siaran Realtime di bilah atas untuk mengirim pengumuman mendesak ke seluruh unit, peran tertentu, atau unit PIC spesifik, lalu pantau daftar konfirmasi baca secara langsung.',
-      'Buka Panel Notifikasi Global untuk menelusuri seluruh riwayat pengiriman unit, revisi, pengesahan, kunci final, dan konfirmasi baca siaran.',
-    ],
-  },
-  {
-    code: 'ADM.06',
-    icon: Users,
-    title: 'Manajemen Pengguna, Organisasi Unit, & Aturan Superadmin Tunggal',
-    route: '/internal/users',
-    routeLabel: 'Buka Manajemen Pengguna',
-    steps: [
-      'Kelola 4 peran resmi sistem: Admin (Superadmin Tunggal), Pimpinan / Rektorat (Rektor, WR 1, WR 2, WR 3, WR 4 berstatus Hanya Lihat), Unit Kerja KPI (PIC Utama), dan Unit SPI.',
-      'Sistem menegakkan aturan Superadmin Tunggal (maksimal 1 akun aktif) untuk mencegah bentrok data dan konfigurasi.',
-      'Akun Pimpinan langsung diarahkan ke Dashboard Eksekutif tanpa menu inputan, tanpa rincian isian/eviden, dan tanpa menu buku panduan.',
-      'Atur katalog kode PIC dan struktur organisasi pada menu Manajemen Organisasi Unit serta pantau waktu login terakhir tiap akun.',
-    ],
-  },
-  {
-    code: 'ADM.07',
-    icon: Settings2,
-    title: 'Audit Trail, Integritas Basis Data, & Kebijakan Sistem',
-    route: '/internal/admin/governance?tab=audit',
-    routeLabel: 'Buka Audit Trail',
-    steps: [
-      'Saring jejak audit berdasarkan jenis aksi, pelaku, kata kunci, maupun rentang tanggal (termasuk filter satu hari penuh) serta ekspor log ke CSV.',
-      'Jalankan Verifikasi & Checkpoint DB untuk memeriksa integritas rantai audit SHA-256 dan status penyimpanan SQLite WAL.',
-      'Pada Kebijakan Sistem, atur nama institusi, panjang minimum kata sandi, kebijakan wajib bukti saat kirim, serta aktifkan/nonaktifkan Mode Pemeliharaan (Maintenance Mode).',
-    ],
-  },
-];
+function resolveUnitLiveStatus(form, email, workflow, activePeriod) {
+  if (!email) return { key: 'NOT_STARTED', label: 'Belum Mengirim', tone: 'neutral' };
+  const cleanEmail = String(email).trim().toLowerCase();
+  const sub = form ? readUnitSubmission(form.id, cleanEmail, workflow) : null;
+  if (sub?.status === 'LOCKED') return { key: 'LOCKED', label: 'Dikunci Final', tone: 'green' };
+  if (sub?.status === 'APPROVED') return { key: 'APPROVED', label: 'Disahkan Admin', tone: 'green' };
+  if (sub?.status === 'SUBMITTED') return { key: 'SUBMITTED', label: 'Menunggu Review Admin', tone: 'navy' };
+  if (sub?.status === 'NEEDS_REVISION') return { key: 'NEEDS_REVISION', label: 'Perlu Revisi', tone: 'yellow' };
+  if (sub?.status === 'REJECTED') return { key: 'REJECTED', label: 'Ditolak', tone: 'red' };
 
-const UNIT_CORE_INPUT_GUIDES = [
-  {
-    code: 'UNT.01',
-    icon: Layers,
-    title: 'Dashboard KPI Unit',
-    route: '/internal/dashboard',
-    routeLabel: 'Buka Dashboard Unit',
-    steps: [
-      'Pantau ringkasan progres pengisian indikator tanggung jawab unit Anda, skor kontribusi sementara, serta status pengajuan terkini (Draft, Menunggu Review, Perlu Revisi, Disahkan, atau Dikunci Final).',
-      'Periksa indikator periode berjalan dan batas waktu (tenggat) agar pengiriman dilakukan sebelum lembar input terkunci.',
-    ],
-  },
-  {
-    code: 'UNT.02',
-    icon: FileText,
-    title: 'Pengisian Inputan KPI (PIC Utama & Co-PIC)',
-    route: '/internal/kpi',
-    routeLabel: 'Buka Inputan KPI',
-    steps: [
-      'Pilih periode evaluasi aktif pada bilah atas. Anda hanya dapat mengisi indikator yang menjadi tanggung jawab PIC Utama unit Anda; indikator Co-PIC bersifat kolaborasi informasional dan menampilkan capaian serta bukti resmi PIC Utama setelah disahkan Admin.',
-      'Isi angka realisasi atau tanggal kepatuhan pada kolom Isian. Nilai draf tersimpan otomatis, dan capaian (%) serta warna status (Hijau >= 100%, Kuning 90-99%, Merah < 90%) terhitung seketika.',
-      'Catatan: Kolom Formula Excel hanya ditampilkan pada sisi Admin; unit kerja cukup berfokus mengisi data realisasi yang akurat sesuai rumusan capaian.',
-    ],
-  },
-  {
-    code: 'UNT.03',
-    icon: UploadCloud,
-    title: 'Ketentuan Unggah Bukti Eviden (Maks. 2 MB) & Opsi Tautan Link',
-    route: '/internal/kpi',
-    routeLabel: 'Kelola Bukti Eviden',
-    steps: [
-      'Lampirkan bukti pendukung pada setiap indikator sebelum mengirim pengajuan (sesuai kebijakan wajib bukti).',
-      'Format berkas yang diterima: PDF, PNG, JPG, dan WEBP dengan batas kapasitas maksimal 2 MB per berkas. Sistem otomatis menolak berkas melebihi 2 MB beserta peringatan batas kapasitas.',
-      'Untuk dokumen berukuran lebih dari 2 MB yang tidak memungkinkan dikompres, gunakan opsi Tautan (Link) Dokumen dengan memasukkan alamat HTTPS resmi (Google Drive, OneDrive, SharePoint, Dropbox, atau itpln.ac.id).',
-    ],
-  },
-];
+  const isExpired = Boolean(
+    activePeriod
+    && activePeriod.status === 'Active'
+    && activePeriod.isLocked
+    && activePeriod.lockReason === 'Tenggat Waktu Berakhir',
+  );
+  if (isExpired) return { key: 'OVERDUE', label: 'Terlambat', tone: 'red' };
 
-const UNIT_WORKFLOW_GUIDES = [
-  {
-    code: 'UNT.04',
-    icon: CheckCircle2,
-    title: 'Kirim Pengajuan, Tindak Lanjut Revisi, & Status Kunci Final',
-    route: '/internal/kpi',
-    routeLabel: 'Cek Status Pengajuan',
-    steps: [
-      'Setelah seluruh indikator terisi dan bukti lengkap, tekan Submit ke Sistem Pusat. Status berubah menjadi Menunggu Review dan formulir terkunci sementara.',
-      'Apabila Admin mengirimkan catatan revisi, notifikasi muncul secara realtime dan lembar input terbuka kembali agar Anda dapat memperbaiki angka maupun mengganti bukti, lalu kirim ulang.',
-      'Setelah disahkan Admin dan berstatus Dikunci Final, data tersimpan permanen dan tidak dapat diubah lagi oleh unit.',
-    ],
-  },
-  {
-    code: 'UNT.05',
-    icon: Bell,
-    title: 'Notifikasi Realtime, Siaran Instruksi, & Profil Unit',
-    route: '/internal/profile',
-    routeLabel: 'Buka Profil Unit',
-    steps: [
-      'Setiap notifikasi baru (distribusi formulir, siaran instruksi, revisi, maupun pengesahan) tampil sebagai pop-up pojok selama sekitar 5 detik dan tetap tersimpan pada ikon lonceng kanan atas sampai ditandai dibaca.',
-      'Jika terdapat banner siaran instruksi dari Admin di bagian atas layar, baca pesannya dan tekan tombol konfirmasi baca agar tercatat resmi.',
-      'Melalui menu Profil Unit, Anda dapat memperbarui nama tampilan dan mengganti kata sandi secara mandiri (wajib mengganti sandi sementara apabila kata sandi baru saja direset Admin).',
-    ],
-  },
-  {
-    code: 'UNT.06',
-    icon: Lock,
-    title: 'Ekspor Laporan Unit, Kosongkan Draf, & Keamanan Sesi',
-    route: '/internal/profile',
-    routeLabel: 'Kelola Keamanan Sesi',
-    steps: [
-      'Unduh salinan capaian unit dalam format Excel (.xlsx) atau PDF resmi dari lembar Inputan KPI untuk arsip internal unit kerja.',
-      'Tombol Kosongkan Draf membersihkan seluruh angka draf, catatan unit, dan bukti belum terverifikasi pada sesi aktif (bukti yang sudah diverifikasi Admin tetap terlindungi).',
-      'Jika muncul peringatan sesi ganda aktif atau Anda menggunakan perangkat bersama, gunakan tombol Keluar dari Semua Sesi pada menu Profil Unit untuk memutus seluruh sesi lain secara langsung.',
-    ],
-  },
-];
-
-const UNIT_MODULE_GUIDES = [...UNIT_CORE_INPUT_GUIDES, ...UNIT_WORKFLOW_GUIDES];
-
-const SPI_EXTRA_GUIDES = [
-  {
-    code: 'SPI.01',
-    icon: ShieldCheck,
-    title: 'Dashboard Rekapitulasi Capaian & Eviden Seluruh Unit',
-    route: '/internal/spi-rekap',
-    routeLabel: 'Buka Rekapitulasi SPI',
-    steps: [
-      'Data dan bukti eviden unit lain hanya tampil setelah disahkan oleh Admin (status Disahkan / Dikunci Final).',
-      'Lakukan pratinjau dokumen eviden, tetapkan Status Pemeriksaan SPI (Belum Diperiksa, Sesuai Bukti, Perlu Klarifikasi, Temuan Audit), serta tambahkan Catatan SPI tanpa mengubah vonis status pemeriksaan secara sepihak.',
-      'Unduh seluruh eviden dalam satu arsip ZIP beserta manifest CSV, atau ekspor laporan resmi PDF dan Excel (.xlsx).',
-    ],
-  },
-  {
-    code: 'SPI.02',
-    icon: FileText,
-    title: 'Input Mandiri KPI SPI (PIC Utama & Kolaborasi Co-PIC)',
-    route: '/internal/spi-kpi',
-    routeLabel: 'Buka Input Mandiri SPI',
-    steps: [
-      'Isi capaian indikator kinerja milik unit SPI sendiri (tab Tugas PIC Utama, indikator D.6) beserta bukti dukung (maks. 2 MB per berkas atau tautan link dokumen) lalu kirim ke Admin untuk ditinjau dan disahkan.',
-      'Gunakan tab Info Kolaborasi Co-PIC (indikator D.5) untuk memantau status pengesahan, catatan, dan bukti resmi yang telah disahkan dari unit PIC Utama terkait.',
-    ],
-  },
-];
+  const draft = form ? workflow?.drafts?.[`${form.id}:${cleanEmail}`] : null;
+  const hasDraft = Boolean(
+    draft
+    && (
+      Object.values(draft.values || {}).some((val) => String(val ?? '').trim() !== '')
+      || Object.values(draft.notes || {}).some((val) => String(val ?? '').trim() !== '')
+    ),
+  );
+  if (hasDraft) return { key: 'DRAFT', label: 'Sedang Dikerjakan', tone: 'navy' };
+  return { key: 'NOT_STARTED', label: 'Belum Mengirim', tone: 'neutral' };
+}
 
 export default function UserManual() {
   const { currentUser } = useAuth();
   const pageRef = useRef(null);
-  const isAdmin = currentUser?.role === 'superadmin_prp';
-  const isSpi = currentUser?.role === 'spi';
-  const isPimpinan = currentUser?.role === 'pimpinan';
-  const [activeModule, setActiveModule] = useState(() => (isAdmin ? 'admin' : 'unit'));
+  const [dataTick, setDataTick] = useState(0);
+  const [previewEmail, setPreviewEmail] = useState('');
+  const [activeSectionId, setActiveSectionId] = useState('ringkasan');
+
+  const isActualAdmin = currentUser?.role === 'superadmin_prp';
 
   useEffect(() => {
-    if (!pageRef.current) return undefined;
-    return runArchitecturalMotion(pageRef.current, {
-      heroSelector: '.manual-hero-item',
-      revealGroups: [
-        { selector: '.manual-card', stagger: 0.05 },
-        { selector: '.manual-section', stagger: 0.055 },
-      ],
+    const bump = () => setDataTick((prev) => prev + 1);
+    const unsubWorkflow = subscribeKpiWorkflow(bump);
+    const onStorage = (event) => {
+      if (!event?.key || ['prp_kpi_distribution_v1', 'prp_periods', 'prp_users', 'prp_system_config'].includes(event.key)) {
+        bump();
+      }
+    };
+    window.addEventListener('prp-admin-updated', bump);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      unsubWorkflow();
+      window.removeEventListener('prp-admin-updated', bump);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const previewableAccounts = useMemo(() => {
+    void dataTick;
+    if (!isActualAdmin) return [];
+    const merged = readMergedUsers();
+    const source = Array.isArray(merged) && merged.length > 0 ? merged : MOCK_ACCOUNTS;
+    return source.filter((acc) => acc && acc.status !== 'Nonaktif' && acc.role !== 'superadmin_prp');
+  }, [isActualAdmin, dataTick]);
+
+  const viewedAccount = useMemo(() => {
+    if (!isActualAdmin || !previewEmail) return currentUser;
+    const match = previewableAccounts.find(
+      (acc) => String(acc.email || '').toLowerCase() === String(previewEmail).toLowerCase(),
+    );
+    return match || currentUser;
+  }, [isActualAdmin, previewEmail, previewableAccounts, currentUser]);
+
+  const isAdminPreviewingOther = Boolean(isActualAdmin && previewEmail && viewedAccount?.email !== currentUser?.email);
+
+  const guideData = useMemo(() => {
+    void dataTick;
+    const workflow = readKpiWorkflow();
+    const periods = listKpiPeriodsWithStatus(workflow);
+    const activePeriod = periods.find((p) => p.status === 'Active' || p.isOpenForInput) || periods[0] || null;
+    const activePeriodKey = activePeriod?.year || activePeriod?.id || '';
+    const activePeriodLabel = activePeriod ? formatPeriodDisplayName(activePeriod) : 'Periode aktif';
+    const deadlineText = formatGuideDeadline(
+      activePeriod?.submissionDeadline || activePeriod?.deadline || activePeriod?.end || '',
+    );
+
+    const role = viewedAccount?.role || 'kpi_only';
+    const unitForm = viewedAccount?.email ? getUnitKpiForm(viewedAccount.email, workflow, activePeriod) : null;
+    const fallbackForm = activePeriodKey ? getFormForPeriod(activePeriodKey, workflow, { fallbackToLatest: true }) : null;
+    const effectiveForm = unitForm || fallbackForm || workflow?.forms?.[workflow.forms.length - 1] || null;
+    const activeSections = effectiveForm?.sections?.length ? effectiveForm.sections : KPI_SECTIONS_CONFIG;
+
+    const assignments = getGuideAssignments(activeSections, viewedAccount);
+    const picCodes = getUserPicCodes(viewedAccount);
+    const isUnitRole = role !== 'superadmin_prp' && role !== 'spi' && role !== 'pimpinan';
+    const isCoPicOnly = isUnitRole && assignments.primary.length === 0 && assignments.collaboration.length > 0;
+
+    const liveStatus = isAdminPreviewingOther || role === 'superadmin_prp' || role === 'pimpinan' || isCoPicOnly
+      ? null
+      : resolveUnitLiveStatus(effectiveForm, viewedAccount?.email, workflow, activePeriod);
+
+    return {
+      role,
+      activePeriodLabel,
+      deadlineText,
+      assignments,
+      picCodes,
+      isUnitRole,
+      isCoPicOnly,
+      liveStatus,
+      unitDisplayName: viewedAccount?.unit || viewedAccount?.name || 'Unit Kerja',
+    };
+  }, [viewedAccount, isAdminPreviewingOther, dataTick]);
+
+  const {
+    role,
+    activePeriodLabel,
+    deadlineText,
+    assignments,
+    picCodes,
+    isCoPicOnly,
+    liveStatus,
+    unitDisplayName,
+  } = guideData;
+
+  const samplePrimaryItem = assignments.primary[0] || null;
+  const sampleCollabItem = assignments.collaboration[0] || null;
+
+  const tocItems = useMemo(() => {
+    if (role === 'superadmin_prp') {
+      return [
+        { id: 'ringkasan', label: 'Ringkasan siklus' },
+        { id: 'siklus-admin', label: 'Lima tahap satu siklus' },
+        { id: 'pekerjaan-sesekali', label: 'Pekerjaan sesekali' },
+        { id: 'status-warna', label: 'Arti status dan warna' },
+        { id: 'masalah', label: 'Ada masalah?' },
+        { id: 'akun-keamanan', label: 'Akun dan keamanan' },
+      ];
+    }
+    if (role === 'pimpinan') {
+      return [
+        { id: 'ringkasan', label: 'Ringkasan pemantauan' },
+        { id: 'cara-membaca', label: 'Cara membaca dashboard' },
+        { id: 'status-warna', label: 'Arti warna capaian' },
+        { id: 'masalah', label: 'Ada masalah?' },
+        { id: 'akun-keamanan', label: 'Akun dan keamanan' },
+      ];
+    }
+    if (role === 'spi') {
+      return [
+        { id: 'ringkasan', label: 'Ringkasan tugas SPI' },
+        { id: 'memeriksa-unit', label: 'Memeriksa unit lain' },
+        { id: 'mengisi-spi', label: 'Mengisi KPI SPI' },
+        { id: 'tugas-anda', label: 'Daftar indikator SPI' },
+        { id: 'revisi', label: 'Kalau diminta revisi' },
+        { id: 'status-warna', label: 'Arti status dan warna' },
+        { id: 'masalah', label: 'Ada masalah?' },
+        { id: 'akun-keamanan', label: 'Akun dan keamanan' },
+      ];
+    }
+    if (isCoPicOnly) {
+      return [
+        { id: 'ringkasan', label: 'Ringkasan peran Co-PIC' },
+        { id: 'tugas-anda', label: 'Indikator yang dipantau' },
+        { id: 'cara-memantau', label: 'Cara melihat hasil' },
+        { id: 'status-warna', label: 'Arti status dan warna' },
+        { id: 'masalah', label: 'Ada masalah?' },
+        { id: 'akun-keamanan', label: 'Akun dan keamanan' },
+      ];
+    }
+    return [
+      { id: 'ringkasan', label: 'Ringkasan tugas' },
+      { id: 'tugas-anda', label: 'Tugas unit Anda' },
+      { id: 'langkah-pengisian', label: 'Lima langkah pengisian' },
+      { id: 'revisi', label: 'Kalau diminta revisi' },
+      { id: 'status-warna', label: 'Arti status dan warna' },
+      { id: 'masalah', label: 'Ada masalah?' },
+      { id: 'akun-keamanan', label: 'Akun dan keamanan' },
+    ];
+  }, [role, isCoPicOnly]);
+
+  // Tandai bagian yang sedang dibaca di daftar isi desktop
+  useEffect(() => {
+    const rootEl = pageRef.current;
+    if (!rootEl) return undefined;
+    const scroller = rootEl.closest('.internal-main-scroll') || window;
+    const sectionIds = tocItems.map((item) => item.id);
+
+    const updateActive = () => {
+      const threshold = 130;
+      let current = sectionIds[0] || 'ringkasan';
+      for (const id of sectionIds) {
+        const el = rootEl.querySelector(`#${CSS.escape(id)}`);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top <= threshold) {
+          current = id;
+        }
+      }
+      setActiveSectionId(current);
+    };
+
+    updateActive();
+    scroller.addEventListener('scroll', updateActive, { passive: true });
+    return () => scroller.removeEventListener('scroll', updateActive);
+  }, [tocItems]);
+
+  // Buka seluruh <details> saat mencetak agar tidak ada jawaban yang tertutup di PDF
+  useEffect(() => {
+    let closedBeforePrint = [];
+    const onBeforePrint = () => {
+      const rootEl = pageRef.current;
+      if (!rootEl) return;
+      const detailsList = Array.from(rootEl.querySelectorAll('details'));
+      closedBeforePrint = detailsList.filter((el) => !el.open);
+      closedBeforePrint.forEach((el) => {
+        el.open = true;
+      });
+    };
+    const onAfterPrint = () => {
+      closedBeforePrint.forEach((el) => {
+        el.open = false;
+      });
+      closedBeforePrint = [];
+    };
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+  }, []);
+
+  const handlePrint = useCallback(() => {
+    const rootEl = pageRef.current;
+    const closedList = rootEl
+      ? Array.from(rootEl.querySelectorAll('details')).filter((el) => !el.open)
+      : [];
+    closedList.forEach((el) => {
+      el.open = true;
     });
-  }, [activeModule]);
+    window.print();
+    window.setTimeout(() => {
+      closedList.forEach((el) => {
+        el.open = false;
+      });
+    }, 300);
+  }, []);
 
-  // Akun Pimpinan/Rektorat tidak memerlukan panduan khusus dan diarahkan langsung ke Dashboard Eksekutif
-  if (isPimpinan) {
-    return <Navigate to="/internal/executive" replace />;
-  }
+  const handleSelectToc = useCallback((id) => {
+    const target = pageRef.current?.querySelector(`#${CSS.escape(id)}`);
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'auto', block: 'start' });
+    setActiveSectionId(id);
+  }, []);
 
-  // Semua peran non-Pimpinan memiliki 2 modul panduan terstruktur sesuai hak akses masing-masing:
-  // - Admin: Modul 1 (Panduan Pengisian KPI Unit) + Modul 2 (Panduan Tata Kelola Admin).
-  // - SPI: Modul 1 (Panduan Pengisian KPI Unit & SPI) + Modul 2 (Panduan Audit & Rekapitulasi SPI).
-  // - Unit Kerja: Modul 1 (Panduan Pengisian KPI & Eviden) + Modul 2 (Pengajuan, Revisi, Ekspor & Profil Unit).
-  const effectiveModule = isAdmin
-    ? (activeModule === 'admin' ? 'admin' : 'unit')
-    : isSpi
-      ? (activeModule === 'spi' ? 'spi' : 'unit')
-      : (activeModule === 'unit_workflow' ? 'unit_workflow' : 'unit');
-  const isShowingAdminModule = effectiveModule === 'admin';
-  const isShowingSpiModule = effectiveModule === 'spi';
-  const isShowingUnitWorkflowModule = effectiveModule === 'unit_workflow';
-  const roleLabel = isAdmin
-    ? 'Admin'
-    : isSpi
-      ? 'Satuan Pengawasan Internal (SPI)'
-      : `Unit Kerja (${(currentUser?.picCodes || []).join(', ') || currentUser?.unit || 'PIC'})`;
+  const nextStepInfo = useMemo(() => {
+    if (role === 'superadmin_prp') {
+      return {
+        summary: 'Ikuti lima tahap siklus di bawah untuk membuka periode, memantau kiriman unit, mengesahkan data ke SPI, hingga mengunci final.',
+        ctaLabel: 'Buka Pusat Review & Pengesahan',
+        ctaTo: '/internal/admin/governance?tab=submissions',
+      };
+    }
+    if (role === 'pimpinan') {
+      return {
+        summary: 'Pantau skor institusi, keterisian indikator, serta sebaran warna Hijau, Kuning, dan Merah dari Dashboard Eksekutif KPI.',
+        ctaLabel: 'Buka Dashboard Eksekutif KPI',
+        ctaTo: '/internal/executive',
+      };
+    }
+    if (role === 'spi') {
+      if (isAdminPreviewingOther) {
+        return {
+          summary: 'SPI memiliki dua tugas: memeriksa bukti unit yang sudah disahkan Admin, dan mengisi indikator mandiri SPI.',
+          ctaLabel: 'Buka Dashboard Rekapitulasi',
+          ctaTo: '/internal/spi-rekap',
+        };
+      }
+      return getUnitNextStep({
+        statusKey: liveStatus?.key || 'NOT_STARTED',
+        primaryItems: assignments.primary,
+        isCoPicOnly: false,
+        isSpi: true,
+      });
+    }
+    if (isCoPicOnly) {
+      return getUnitNextStep({
+        statusKey: 'COPIC_ONLY',
+        primaryItems: [],
+        isCoPicOnly: true,
+        isSpi: false,
+      });
+    }
+    return getUnitNextStep({
+      statusKey: isAdminPreviewingOther ? 'NOT_STARTED' : (liveStatus?.key || 'NOT_STARTED'),
+      primaryItems: assignments.primary,
+      isCoPicOnly: false,
+      isSpi: false,
+    });
+  }, [role, isAdminPreviewingOther, liveStatus?.key, assignments.primary, isCoPicOnly]);
 
-  const activeGuides = isShowingAdminModule
-    ? ADMIN_MODULE_GUIDES
-    : isShowingSpiModule
-      ? SPI_EXTRA_GUIDES
-      : isShowingUnitWorkflowModule
-        ? UNIT_WORKFLOW_GUIDES
-        : (isAdmin || isSpi ? UNIT_MODULE_GUIDES : UNIT_CORE_INPUT_GUIDES);
+  const pageTitle = useMemo(() => {
+    if (role === 'superadmin_prp') return 'Buku Panduan Admin';
+    if (role === 'pimpinan') return `Buku Panduan Pimpinan (${viewedAccount?.shortName || viewedAccount?.name || 'Rektorat'})`;
+    if (role === 'spi') return 'Buku Panduan Unit SPI';
+    return `Buku Panduan ${unitDisplayName}`;
+  }, [role, viewedAccount?.shortName, viewedAccount?.name, unitDisplayName]);
 
-  const moduleHeading = isShowingAdminModule
-    ? 'Modul 2: Panduan Tata Kelola Admin (Seluruh Menu)'
-    : isShowingSpiModule
-      ? 'Modul 2: Panduan Audit & Rekapitulasi SPI'
-      : isShowingUnitWorkflowModule
-        ? 'Modul 2: Pengajuan, Revisi, Ekspor & Keamanan Unit'
-        : (isAdmin || isSpi
-          ? 'Modul 1: Panduan Pengisian KPI Unit Kerja'
-          : 'Modul 1: Panduan Pengisian KPI & Eviden Unit Kerja');
+  const unitSteps = useMemo(
+    () => buildUnitPrimarySteps(samplePrimaryItem, { isSpi: role === 'spi' }),
+    [samplePrimaryItem, role],
+  );
 
-  const moduleDescription = isShowingAdminModule
-    ? 'Panduan lengkap seluruh menu tata kelola sistem PERFORMA ITPLN bagi Admin, mulai dari Dashboard Eksekutif, Desainer Tabel Dinamis multi-periode, Pusat Review & Pengesahan, Siaran Realtime, Manajemen Pengguna & Superadmin Tunggal, hingga Audit Trail.'
-    : isShowingSpiModule
-      ? 'Panduan khusus Auditor SPI untuk meninjau Rekapitulasi Seluruh Unit tervalidasi Admin, mencatat status pemeriksaan per indikator, mengunduh arsip ZIP eviden, serta mengelola Input Mandiri KPI SPI (PIC Utama D.6 & Co-PIC D.5).'
-      : isShowingUnitWorkflowModule
-        ? 'Panduan lanjutan Unit Kerja untuk mengirim pengajuan KPI ke Admin, menindaklanjuti catatan revisi hingga status Dikunci Final, menanggapi notifikasi & siaran realtime, mengekspor arsip laporan unit, serta mengelola keamanan sesi.'
-        : 'Panduan operasional pengisian KPI untuk Unit Kerja: memantau Dashboard Unit, mengisi nilai capaian sesuai PIC Utama & kolaborasi Co-PIC, serta melampirkan bukti eviden (maks. 2 MB atau tautan Google Drive, OneDrive, SharePoint, Dropbox, atau itpln.ac.id).';
+  const securityItems = useMemo(() => buildAccountSecurityItems(role), [role]);
 
   return (
-    <div ref={pageRef} style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', paddingBottom: '2.5rem', color: '#072534' }}>
-      <header
-        style={{
-          paddingBottom: '1.25rem',
-          borderBottom: '2px solid #094E68',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'flex-end',
-          flexWrap: 'wrap',
-          gap: '1rem',
-        }}
-      >
-        <div className="manual-hero-item">
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-              fontFamily: 'var(--ent-mono)',
-              fontSize: '0.68rem',
-              fontWeight: 800,
-              color: '#0E7480',
-              letterSpacing: '0.08em',
-              textTransform: 'uppercase',
-            }}
-          >
-            <BookOpen size={14} />
-            <span>PANDUAN PENGGUNAAN (2 MODUL) · {roleLabel}</span>
+    <div ref={pageRef} className="guide-page">
+      {isActualAdmin && (
+        <div className="guide-admin-switcher guide-print-hide">
+          <div className="guide-admin-switcher-row">
+            <label htmlFor="guide-view-as-select" className="guide-admin-switcher-label">
+              Lihat panduan sebagai
+            </label>
+            <select
+              id="guide-view-as-select"
+              className="guide-admin-select"
+              value={previewEmail}
+              onChange={(event) => setPreviewEmail(event.target.value)}
+            >
+              <option value="">Admin (Panduan Anda)</option>
+              {previewableAccounts.map((acc) => {
+                const tag = acc.role === 'pimpinan'
+                  ? `Pimpinan - ${acc.shortName || acc.name}`
+                  : acc.role === 'spi'
+                    ? 'SPI'
+                    : (acc.picCodes?.[0] || acc.shortName || 'Unit');
+                return (
+                  <option key={acc.email} value={acc.email}>
+                    {tag} ({acc.unit || acc.name})
+                  </option>
+                );
+              })}
+            </select>
           </div>
-          <h1
-            style={{
-              margin: '0.35rem 0 0',
-              fontFamily: 'Outfit, sans-serif',
-              fontSize: 'clamp(1.65rem, 3vw, 2.35rem)',
-              fontWeight: 800,
-              letterSpacing: '-0.03em',
-              color: '#072534',
-            }}
-          >
-            {moduleHeading}
-          </h1>
-          <p style={{ margin: '0.55rem 0 0', fontSize: '0.88rem', color: '#334155', maxWidth: '760px', lineHeight: 1.6 }}>
-            {moduleDescription}
-          </p>
-        </div>
-
-        <div className="manual-hero-item" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          {isAdmin ? (
-            <>
-              <Link to="/internal/admin/governance?tab=kpi-builder" className="ent-btn" style={{ minHeight: '44px', textDecoration: 'none' }}>
-                <Table2 size={15} />
-                <span>Desainer Tabel KPI</span>
-              </Link>
-              <Link to="/internal/admin/governance?tab=submissions" className="ent-btn ent-btn-primary" style={{ minHeight: '44px', textDecoration: 'none' }}>
-                <ShieldCheck size={15} />
-                <span>Pusat Review Admin</span>
-              </Link>
-            </>
-          ) : isSpi ? (
-            <>
-              <Link to="/internal/spi-kpi" className="ent-btn ent-btn-primary" style={{ minHeight: '44px', textDecoration: 'none' }}>
-                <FileText size={15} />
-                <span>Input Mandiri KPI SPI</span>
-              </Link>
-              <Link to="/internal/spi-rekap" className="ent-btn" style={{ minHeight: '44px', textDecoration: 'none' }}>
-                <Layers size={15} />
-                <span>Rekapitulasi Seluruh Unit</span>
-              </Link>
-            </>
-          ) : (
-            <>
-              <Link to="/internal/kpi" className="ent-btn ent-btn-primary" style={{ minHeight: '44px', textDecoration: 'none' }}>
-                <FileText size={15} />
-                <span>Mulai Inputan KPI</span>
-              </Link>
-              <Link to="/internal/dashboard" className="ent-btn" style={{ minHeight: '44px', textDecoration: 'none' }}>
-                <Layers size={15} />
-                <span>Dashboard KPI Unit</span>
-              </Link>
-            </>
+          {isAdminPreviewingOther && (
+            <p className="guide-preview-notice" role="status">
+              <span>
+                Anda sedang melihat contoh panduan untuk {unitDisplayName}. Status pengajuan asli unit tidak ditampilkan dan akun Anda tetap Admin.
+              </span>
+              <button
+                type="button"
+                className="guide-btn-secondary"
+                onClick={() => setPreviewEmail('')}
+              >
+                Kembali ke panduan Admin
+              </button>
+            </p>
           )}
         </div>
-      </header>
+      )}
 
-      {/* Switcher Modul Panduan: Modul 1 (Pengisian KPI Unit) tampil untuk semua peran non-Pimpinan */}
-      <section
-        aria-label="Pemilih Modul Panduan Penggunaan"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '0.85rem',
-          padding: '0.9rem 1.1rem',
-          borderRadius: '8px',
-          background: '#F7FAFB',
-          border: '1px solid #CBD5E1',
-        }}
-      >
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }} role="tablist" aria-label="Modul Panduan">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={effectiveModule === 'unit'}
-            onClick={() => setActiveModule('unit')}
-            className={effectiveModule === 'unit' ? 'ent-btn ent-btn-primary' : 'ent-btn'}
-            style={{ minHeight: '44px' }}
-          >
-            <FileText size={15} />
-            <span>{isAdmin || isSpi ? 'Modul 1: Panduan Pengisian KPI (Unit Kerja)' : 'Modul 1: Panduan Pengisian KPI & Eviden'}</span>
-          </button>
-          {!isAdmin && !isSpi && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isShowingUnitWorkflowModule}
-              onClick={() => setActiveModule('unit_workflow')}
-              className={isShowingUnitWorkflowModule ? 'ent-btn ent-btn-primary' : 'ent-btn'}
-              style={{ minHeight: '44px' }}
-            >
-              <CheckCircle2 size={15} />
-              <span>Modul 2: Pengajuan, Revisi, Ekspor &amp; Profil</span>
-            </button>
-          )}
-          {isAdmin && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isShowingAdminModule}
-              onClick={() => setActiveModule('admin')}
-              className={isShowingAdminModule ? 'ent-btn ent-btn-primary' : 'ent-btn'}
-              style={{ minHeight: '44px' }}
-            >
-              <ShieldCheck size={15} />
-              <span>Modul 2: Panduan Admin (Seluruh Menu)</span>
-            </button>
-          )}
-          {isSpi && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isShowingSpiModule}
-              onClick={() => setActiveModule('spi')}
-              className={isShowingSpiModule ? 'ent-btn ent-btn-primary' : 'ent-btn'}
-              style={{ minHeight: '44px' }}
-            >
-              <ShieldCheck size={15} />
-              <span>Modul 2: Panduan Audit &amp; Rekap SPI</span>
-            </button>
-          )}
-        </div>
-        <span style={{ fontSize: '0.75rem', color: '#475569', fontWeight: 600 }}>
-          Catatan: Akun Pimpinan / Rektorat (R, WR 1-4) diarahkan langsung ke Dashboard Eksekutif (view-only).
-        </span>
-      </section>
+      <div className="guide-shell">
+        <GuideToc
+          items={tocItems}
+          activeId={activeSectionId}
+          onSelect={handleSelectToc}
+          onPrint={handlePrint}
+        />
 
-      {/* Daftar Panduan Per Menu sesuai Modul Aktif */}
-      <section
-        aria-label={isShowingAdminModule ? 'Daftar Panduan Menu Admin' : isShowingSpiModule ? 'Daftar Panduan Audit SPI' : 'Daftar Panduan Pengisian KPI Unit Kerja'}
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))',
-          gap: '1rem',
-        }}
-      >
-        {activeGuides.map((mod) => {
-          const IconComp = mod.icon || BookOpen;
-          return (
-            <article
-              key={mod.code}
-              className="manual-card"
-              style={{
-                padding: '1.2rem',
-                borderRadius: '8px',
-                border: '1px solid #CBD5E1',
-                background: '#FFFFFF',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                gap: '0.8rem',
-              }}
-            >
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-                  <span style={{ fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', fontWeight: 800, color: '#0E7480' }}>
-                    {mod.code}
-                  </span>
-                  <IconComp size={16} color="#094E68" aria-hidden="true" />
-                </div>
-                <h2 style={{ margin: 0, fontFamily: 'Outfit, sans-serif', fontSize: '1.02rem', fontWeight: 800, color: '#072534' }}>
-                  {mod.title}
-                </h2>
-                <ol style={{ margin: 0, paddingLeft: '1.15rem', fontSize: '0.8rem', color: '#334155', lineHeight: 1.6, display: 'grid', gap: '0.35rem' }}>
-                  {mod.steps.map((step, idx) => (
-                    <li key={idx}>{step}</li>
-                  ))}
-                </ol>
+        <article className="guide-main">
+          {/* Pembuka */}
+          <header id="ringkasan" className="guide-opening">
+            <h1 className="guide-h1">{pageTitle}</h1>
+
+            {isCoPicOnly && (
+              <p className="guide-lead">
+                Unit Anda tidak perlu mengisi angka KPI pada periode ini.
+              </p>
+            )}
+
+            {role === 'pimpinan' && (
+              <p className="guide-lead">
+                Akun Pimpinan disiapkan khusus untuk memantau skor institusi, progres keterisian indikator, dan warna status capaian tanpa menu pengisian angka.
+              </p>
+            )}
+
+            {role === 'spi' && (
+              <p className="guide-lead">
+                Unit SPI menjalankan dua pekerjaan terpisah: memeriksa bukti unit lain yang sudah disahkan Admin, serta mengisi indikator kinerja milik SPI sendiri.
+              </p>
+            )}
+
+            {role === 'superadmin_prp' && (
+              <p className="guide-lead">
+                Admin mengelola satu siklus penuh KPI dari menyiapkan periode dan tabel, memeriksa serta mengesahkan kiriman unit, sampai mengunci final dan mencetak laporan akhir.
+              </p>
+            )}
+
+            <dl className="guide-meta-strip">
+              <div className="guide-meta-item">
+                <dt>{role === 'pimpinan' ? 'Jabatan' : role === 'superadmin_prp' ? 'Peran' : 'Unit dan Kode PIC'}</dt>
+                <dd>
+                  {role === 'superadmin_prp'
+                    ? 'Admin Sistem KPI'
+                    : role === 'pimpinan'
+                      ? (viewedAccount?.name || 'Pimpinan')
+                      : (() => {
+                          const missingCodes = picCodes.filter(
+                            (code) => !unitDisplayName.toLowerCase().includes(`(${String(code).toLowerCase()})`),
+                          );
+                          return missingCodes.length
+                            ? `${unitDisplayName} (${missingCodes.join(', ')})`
+                            : unitDisplayName;
+                        })()}
+                </dd>
               </div>
-              {mod.route && (
-                <div style={{ paddingTop: '0.5rem', borderTop: '1px solid #EDF3F6' }}>
-                  <Link
-                    to={mod.route}
-                    style={{
-                      fontFamily: 'var(--ent-mono)',
-                      fontSize: '0.72rem',
-                      fontWeight: 800,
-                      color: '#094E68',
-                      textDecoration: 'none',
-                    }}
-                  >
-                    {mod.routeLabel} &rarr;
-                  </Link>
+              <div className="guide-meta-item">
+                <dt>Periode aktif</dt>
+                <dd>{activePeriodLabel}</dd>
+              </div>
+              {role !== 'pimpinan' && (
+                <div className="guide-meta-item">
+                  <dt>Tenggat pengisian</dt>
+                  <dd>{deadlineText}</dd>
                 </div>
               )}
-            </article>
-          );
-        })}
-      </section>
+              {liveStatus && (
+                <div className="guide-meta-item">
+                  <dt>Status saat ini</dt>
+                  <dd>
+                    <span className={`guide-tone guide-tone-${liveStatus.tone}`}>
+                      {liveStatus.label}
+                    </span>
+                  </dd>
+                </div>
+              )}
+            </dl>
 
-      {/* Standar Utama Evaluasi & Keamanan */}
-      <section
-        className="manual-section"
-        aria-label="Standar Evaluasi Capaian dan Eviden"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))',
-          gap: '1rem',
-          padding: '1.2rem',
-          borderRadius: '8px',
-          background: '#F7FAFB',
-          border: '1px solid #D8E4EA',
-        }}
-      >
-        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start' }}>
-          <CheckCircle2 size={18} color="#166534" style={{ flexShrink: 0, marginTop: '2px' }} />
-          <div>
-            <strong style={{ fontSize: '0.86rem', display: 'block', color: '#072534' }}>Standar Target 100% &amp; Status Warna</strong>
-            <span style={{ fontSize: '0.78rem', color: '#334155', lineHeight: 1.55 }}>
-              Capaian <strong>&gt;= 100%</strong> berstatus <strong>Hijau (Tercapai)</strong>, <strong>90% - 99%</strong> berstatus <strong>Kuning (Perhatian)</strong>, dan <strong>&lt; 90%</strong> berstatus <strong>Merah (Di Bawah Target / Perlu Evaluasi)</strong>.
-            </span>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start' }}>
-          <UploadCloud size={18} color="#094E68" style={{ flexShrink: 0, marginTop: '2px' }} />
-          <div>
-            <strong style={{ fontSize: '0.86rem', display: 'block', color: '#072534' }}>Batas Unggah 2 MB &amp; Tautan Link</strong>
-            <span style={{ fontSize: '0.78rem', color: '#334155', lineHeight: 1.55 }}>
-              Seluruh unggahan berkas PDF/PNG/JPG/WEBP dibatasi maksimal <strong>2 MB</strong>. Berkas yang lebih besar wajib ditautkan melalui <strong>opsi Tautan (Link) Dokumen</strong> (Google Drive, OneDrive, SharePoint, Dropbox, atau itpln.ac.id).
-            </span>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start' }}>
-          <Undo2 size={18} color="#B91C1C" style={{ flexShrink: 0, marginTop: '2px' }} />
-          <div>
-            <strong style={{ fontSize: '0.86rem', display: 'block', color: '#072534' }}>Pengesahan, Batal Sahkan, &amp; Isolasi SPI</strong>
-            <span style={{ fontSize: '0.78rem', color: '#334155', lineHeight: 1.55 }}>
-              Data unit hanya terlihat oleh SPI setelah disahkan Admin. Tombol <strong>Batal Sahkan</strong> menarik kembali data untuk revisi sebelum berstatus <strong>Dikunci Final</strong>.
-            </span>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start' }}>
-          <Lock size={18} color="#094E68" style={{ flexShrink: 0, marginTop: '2px' }} />
-          <div>
-            <strong style={{ fontSize: '0.86rem', display: 'block', color: '#072534' }}>Keamanan Sesi &amp; Jejak Cetak Resmi</strong>
-            <span style={{ fontSize: '0.78rem', color: '#334155', lineHeight: 1.55 }}>
-              Sesi per tab terisolasi aman dengan deteksi sesi ganda realtime. Dokumen cetak PDF resmi mencantumkan identitas pencetak, tanggal, dan waktu cetak pada kanan bawah setiap halaman.
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* Tabel Referensi Kolom sesuai Modul */}
-      <section className="gov-table manual-section" aria-label="Referensi Struktur Kolom Lembar KPI">
-        <div className="gov-table-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-          <div>
-            <h2>{isShowingAdminModule ? 'Referensi Koordinat Kolom & Baris Excel (A s.d. L)' : 'Panduan Struktur Kolom Lembar Evaluasi KPI Unit'}</h2>
-            <span>
-              {isShowingAdminModule
-                ? 'Struktur 11 kolom A..K pada Desainer Tabel KPI (nama judul kolom dapat disesuaikan per periode, mendukung Merge/Unmerge sel & rumus dinamis)'
-                : 'Ringkasan fungsi setiap kolom yang tampil pada lembar input capaian KPI unit kerja dan pelaporan eviden'}
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap', fontSize: '0.73rem', fontWeight: 800, color: '#094E68', fontFamily: 'var(--ent-mono)' }}>
-            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }}>
-              <FileSpreadsheet size={14} aria-hidden="true" /> EXCEL (.XLSX)
-            </strong>
-            <span aria-hidden="true" style={{ color: '#64748B' }}>·</span>
-            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }}>
-              <Printer size={14} aria-hidden="true" /> PDF RESMI (.PDF)
-            </strong>
-            {isShowingAdminModule && (
-              <>
-                <span aria-hidden="true" style={{ color: '#64748B' }}>·</span>
-                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem' }}>
-                  <History size={14} aria-hidden="true" /> MULTI-PERIODE
-                </strong>
-              </>
-            )}
-          </div>
-        </div>
-
-        <HorizontalTableViewport panLabel={isShowingAdminModule ? 'Geser tabel referensi koordinat kolom Excel' : 'Geser tabel panduan struktur kolom lembar evaluasi KPI'}>
-          <table style={{ width: '100%', minWidth: isShowingAdminModule ? '640px' : '520px', borderCollapse: 'collapse', fontSize: '0.77rem' }}>
-            <thead>
-              <tr style={{ background: '#EDF3F6', borderBottom: '1px solid #64748B', textAlign: 'left', color: '#072534' }}>
-                <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', width: isShowingAdminModule ? '90px' : '64px' }}>{isShowingAdminModule ? 'KOLOM' : 'NO'}</th>
-                <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', width: '210px' }}>NAMA KOLOM TABEL</th>
-                {isShowingAdminModule && (
-                  <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem', width: '160px' }}>CONTOH KOORDINAT</th>
+            <div className="guide-next-box">
+              <p className="guide-next-text">{nextStepInfo.summary}</p>
+              <div className="guide-action-row guide-print-hide">
+                {!isAdminPreviewingOther && (
+                  <Link to={nextStepInfo.ctaTo} className="guide-btn-primary">
+                    {nextStepInfo.ctaLabel}
+                  </Link>
                 )}
-                <th style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.66rem' }}>{isShowingAdminModule ? 'FUNGSI DALAM RUMUS & LAPORAN' : 'FUNGSI KOLOM'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {EXCEL_COORD_GUIDE.filter((row) => isShowingAdminModule || row.col !== 'I').map((row, idx) => (
-                <tr key={row.col} style={{ borderTop: '1px solid #D8E4EA', background: '#FFFFFF' }}>
-                  <td style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontWeight: 800, color: '#094E68' }}>
-                    {isShowingAdminModule ? `[${row.col}]` : `${idx + 1}`}
-                  </td>
-                  <td style={{ padding: '0.65rem 0.9rem', fontWeight: 700, color: '#072534' }}>
-                    {row.name}
-                  </td>
-                  {isShowingAdminModule && (
-                    <td style={{ padding: '0.65rem 0.9rem', fontFamily: 'var(--ent-mono)', fontSize: '0.73rem', color: '#0E7480', fontWeight: 700 }}>
-                      {row.example}
-                    </td>
-                  )}
-                  <td style={{ padding: '0.65rem 0.9rem', color: '#334155', lineHeight: 1.45 }}>
-                    {isShowingAdminModule ? row.desc : (row.userDesc || row.desc)}
-                  </td>
-                </tr>
+                <button type="button" className="guide-btn-secondary" onClick={handlePrint}>
+                  <Printer size={16} aria-hidden="true" />
+                  <span>Cetak panduan</span>
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* KONTEN KHUSUS: UNIT PIC UTAMA */}
+          {role !== 'superadmin_prp' && role !== 'spi' && role !== 'pimpinan' && !isCoPicOnly && (
+            <>
+              <section id="tugas-anda" className="guide-section guide-section-first">
+                <h2 className="guide-h2">Tugas unit Anda</h2>
+                <p className="guide-body-text">
+                  Daftar berikut diambil langsung dari formulir KPI periode aktif. Hanya PIC Utama yang mengisi angka dan melampirkan bukti; Co-PIC hanya memantau hasilnya.
+                </p>
+                <GuideAssignmentList
+                  primary={assignments.primary}
+                  collaboration={assignments.collaboration}
+                />
+              </section>
+
+              <section id="langkah-pengisian" className="guide-section">
+                <h2 className="guide-h2">Lima langkah mengisi dan mengirim KPI</h2>
+                <GuideStepList
+                  steps={unitSteps}
+                  sampleItem={samplePrimaryItem}
+                  unitLabel={unitDisplayName}
+                />
+              </section>
+
+              <section id="revisi" className="guide-section">
+                <h2 className="guide-h2">Kalau diminta revisi</h2>
+                <p className="guide-body-text">
+                  Jika ada angka yang belum cocok atau bukti yang kurang jelas, Admin akan mengembalikan pengajuan ke status Perlu Revisi.
+                </p>
+                <ol className="guide-plain-list">
+                  {UNIT_REVISION_STEPS.map((line, idx) => (
+                    <li key={idx}>{line}</li>
+                  ))}
+                </ol>
+                {!isAdminPreviewingOther && (
+                  <GuideLinkRow to="/internal/kpi" label="Buka Inputan KPI untuk memeriksa catatan revisi" />
+                )}
+              </section>
+
+              <section id="status-warna" className="guide-section">
+                <h2 className="guide-h2">Arti status dan warna</h2>
+                <GuideStatusLegend statuses={SUBMISSION_STATUSES} colors={ACHIEVEMENT_COLORS} />
+              </section>
+
+              <section id="masalah" className="guide-section">
+                <h2 className="guide-h2">Ada masalah?</h2>
+                <GuideFaqList items={UNIT_PRIMARY_FAQS} />
+              </section>
+            </>
+          )}
+
+          {/* KONTEN KHUSUS: UNIT HANYA CO-PIC */}
+          {isCoPicOnly && (
+            <>
+              <section id="tugas-anda" className="guide-section guide-section-first">
+                <h2 className="guide-h2">
+                  Indikator yang dipantau unit Anda ({assignments.collaboration.length} indikator)
+                </h2>
+                <GuideAssignmentList
+                  primary={[]}
+                  collaboration={assignments.collaboration}
+                  isCoPicOnly
+                />
+              </section>
+
+              <section id="cara-memantau" className="guide-section">
+                <h2 className="guide-h2">Cara melihat hasil capaian</h2>
+                <p className="guide-body-text">
+                  Buka Dashboard KPI Unit untuk melihat ringkasan status pengesahan dari unit PIC Utama. Anda juga dapat membuka Inputan KPI pada tab Info Kolaborasi Co-PIC untuk melihat angka capaian, catatan resmi, serta bukti pendukung setelah pengajuan PIC Utama disahkan Admin.
+                </p>
+                <GuideVisualSnippet
+                  type="copic-monitor"
+                  sampleItem={sampleCollabItem}
+                  unitLabel={unitDisplayName}
+                />
+                {!isAdminPreviewingOther && (
+                  <GuideLinkRow to="/internal/dashboard" label="Buka Dashboard KPI Unit" />
+                )}
+              </section>
+
+              <section id="status-warna" className="guide-section">
+                <h2 className="guide-h2">Arti status dan warna</h2>
+                <GuideStatusLegend statuses={SUBMISSION_STATUSES} colors={ACHIEVEMENT_COLORS} />
+              </section>
+
+              <section id="masalah" className="guide-section">
+                <h2 className="guide-h2">Ada masalah?</h2>
+                <GuideFaqList items={UNIT_COPIC_FAQS} />
+              </section>
+            </>
+          )}
+
+          {/* KONTEN KHUSUS: SPI */}
+          {role === 'spi' && (
+            <>
+              <section id="memeriksa-unit" className="guide-section guide-section-first">
+                <h2 className="guide-h2">Jalur 1: Memeriksa unit lain</h2>
+                <p className="guide-body-text">
+                  Buka Dashboard Rekapitulasi untuk memeriksa capaian dan bukti unit kerja lain. Data dan berkas unit baru terlihat di halaman ini setelah disahkan oleh Admin (status Disahkan Admin atau Dikunci Final).
+                </p>
+                <GuideStepList steps={SPI_REVIEW_STEPS} isSpi />
+                {!isAdminPreviewingOther && (
+                  <GuideLinkRow to="/internal/spi-rekap" label="Buka Dashboard Rekapitulasi" />
+                )}
+              </section>
+
+              <section id="mengisi-spi" className="guide-section">
+                <h2 className="guide-h2">Jalur 2: Mengisi KPI milik SPI</h2>
+                <p className="guide-body-text">
+                  Selain memeriksa unit lain, SPI mengisi indikator kinerja milik unit SPI sendiri melalui menu Input Mandiri KPI SPI. Alur pengisiannya sama seperti unit kerja: isi angka, lampirkan bukti, lalu tekan Submit ke Sistem Pusat.
+                </p>
+                <GuideStepList
+                  steps={unitSteps}
+                  sampleItem={samplePrimaryItem}
+                  unitLabel={unitDisplayName}
+                  isSpi
+                />
+                {!isAdminPreviewingOther && (
+                  <GuideLinkRow to="/internal/spi-kpi" label="Buka Input Mandiri KPI SPI" />
+                )}
+              </section>
+
+              <section id="tugas-anda" className="guide-section">
+                <h2 className="guide-h2">Daftar indikator SPI</h2>
+                <GuideAssignmentList
+                  primary={assignments.primary}
+                  collaboration={assignments.collaboration}
+                  isSpi
+                />
+              </section>
+
+              <section id="revisi" className="guide-section">
+                <h2 className="guide-h2">Kalau pengajuan SPI diminta revisi</h2>
+                <p className="guide-body-text">
+                  Jika Admin meminta revisi pada Input Mandiri KPI SPI, perbaiki datanya dengan urutan berikut:
+                </p>
+                <ol className="guide-plain-list">
+                  {UNIT_REVISION_STEPS.map((line, idx) => (
+                    <li key={idx}>{line.replace('Inputan KPI', 'Input Mandiri KPI SPI')}</li>
+                  ))}
+                </ol>
+              </section>
+
+              <section id="status-warna" className="guide-section">
+                <h2 className="guide-h2">Arti status dan warna</h2>
+                <GuideStatusLegend
+                  statuses={SPI_INSPECTION_STATUSES}
+                  colors={ACHIEVEMENT_COLORS}
+                  statusHeading="Status pemeriksaan SPI"
+                />
+              </section>
+
+              <section id="masalah" className="guide-section">
+                <h2 className="guide-h2">Ada masalah?</h2>
+                <GuideFaqList items={SPI_FAQS} />
+              </section>
+            </>
+          )}
+
+          {/* KONTEN KHUSUS: ADMIN */}
+          {role === 'superadmin_prp' && (
+            <>
+              <section id="siklus-admin" className="guide-section guide-section-first">
+                <h2 className="guide-h2">Lima tahap mengelola satu siklus KPI</h2>
+                <GuideStepList steps={ADMIN_CYCLE_STEPS} />
+              </section>
+
+              <section id="pekerjaan-sesekali" className="guide-section">
+                <h2 className="guide-h2">Pekerjaan sesekali</h2>
+                <div className="guide-topic-list">
+                  {ADMIN_OCCASIONAL_TASKS.map((topic) => (
+                    <div className="guide-topic-item" key={topic.title}>
+                      <h3 className="guide-topic-title">{topic.title}</h3>
+                      <p className="guide-body-text">{topic.body}</p>
+                      <GuideLinkRow to={topic.route} label={topic.routeLabel} />
+                    </div>
+                  ))}
+                </div>
+                <GuideWarningList items={ADMIN_HIGH_RISK_WARNINGS} />
+              </section>
+
+              <section id="status-warna" className="guide-section">
+                <h2 className="guide-h2">Arti status dan warna</h2>
+                <GuideStatusLegend statuses={SUBMISSION_STATUSES} colors={ACHIEVEMENT_COLORS} />
+              </section>
+
+              <section id="masalah" className="guide-section">
+                <h2 className="guide-h2">Ada masalah?</h2>
+                <GuideFaqList items={ADMIN_FAQS} />
+              </section>
+            </>
+          )}
+
+          {/* KONTEN KHUSUS: PIMPINAN */}
+          {role === 'pimpinan' && (
+            <>
+              <section id="cara-membaca" className="guide-section guide-section-first">
+                <h2 className="guide-h2">Cara membaca Dashboard Eksekutif KPI</h2>
+                <p className="guide-body-text">
+                  Skor institusi dihitung dari total capaian Bagian A, B, dan C (maksimal 100 poin) dikurangi penalti kepatuhan Bagian D (penalti 0 berarti patuh penuh). Skor bersifat sementara selama masih ada pengajuan unit yang belum disahkan Admin.
+                </p>
+                <GuideStepList steps={PIMPINAN_GUIDE_STEPS} />
+              </section>
+
+              <section id="status-warna" className="guide-section">
+                <h2 className="guide-h2">Arti warna capaian</h2>
+                <GuideStatusLegend statuses={[]} colors={ACHIEVEMENT_COLORS} />
+              </section>
+
+              <section id="masalah" className="guide-section">
+                <h2 className="guide-h2">Ada masalah?</h2>
+                <GuideFaqList items={PIMPINAN_FAQS} />
+              </section>
+            </>
+          )}
+
+          {/* BAGIAN BERSAMA: AKUN DAN KEAMANAN */}
+          <section id="akun-keamanan" className="guide-section">
+            <h2 className="guide-h2">Akun dan keamanan</h2>
+            <div className="guide-topic-list">
+              {securityItems.map((item) => (
+                <div className="guide-topic-item" key={item.title}>
+                  <h3 className="guide-topic-title">{item.title}</h3>
+                  <p className="guide-body-text">{item.body}</p>
+                </div>
               ))}
-            </tbody>
-          </table>
-        </HorizontalTableViewport>
-      </section>
+            </div>
+            {!isAdminPreviewingOther && (
+              <GuideLinkRow
+                to="/internal/profile"
+                label={
+                  role === 'superadmin_prp'
+                    ? 'Buka Profil Admin'
+                    : role === 'pimpinan'
+                      ? 'Buka Profil Pimpinan'
+                      : 'Buka Profil Unit'
+                }
+              />
+            )}
+          </section>
+        </article>
+      </div>
     </div>
   );
 }

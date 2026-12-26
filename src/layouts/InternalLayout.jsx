@@ -904,6 +904,7 @@ export default function InternalLayout() {
       list.push(
         { code: 'PIM.01', group: 'Menu Pimpinan', label: 'Dashboard Eksekutif & Skor Institusi', run: () => navigate('/internal/executive') },
         { code: 'PIM.02', group: 'Menu Pimpinan', label: 'Profil & Keamanan Akun Pimpinan', run: () => navigate('/internal/profile') },
+        { code: 'PIM.03', group: 'Menu Pimpinan', label: 'Buku Panduan', run: () => navigate('/internal/guide') },
       );
     } else if (isSpiAuditor) {
       list.push(
@@ -929,6 +930,9 @@ export default function InternalLayout() {
   const breadcrumb = useMemo(() => {
     const p = location.pathname;
     if (p.startsWith('/internal/executive') || isPimpinan) {
+      if (p.startsWith('/internal/guide')) {
+        return { code: 'PIM.GD', group: 'Pimpinan / Rektorat', current: 'Buku Panduan' };
+      }
       if (p.startsWith('/internal/profile')) {
         return { code: 'PIM.PRF', group: 'Pimpinan / Rektorat', current: 'Profil & Keamanan Akun' };
       }
@@ -1405,12 +1409,12 @@ export default function InternalLayout() {
               </>
             )}
 
-            {/* 2. Struktur Navigasi Khusus Akun Pimpinan / Rektorat (Hanya Dashboard Eksekutif & Profil, Tanpa Inputan/Panduan) */}
+            {/* 2. Struktur Navigasi Khusus Akun Pimpinan / Rektorat (Dashboard Eksekutif, Profil, & Buku Panduan) */}
             {isPimpinan && (
               <div className="sidebar-stagger nav-context-item">
                 <div className="corp-nav-section-label">
                   <span>MENU PIMPINAN</span>
-                  <span>[02]</span>
+                  <span>[03]</span>
                 </div>
                 <ul className="corp-nav-ul">
                   <li>
@@ -1443,6 +1447,19 @@ export default function InternalLayout() {
                     >
                       <UserCircle size={15} strokeWidth={1.85} className="corp-item-icon" />
                       <span>Profil Pimpinan</span>
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      to="/internal/guide"
+                      onClick={closeMobileSidebar}
+                      onMouseEnter={handleNavItemEnter}
+                      data-nav-active={isActivePrefix('/internal/guide') ? 'true' : undefined}
+                      aria-current={isActivePrefix('/internal/guide') ? 'page' : undefined}
+                      className={`corp-nav-item ${isActivePrefix('/internal/guide') ? 'active' : ''}`}
+                    >
+                      <BookOpen size={15} strokeWidth={1.85} className="corp-item-icon" />
+                      <span>Buku Panduan</span>
                     </Link>
                   </li>
                 </ul>
@@ -3400,13 +3417,27 @@ export default function InternalLayout() {
             min-width: 44px !important;
           }
         }
-        html:has(.internal-wrapper),
-        body:has(.internal-wrapper) {
-          overflow: hidden !important;
-          height: 100% !important;
-          max-height: 100dvh !important;
-          margin: 0 !important;
-          padding: 0 !important;
+        @media screen {
+          html:has(.internal-wrapper),
+          body:has(.internal-wrapper) {
+            overflow: hidden !important;
+            height: 100% !important;
+            max-height: 100dvh !important;
+            margin: 0 !important;
+            padding: 0 !important;
+          }
+        }
+        @media print {
+          html:has(.internal-wrapper),
+          body:has(.internal-wrapper) {
+            overflow: visible !important;
+            height: auto !important;
+            max-height: none !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+          }
         }
         .internal-main-scroll::-webkit-scrollbar,
         .corp-sidebar nav::-webkit-scrollbar {

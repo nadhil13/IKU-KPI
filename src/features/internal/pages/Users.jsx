@@ -44,7 +44,7 @@ const ROLE_GOVERNANCE_RULES = [
     role: 'pimpinan',
     title: 'Pimpinan / Rektorat (R, WR 1 - WR 4)',
     scope: 'Dashboard Eksekutif & Skor Institusi (Hanya Lihat)',
-    rule: 'Dapat ditambahkan untuk jajaran pimpinan. Tanpa menu inputan, tanpa rincian isian/eviden, tanpa buku panduan; fokus pantau status Hijau/Kuning/Merah.',
+    rule: 'Dapat ditambahkan untuk jajaran pimpinan. Tanpa menu inputan dan tanpa rincian isian/eviden; fokus memantau progres dan status Hijau/Kuning/Merah.',
   },
   {
     role: 'kpi_only',
@@ -1192,7 +1192,7 @@ export default function Users() {
                     Konfigurasi Jabatan &amp; Label Pimpinan (Rektor / WR 1 - WR 4)
                   </div>
                   <p style={{ margin: 0, fontSize: '0.73rem', color: '#475569', lineHeight: 1.45 }}>
-                    Akun Pimpinan memiliki hak akses <strong>Hanya Lihat (View-Only)</strong> khusus Dashboard Eksekutif serta Capaian &amp; Skor Institusi tanpa menu inputan, tanpa berkas eviden, dan tanpa buku panduan.
+                    Akun Pimpinan memiliki hak akses <strong>Hanya Lihat (View-Only)</strong> khusus Dashboard Eksekutif serta Capaian &amp; Skor Institusi tanpa menu inputan dan tanpa rincian berkas eviden.
                   </p>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
                     {PIMPINAN_PRESETS.map((preset) => (
