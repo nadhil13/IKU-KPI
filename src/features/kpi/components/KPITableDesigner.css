@@ -612,6 +612,10 @@
   width: 100%; min-height: 44px; padding: .35rem .5rem; border: 1px solid var(--line-strong); border-radius: 6px;
   background: #FFFFFF; color: #072534; font: inherit; font-size: .74rem;
 }
+.kpi-designer-page .rule-field input[type='number']:disabled,
+.kpi-designer-page .rule-field select:disabled {
+  background: var(--accent-soft); color: #475569; cursor: not-allowed;
+}
 .kpi-designer-page .rule-guide {
   padding: .6rem .7rem; border-radius: 6px; background: var(--head); border: 1px solid var(--line);
   font-size: .72rem; color: #334155; line-height: 1.5; margin-bottom: .6rem;

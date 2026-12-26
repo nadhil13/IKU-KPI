@@ -2043,18 +2043,21 @@ export default function KPITableDesigner() {
   };
 
   const handleSaveValidationRules = () => {
+    if (isArchiveReadOnly) return;
     const saved = saveKpiValidationRules(validationRules, currentUser?.email || 'Superadmin PRP');
     setValidationRules(saved);
     notify('Pengaturan aturan validasi struktur berhasil disimpan oleh Admin PRP.');
   };
 
   const handleResetValidationRules = () => {
+    if (isArchiveReadOnly) return;
     const reset = saveKpiValidationRules(DEFAULT_KPI_VALIDATION_RULES, currentUser?.email || 'Superadmin PRP');
     setValidationRules(reset);
     notify('Aturan validasi struktur dikembalikan ke standar default.');
   };
 
   const syncAllSectionWeightsToRows = () => {
+    if (isArchiveReadOnly) return;
     applySectionsMutation((current) => current.map((sec, idx) => {
       const sum = validation.sectionSummaries[idx]?.itemSum ?? Math.abs(Number(sec.totalWeight) || 0);
       return { ...sec, totalWeight: sec.isPenaltySection ? -sum : sum };
@@ -3801,7 +3804,7 @@ export default function KPITableDesigner() {
                           ) : sectionIndex >= 0 ? (
                             <button type="button" className="link" onClick={() => focusSection(sectionIndex)}><MousePointerClick size={12} /> {issue.message}</button>
                           ) : issue.message}
-                          {summary && !summary.matches && (
+                          {!isArchiveReadOnly && summary && !summary.matches && (
                             <button type="button" className="ghost fix" onClick={() => updateSection(sectionIndex, { totalWeight: summary.itemSum })}>
                               <Check size={12} /> Set bobot {issue.sectionCode} = {formatIndonesianNumber(summary.itemSum, 4)}
                             </button>
@@ -3818,6 +3821,12 @@ export default function KPITableDesigner() {
                 <div className="rule-guide">
                   <strong>Cara kerja validasi:</strong> sistem memeriksa sintaks rumus <code>fx</code>, jumlah minimum isian, duplikasi kode, kesesuaian bobot bagian dan total, serta kelengkapan PIC. Admin PRP dapat mengatur apakah setiap aturan bersifat <strong>Peringatan</strong>, <strong>Wajib (Blokir Distribusi)</strong>, atau <strong>Nonaktif</strong>.
                 </div>
+                {isArchiveReadOnly && (
+                  <p role="note">
+                    Periode arsip hanya bisa dilihat. Pilih periode aktif atau draf untuk mengubah aturan validasi, karena aturan ini berlaku untuk semua periode.
+                  </p>
+                )}
+                <fieldset disabled={isArchiveReadOnly} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
                 <div className="rule-grid">
                   <label className="rule-field">
                     <span>Target Total Bobot Capaian Positif</span>
@@ -3921,6 +3930,7 @@ export default function KPITableDesigner() {
                     </button>
                   </div>
                 </div>
+                </fieldset>
               </section>
 
               <section className="designer-panel">
