@@ -1086,6 +1086,12 @@ export function validateKpiSubrowValue(item, sub, raw) {
       ? { valid: true, error: '' }
       : { valid: false, error: 'Format angka atau tanggal tidak valid.' };
   }
+  if (/^-?[1-9]\d{0,2}\.\d{3}$/.test(trimmed)) {
+    return {
+      valid: false,
+      error: `Angka ${trimmed} bisa dibaca dua cara. Tulis ${trimmed.replace('.', '')} untuk ribuan atau ${trimmed.replace('.', ',')} untuk desimal.`,
+    };
+  }
   const num = parseIndonesianNumber(trimmed);
   if (num === null || !Number.isFinite(num)) {
     return { valid: false, error: 'Masukkan angka yang valid (contoh: 95 atau 3,5).' };
