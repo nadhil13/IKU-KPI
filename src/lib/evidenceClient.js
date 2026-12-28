@@ -344,10 +344,9 @@ export async function resolveProtectedEvidenceBlobUrl(ev, signal = undefined) {
     };
   }
 
-  const rawData = String(ev.dataUrl || ev.fileDataUrl || '').trim();
+  const rawData = String(ev.dataUrl || '').trim();
   if (rawData) {
-    const isPdf = ev.mimeType === 'application/pdf' || /^data:application\/pdf/i.test(rawData) || /\.pdf$/i.test(ev.fileName || '');
-    if (isPdf && /^data:application\/pdf;base64,/i.test(rawData)) {
+    if (/^data:application\/pdf;base64,/i.test(rawData)) {
       const blob = dataUrlToBlob(rawData, 'application/pdf');
       if (blob) {
         const blobUrl = URL.createObjectURL(blob);
@@ -358,13 +357,18 @@ export async function resolveProtectedEvidenceBlobUrl(ev, signal = undefined) {
           revoke: () => URL.revokeObjectURL(blobUrl),
         };
       }
+      return { url: '', mimeType: '', isBlob: false, revoke: () => {} };
     }
-    return {
-      url: rawData,
-      mimeType: ev.mimeType || '',
-      isBlob: false,
-      revoke: () => {},
-    };
+    const imgMatch = rawData.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,/i);
+    if (imgMatch) {
+      return {
+        url: rawData,
+        mimeType: imgMatch[1].toLowerCase(),
+        isBlob: false,
+        revoke: () => {},
+      };
+    }
+    return { url: '', mimeType: '', isBlob: false, revoke: () => {} };
   }
 
   return { url: '', mimeType: '', isBlob: false, revoke: () => {} };
@@ -407,19 +411,16 @@ export async function downloadProtectedEvidenceFile(ev, customFilename = '') {
     return true;
   }
 
-  const rawData = String(ev.dataUrl || ev.fileDataUrl || '').trim();
+  const rawData = String(ev.dataUrl || '').trim();
   if (rawData) {
-    const blob = rawData.startsWith('data:') ? dataUrlToBlob(rawData, ev.mimeType || 'application/octet-stream') : null;
-    if (blob) {
-      triggerClientBlobDownload(blob, targetName);
-      return true;
+    if (!/^data:(application\/pdf|image\/(png|jpeg|jpg|webp));base64,/i.test(rawData)) {
+      throw new Error('Format berkas bukti tidak didukung atau tidak valid untuk diunduh.');
     }
-    const a = document.createElement('a');
-    a.href = rawData;
-    a.download = targetName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    const blob = dataUrlToBlob(rawData, ev.mimeType || 'application/octet-stream');
+    if (!blob) {
+      throw new Error('Berkas bukti tidak dapat dibaca sebagai dokumen biner valid.');
+    }
+    triggerClientBlobDownload(blob, targetName);
     return true;
   }
 

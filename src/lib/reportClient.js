@@ -50,7 +50,8 @@ function buildSlimReportPayload(reportPayload = {}) {
   const src = reportPayload && typeof reportPayload === 'object' ? reportPayload : {};
   const label = src.scopeLabel || src.unitLabel || src.unit || '';
   const slim = {
-    period: src.period || '2026',
+    ...(src.period ? { period: src.period } : {}),
+    ...(src.formId ? { formId: src.formId } : {}),
     ...(src.scope ? { scope: src.scope } : {}),
     ...(src.unitEmail ? { unitEmail: src.unitEmail } : {}),
     ...(src.confirmedOnly !== undefined ? { confirmedOnly: Boolean(src.confirmedOnly) } : {}),

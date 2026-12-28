@@ -388,12 +388,12 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null, s
   }
 
   const isServerFile = isServerStoredEvidence(evidence);
-  const rawInlineData = String(evidence?.dataUrl || evidence?.fileDataUrl || '').trim();
+  const rawInlineData = String(evidence?.dataUrl || '').trim();
   const isPdfEvidence = Boolean(
     evidence
     && (evidence.mimeType === 'application/pdf'
       || /\.pdf$/i.test(evidence.fileName || '')
-      || /^data:application\/pdf/i.test(rawInlineData)),
+      || /^data:application\/pdf;base64,/i.test(rawInlineData)),
   );
   const needsProtectedBlob = Boolean(evidence && (isServerFile || (isPdfEvidence && Boolean(rawInlineData))));
   const serverPreviewUrl = serverPreviewState.key === evidenceSyncKey ? serverPreviewState.url : '';
@@ -466,8 +466,15 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null, s
 
   if (!evidence) return null;
   const isPdf = isPdfEvidence;
-  const isImage = /^image\//i.test(evidence.mimeType || '') || /^data:image\//i.test(rawInlineData) || /\.(png|jpe?g|webp)$/i.test(evidence.fileName || '');
+  const isImage = /^image\/(png|jpeg|jpg|webp)$/i.test(evidence.mimeType || '')
+    || /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(rawInlineData)
+    || /\.(png|jpe?g|webp)$/i.test(evidence.fileName || '');
   const effectiveDataUrl = needsProtectedBlob ? serverPreviewUrl : rawInlineData;
+  const isSafeBlobPreview = typeof effectiveDataUrl === 'string' && effectiveDataUrl.startsWith('blob:');
+  const safeImageSrc = isSafeBlobPreview || /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(effectiveDataUrl || '')
+    ? effectiveDataUrl
+    : '';
+  const safePdfIframeSrc = isSafeBlobPreview ? effectiveDataUrl : '';
   const canDownloadFile = (evidence.kind === 'file' || hasEvidenceBinary(evidence)) && hasEvidenceBinary(evidence);
   const statusInfo = EVIDENCE_STATUS_META[evidence.status] || EVIDENCE_STATUS_META.PENDING;
   const modalBtnBaseStyle = {
@@ -684,16 +691,16 @@ export function EvidencePreviewModal({ evidence, onClose, adminActions = null, s
             <div role="alert" style={{ padding: '1.25rem', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: '8px', textAlign: 'center', color: '#7F1D1D', fontSize: '0.82rem', fontWeight: 700, maxWidth: '520px' }}>
               {previewLoadError}
             </div>
-          ) : isImage && effectiveDataUrl ? (
+          ) : isImage && safeImageSrc ? (
             <img
-              src={effectiveDataUrl}
+              src={safeImageSrc}
               alt={evidence.label}
               style={{ maxWidth: '100%', maxHeight: '70dvh', borderRadius: '6px', border: '1px solid #D8E4EA', background: '#FFFFFF' }}
             />
-          ) : isPdf && effectiveDataUrl ? (
+          ) : isPdf && safePdfIframeSrc ? (
             <iframe
               title={`Dokumen PDF ${evidence.label}`}
-              src={effectiveDataUrl}
+              src={safePdfIframeSrc}
               tabIndex={-1}
               style={{ width: '100%', height: '68dvh', border: '1px solid #D8E4EA', borderRadius: '6px', background: '#FFFFFF' }}
             />

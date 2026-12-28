@@ -3,20 +3,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-function resolveTokenSecret() {
-  const envSecret = (process.env.APP_SECRET || process.env.JWT_SECRET || '').trim();
-  if (envSecret.length >= 16) return envSecret;
-  if (process.env.VERCEL) {
-    // Pada Vercel Serverless, setiap kontainer Lambda memiliki /tmp terpisah; pakai derivasi deterministik
-    // berbasis identitas proyek Vercel agar token JWT dan tautan bukti bertanda tangan konsisten antar-kontainer.
-    const projectSeed = [
-      process.env.VERCEL_PROJECT_ID || '',
-      process.env.VERCEL_GIT_REPO_ID || '',
-      process.env.VERCEL_PROJECT_PRODUCTION_URL || '',
-      process.env.VERCEL_ORG_ID || '',
-      'performa-itpln-hmac-v1',
-    ].join('|');
-    return crypto.createHash('sha512').update(projectSeed).digest('hex');
+const PLACEHOLDER_SECRET_RE = /^(ganti_dengan_|change_me|replace_me|example|secret|placeholder)/i;
+
+export function isValidProductionSecret(val) {
+  return typeof val === 'string' && val.length >= 32 && !PLACEHOLDER_SECRET_RE.test(val);
+}
+
+export function resolveTokenSecret(env = process.env) {
+  const envSecret = String(env?.APP_SECRET || env?.JWT_SECRET || '').trim();
+  const isProd = env?.NODE_ENV === 'production' || Boolean(env?.VERCEL);
+  if (isValidProductionSecret(envSecret)) return envSecret;
+  if (isProd) {
+    throw new Error(
+      'FATAL: APP_SECRET minimal 32 karakter acak kriptografis (bukan placeholder) wajib disetel pada lingkungan produksi.',
+    );
+  }
+  if (envSecret.length >= 16 && !PLACEHOLDER_SECRET_RE.test(envSecret)) {
+    return envSecret;
   }
   const keyFile = path.join(os.tmpdir(), '.performa_itpln_hmac.key');
   try {
@@ -28,15 +31,21 @@ function resolveTokenSecret() {
     fs.writeFileSync(keyFile, generated, { encoding: 'utf8', mode: 0o600 });
     return generated;
   } catch {
-    return crypto.createHash('sha256').update(`${os.hostname()}:${process.cwd()}:performa-itpln`).digest('hex');
+    return crypto.randomBytes(48).toString('hex');
   }
 }
 
-export function isExplicitAppSecretConfigured() {
-  return ((process.env.APP_SECRET || process.env.JWT_SECRET || '').trim()).length >= 16;
+export function isExplicitAppSecretConfigured(env = process.env) {
+  return isValidProductionSecret(String(env?.APP_SECRET || env?.JWT_SECRET || '').trim());
 }
 
 const TOKEN_SECRET = resolveTokenSecret();
+const JWT_SIGNING_KEY = Buffer.from(
+  crypto.hkdfSync('sha256', Buffer.from(TOKEN_SECRET, 'utf8'), 'performa-itpln', 'jwt-auth-v1', 32),
+);
+const EVIDENCE_HMAC_KEY = Buffer.from(
+  crypto.hkdfSync('sha256', Buffer.from(TOKEN_SECRET, 'utf8'), 'performa-itpln', 'evidence-url-v1', 32),
+);
 const PBKDF2_ITERATIONS = 120000;
 const PBKDF2_KEYLEN = 64;
 const PBKDF2_DIGEST = 'sha512';
@@ -97,7 +106,7 @@ export function signAccessToken(user, extra = {}) {
   };
   const signingInput = `${base64UrlEncode(JSON.stringify(header))}.${base64UrlEncode(JSON.stringify(payload))}`;
   const signature = base64UrlEncode(
-    crypto.createHmac('sha256', TOKEN_SECRET).update(signingInput).digest(),
+    crypto.createHmac('sha256', JWT_SIGNING_KEY).update(signingInput).digest(),
   );
   return { token: `${signingInput}.${signature}`, payload };
 }
@@ -109,7 +118,7 @@ export function verifyAccessToken(token) {
   const [headerB64, payloadB64, sigB64] = parts;
   const signingInput = `${headerB64}.${payloadB64}`;
   const expectedSig = base64UrlEncode(
-    crypto.createHmac('sha256', TOKEN_SECRET).update(signingInput).digest(),
+    crypto.createHmac('sha256', JWT_SIGNING_KEY).update(signingInput).digest(),
   );
   const sigBuf = Buffer.from(sigB64, 'utf8');
   const expBuf = Buffer.from(expectedSig, 'utf8');
@@ -132,8 +141,9 @@ export function sanitizePayload(value, depth = 0) {
   if (depth > 16) return null;
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
-    const cleaned = value.replaceAll(String.fromCharCode(0), '');
-    if (/^\s*javascript\s*:/i.test(cleaned) || /^\s*vbscript\s*:/i.test(cleaned)) {
+    const cleaned = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+    const compactScheme = cleaned.replace(/[\u0000-\u0020]+/g, '');
+    if (/^(javascript|vbscript|data:text\/html|data:image\/svg)/i.test(compactScheme)) {
       return '';
     }
     return cleaned;
@@ -162,7 +172,7 @@ export function computeSha256(input) {
 }
 
 export function signHmacHex(message) {
-  return crypto.createHmac('sha256', TOKEN_SECRET).update(String(message)).digest('hex');
+  return crypto.createHmac('sha256', EVIDENCE_HMAC_KEY).update(String(message)).digest('hex');
 }
 
 export function verifyHmacHex(message, providedHex) {

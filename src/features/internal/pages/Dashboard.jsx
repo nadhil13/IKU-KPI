@@ -101,13 +101,16 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
   const serverPreviewSrc = serverState.key === evidenceKey ? serverState.url : '';
   const previewLoading = Boolean(evidence && isServerFile && serverState.key !== evidenceKey);
   const previewError = downloadError || (serverState.key === evidenceKey ? serverState.error : '');
-  const rawSrc = evidence?.dataUrl || evidence?.fileDataUrl || evidence?.url || evidence?.href || '';
+  const rawSrc = evidence?.dataUrl || evidence?.url || evidence?.href || '';
+  const safeExternalUrl = /^https?:\/\//i.test(String(evidence?.url || evidence?.href || '').trim())
+    ? String(evidence?.url || evidence?.href || '').trim()
+    : '';
   const nameHint = `${evidence?.fileName || ''} ${evidence?.label || ''} ${rawSrc}`;
   const isPdf = Boolean(
     evidence
     && (
       evidence.mimeType === 'application/pdf'
-      || /^data:application\/pdf/i.test(rawSrc)
+      || /^data:application\/pdf;base64,/i.test(rawSrc)
       || /\.pdf(\?|#|$)/i.test(nameHint)
     ),
   );
@@ -115,9 +118,9 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
     evidence
     && !isPdf
     && (
-      (typeof evidence.mimeType === 'string' && evidence.mimeType.startsWith('image/'))
-      || /^data:image\//i.test(rawSrc)
-      || /\.(png|jpe?g|webp|gif|svg)(\?|#|$)/i.test(nameHint)
+      /^image\/(png|jpeg|jpg|webp)$/i.test(evidence.mimeType || '')
+      || /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(rawSrc)
+      || /\.(png|jpe?g|webp)(\?|#|$)/i.test(nameHint)
     ),
   );
 
@@ -163,13 +166,20 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
         const blob = new Blob([bytes], { type: 'application/pdf' });
         return URL.createObjectURL(blob);
       } catch {
-        return rawSrc;
+        return '';
       }
     }
-    return rawSrc;
-  }, [evidence, rawSrc, isPdf, isServerFile]);
+    if (isImage && /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(rawSrc)) {
+      return rawSrc;
+    }
+    return '';
+  }, [evidence, rawSrc, isPdf, isImage, isServerFile]);
 
   const resolvedSrc = isServerFile ? serverPreviewSrc : localResolvedSrc;
+  const safeBlobPdfSrc = typeof resolvedSrc === 'string' && resolvedSrc.startsWith('blob:') ? resolvedSrc : '';
+  const safePreviewImageSrc = (typeof resolvedSrc === 'string' && (resolvedSrc.startsWith('blob:') || /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(resolvedSrc)))
+    ? resolvedSrc
+    : '';
 
   useEffect(() => {
     if (!localResolvedSrc || !localResolvedSrc.startsWith('blob:')) return undefined;
@@ -293,9 +303,9 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
                 <Download size={14} />
                 <span>Unduh Berkas</span>
               </button>
-            ) : rawSrc ? (
+            ) : safeExternalUrl ? (
               <a
-                href={rawSrc}
+                href={safeExternalUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="gov-button"
@@ -333,19 +343,19 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
             <div role="alert" style={{ padding: '1.25rem', background: '#FEF2F2', borderRadius: '6px', border: '1px solid #FCA5A5', textAlign: 'center', color: '#7F1D1D', fontSize: '0.82rem', fontWeight: 700 }}>
               {previewError}
             </div>
-          ) : isImage && resolvedSrc ? (
+          ) : isImage && safePreviewImageSrc ? (
             <div style={{ background: '#FFFFFF', borderRadius: '6px', border: '1px solid #CBD5E1', padding: '0.75rem', display: 'grid', placeItems: 'center' }}>
               <img
-                src={resolvedSrc}
+                src={safePreviewImageSrc}
                 alt={evidence.label || 'Pratinjau bukti gambar'}
                 style={{ maxHeight: '66dvh', width: 'auto', maxWidth: '100%', objectFit: 'contain' }}
               />
             </div>
-          ) : isPdf && resolvedSrc ? (
+          ) : isPdf && safeBlobPdfSrc ? (
             <iframe
               ref={iframeRef}
               title={`Pratinjau PDF ${evidence.label || 'Bukti KPI'}`}
-              src={resolvedSrc}
+              src={safeBlobPdfSrc}
               tabIndex={-1}
               onLoad={() => {
                 if (document.activeElement === iframeRef.current) {
@@ -360,13 +370,13 @@ function DashboardEvidencePreviewModal({ evidence, onClose }) {
                 background: '#FFFFFF',
               }}
             />
-          ) : rawSrc ? (
+          ) : safeExternalUrl ? (
             <div style={{ padding: '2rem 1.25rem', background: '#FFFFFF', borderRadius: '6px', border: '1px solid #CBD5E1', textAlign: 'center' }}>
               <p style={{ margin: '0 0 0.85rem', fontSize: '0.84rem', color: '#334155', overflowWrap: 'anywhere' }}>
-                Tautan bukti eksternal: <strong>{rawSrc}</strong>
+                Tautan bukti eksternal: <strong>{safeExternalUrl}</strong>
               </p>
               <a
-                href={rawSrc}
+                href={safeExternalUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="ent-btn ent-btn-primary"

@@ -2280,7 +2280,7 @@ export function getEvidenceFileById(fileId) {
   return rowToEvidenceFile(row);
 }
 
-export function listEvidenceFiles({ period = '', unitCode = '', ownerEmail = '' } = {}) {
+export function listEvidenceFiles({ period = '', unitCode = '', ownerEmail = '', indicatorId = '' } = {}) {
   const db = getDatabase();
   const clauses = ['deleted_at IS NULL'];
   const params = [];
@@ -2295,6 +2295,10 @@ export function listEvidenceFiles({ period = '', unitCode = '', ownerEmail = '' 
   if (ownerEmail) {
     clauses.push('owner_email = ?');
     params.push(String(ownerEmail).toLowerCase());
+  }
+  if (indicatorId) {
+    clauses.push('indicator_id = ?');
+    params.push(String(indicatorId).trim());
   }
   const rows = db
     .prepare(`SELECT * FROM evidence_files WHERE ${clauses.join(' AND ')} ORDER BY uploaded_at DESC LIMIT 500`)

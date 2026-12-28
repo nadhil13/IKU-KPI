@@ -1,0 +1,8 @@
+.env
+.env.*
+backend/.env
+backend/storage/
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+audit-report/

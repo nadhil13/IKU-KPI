@@ -140,10 +140,10 @@ function fmtNum(val, decimals = 2) {
 export function classifyEvidenceLink(rawUrl = '', kind = 'link', fileName = '') {
   const resolvedKind = typeof kind === 'string' ? kind : 'link';
   const trimmed = String(rawUrl || '').trim();
+  const isAllowedInlineData = /^data:(application\/pdf|image\/(png|jpeg|jpg|webp));base64,/i.test(trimmed);
   if (
-    (resolvedKind === 'file' && (fileName || trimmed.startsWith('data:') || trimmed.startsWith('/api/v1/evidence/file/')))
-    || trimmed.startsWith('data:')
-    || trimmed.startsWith('/api/v1/evidence/file/')
+    resolvedKind === 'file'
+    && (fileName || isAllowedInlineData || trimmed.startsWith('/api/v1/evidence/file/'))
   ) {
     return {
       valid: true,

@@ -160,8 +160,21 @@ function findUnitEntryWithFormFallback(mapObj, form, callerEmail, incomingForms 
   return { present: false, exactMatch: false, value: undefined };
 }
 
-export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWorkflow, callerUser, ip) {
+export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWorkflow, callerUser, ip, options = {}) {
   const callerEmail = callerUser.email.toLowerCase();
+  const checkPeriodClosed = typeof options?.checkPeriodClosed === 'function' ? options.checkPeriodClosed : null;
+  const assertFormOpenForUnit = (form) => {
+    if (!checkPeriodClosed || !form) return;
+    const pCheck = checkPeriodClosed(form);
+    if (pCheck?.closed) {
+      const detail = `Percobaan tulis/kirim KPI pada periode terkunci/lampau (${form.periodLabel || form.period || form.id}) oleh ${callerEmail}`;
+      appendAuditLog('SECURITY_VIOLATION', detail, callerEmail, ip);
+      throw Object.assign(
+        new Error(pCheck.reason || 'Periode KPI sedang terkunci atau telah berakhir.'),
+        { status: 403, securityViolationDetail: detail },
+      );
+    }
+  };
   const base = existingWorkflow && typeof existingWorkflow === 'object'
     ? existingWorkflow
     : { forms: [], submissions: {}, evidence: {}, drafts: {} };
@@ -268,11 +281,15 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
       return false;
     };
     const draftLookup = findUnitEntryWithFormFallback(incoming.drafts, form, callerEmail, incomingForms, forms.length);
+    const prevDraftForUnit = base.drafts?.[unitKey];
 
     if (draftLookup.present) {
       const rawDraft = draftLookup.value;
       if (!rawDraft) {
-        delete nextDrafts[unitKey];
+        if (prevDraftForUnit !== undefined) {
+          assertFormOpenForUnit(form);
+          delete nextDrafts[unitKey];
+        }
       } else {
         const cleanValues = {};
         for (const [k, v] of Object.entries(rawDraft.values || {})) {
@@ -294,16 +311,22 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
         for (const [itemId, noteText] of Object.entries(rawDraft.notes || {})) {
           if (editableItemIds.has(itemId)) cleanNotes[itemId] = String(noteText ?? '');
         }
-        nextDrafts[unitKey] = {
-          ...rawDraft,
-          formId: form.id,
-          email: callerEmail,
-          picCodes: callerUser.picCodes || [],
-          values: cleanValues,
-          notes: cleanNotes,
-          ...(rawDraft.clearedExplicitly ? { clearedExplicitly: true } : {}),
-          updatedAt: new Date().toISOString(),
-        };
+        const draftChanged = !prevDraftForUnit
+          || JSON.stringify(prevDraftForUnit.values || {}) !== JSON.stringify(cleanValues)
+          || JSON.stringify(prevDraftForUnit.notes || {}) !== JSON.stringify(cleanNotes)
+          || Boolean(prevDraftForUnit.clearedExplicitly) !== Boolean(rawDraft.clearedExplicitly);
+        if (draftChanged) {
+          assertFormOpenForUnit(form);
+          nextDrafts[unitKey] = {
+            formId: form.id,
+            email: callerEmail,
+            picCodes: callerUser.picCodes || [],
+            values: cleanValues,
+            notes: cleanNotes,
+            ...(rawDraft.clearedExplicitly ? { clearedExplicitly: true } : {}),
+            updatedAt: new Date().toISOString(),
+          };
+        }
       }
     } else {
       const incomingSubStatus = findUnitEntryWithFormFallback(incoming.submissions, form, callerEmail, incomingForms, forms.length).value?.status;
@@ -311,7 +334,12 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
         matchesClearedDraftForForm()
         || ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(incomingSubStatus)
       ) {
-        delete nextDrafts[unitKey];
+        if (prevDraftForUnit !== undefined) {
+          if (matchesClearedDraftForForm()) {
+            assertFormOpenForUnit(form);
+          }
+          delete nextDrafts[unitKey];
+        }
       }
     }
 
@@ -324,7 +352,8 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
         nextEvidence[unitKey] = base.evidence?.[unitKey] || [];
       } else {
         const rawEvList = Array.isArray(evLookup.value) ? evLookup.value : [];
-        const prevEvById = new Map(((base.evidence && base.evidence[unitKey]) || []).map((e) => [e.id, e]));
+        const prevEvList = (base.evidence && base.evidence[unitKey]) || [];
+        const prevEvById = new Map(prevEvList.map((e) => [e.id, e]));
         const seenEvIds = new Set();
         const cleanEvList = [];
         for (const ev of rawEvList) {
@@ -345,11 +374,14 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           if (seenEvIds.has(evId)) continue;
           seenEvIds.add(evId);
           const storedEv = prevEvById.get(evId);
+          const evUrlStr = String(ev.url || '').trim();
           const isStoredLink = Boolean(storedEv?.url)
             && storedEv.indicatorId === ev.indicatorId
-            && String(storedEv.url) === String(ev.url || '');
-          if (!isStoredLink && (ev.kind === 'link' || (!ev.fileId && !ev.dataUrl && ev.url))) {
-            const linkCheck = classifyEvidenceLink(ev.url || '', 'link', ev.fileName || '');
+            && String(storedEv.url) === evUrlStr;
+          const isServerFilePathUrl = evUrlStr.startsWith('/api/v1/evidence/file/');
+          const isDeclaredFile = ev.kind === 'file' && (!evUrlStr || isServerFilePathUrl);
+          if (!isStoredLink && (!isDeclaredFile || (evUrlStr && !isServerFilePathUrl))) {
+            const linkCheck = classifyEvidenceLink(evUrlStr, 'link', ev.fileName || '');
             if (!linkCheck.valid) {
               throw Object.assign(
                 new Error(linkCheck.reason || 'Tautan bukti capaian tidak valid.'),
@@ -368,14 +400,29 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           const preservedStatus = isUnchangedEvidence && (prevEv.status === 'VERIFIED' || prevEv.status === 'REJECTED')
             ? prevEv.status
             : 'PENDING';
+          const {
+            signedUrl: _dropSignedUrl,
+            adminComment: _dropAdminComment,
+            reviewedBy: _dropReviewedBy,
+            reviewedAt: _dropReviewedAt,
+            ...safeEv
+          } = ev;
           cleanEvList.push({
-            ...ev,
+            ...safeEv,
             id: evId,
+            kind: isDeclaredFile ? 'file' : 'link',
             owner: callerEmail,
             ownerUnit: callerUser.unit || callerUser.name,
             picCodes: callerUser.picCodes || [],
             status: preservedStatus,
+            ...(isUnchangedEvidence && prevEv?.adminComment ? { adminComment: prevEv.adminComment } : {}),
+            ...(isUnchangedEvidence && prevEv?.reviewedBy ? { reviewedBy: prevEv.reviewedBy } : {}),
+            ...(isUnchangedEvidence && prevEv?.reviewedAt ? { reviewedAt: prevEv.reviewedAt } : {}),
           });
+        }
+        const evChanged = JSON.stringify(prevEvList) !== JSON.stringify(cleanEvList);
+        if (evChanged) {
+          assertFormOpenForUnit(form);
         }
         if (cleanEvList.length > 0) {
           nextEvidence[unitKey] = cleanEvList;
@@ -384,7 +431,11 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
         }
       }
     } else if (matchesClearedEvidenceForForm() && !isUnitSubmissionLocked) {
-      const prevVerifiedOnly = ((base.evidence && base.evidence[unitKey]) || []).filter((e) => e?.status === 'VERIFIED');
+      const prevEvList = (base.evidence && base.evidence[unitKey]) || [];
+      const prevVerifiedOnly = prevEvList.filter((e) => e?.status === 'VERIFIED');
+      if (prevVerifiedOnly.length !== prevEvList.length) {
+        assertFormOpenForUnit(form);
+      }
       if (prevVerifiedOnly.length > 0) {
         nextEvidence[unitKey] = prevVerifiedOnly;
       } else {
@@ -398,7 +449,8 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
       const prevSub = base.submissions?.[unitKey];
       const isPrevFinalLocked = prevSub && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(prevSub.status);
       if (!rawSub) {
-        if (!isUnitSubmissionLocked) {
+        if (!isUnitSubmissionLocked && prevSub !== undefined) {
+          assertFormOpenForUnit(form);
           delete nextSubmissions[unitKey];
         }
       } else {
@@ -417,26 +469,42 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
         if (isPrevFinalLocked) {
           nextSubmissions[unitKey] = prevSub;
         } else {
+          const cleanSubValues = {};
           for (const [k, v] of Object.entries(rawSub.values || {})) {
-            if (!editableSubKeys.has(k) && String(v ?? '').trim() !== '') {
-              appendAuditLog(
-                'SECURITY_VIOLATION',
-                `Percobaan submit nilai pada sub-baris ${k} milik PIC lain oleh ${callerEmail}`,
-                callerEmail,
-                ip,
-              );
-              throw Object.assign(
-                new Error(`Pelanggaran hak akses PIC: Anda tidak berhak mengisi sub-baris ${k}.`),
-                { status: 403 },
-              );
+            if (!editableSubKeys.has(k)) {
+              if (String(v ?? '').trim() !== '') {
+                appendAuditLog(
+                  'SECURITY_VIOLATION',
+                  `Percobaan submit nilai pada sub-baris ${k} milik PIC lain oleh ${callerEmail}`,
+                  callerEmail,
+                  ip,
+                );
+                throw Object.assign(
+                  new Error(`Pelanggaran hak akses PIC: Anda tidak berhak mengisi sub-baris ${k}.`),
+                  { status: 403 },
+                );
+              }
+              continue;
+            }
+            cleanSubValues[k] = v;
+          }
+          const cleanSubNotes = {};
+          for (const [itemId, noteText] of Object.entries(rawSub.notes || {})) {
+            if (editableItemIds.has(itemId)) {
+              cleanSubNotes[itemId] = String(noteText ?? '');
             }
           }
-          if (rawSub.status === 'SUBMITTED') {
+          const nextStatus = rawSub.status === 'SUBMITTED'
+            ? 'SUBMITTED'
+            : (prevSub && ['NEEDS_REVISION', 'REJECTED'].includes(prevSub.status) && rawSub.status === prevSub.status
+              ? prevSub.status
+              : 'DRAFT');
+          if (nextStatus === 'SUBMITTED') {
             for (const sec of (form.sections || [])) {
               for (const item of (sec.items || [])) {
                 if (!editableItemIds.has(item.id)) continue;
                 for (const sub of (item.subrows || [])) {
-                  const val = rawSub.values?.[sub.key];
+                  const val = cleanSubValues[sub.key];
                   const check = validateKpiSubrowValue(item, sub, val);
                   if (!check.valid) {
                     throw Object.assign(
@@ -448,12 +516,35 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
               }
             }
           }
-          nextSubmissions[unitKey] = {
-            ...rawSub,
-            formId: form.id,
-            email: callerEmail,
-            picCodes: callerUser.picCodes || [],
-          };
+          const subChanged = !prevSub
+            || prevSub.status !== nextStatus
+            || JSON.stringify(prevSub.values || {}) !== JSON.stringify(cleanSubValues)
+            || JSON.stringify(prevSub.notes || {}) !== JSON.stringify(cleanSubNotes);
+          if (subChanged) {
+            assertFormOpenForUnit(form);
+            const nowIso = new Date().toISOString();
+            nextSubmissions[unitKey] = {
+              formId: form.id,
+              email: callerEmail,
+              unit: callerUser.unit || callerUser.name || callerEmail,
+              name: callerUser.name || callerUser.unit || callerEmail,
+              picCodes: callerUser.picCodes || [],
+              status: nextStatus,
+              values: cleanSubValues,
+              notes: cleanSubNotes,
+              submittedAt: nextStatus === 'SUBMITTED'
+                ? (prevSub?.status === 'SUBMITTED' && prevSub.submittedAt ? prevSub.submittedAt : nowIso)
+                : (prevSub?.submittedAt || null),
+              updatedAt: nowIso,
+              ...(prevSub?.reviewNote !== undefined ? { reviewNote: prevSub.reviewNote } : {}),
+              ...(prevSub?.reviewedBy !== undefined ? { reviewedBy: prevSub.reviewedBy } : {}),
+              ...(prevSub?.reviewedAt !== undefined ? { reviewedAt: prevSub.reviewedAt } : {}),
+              ...(prevSub?.approvedAt !== undefined ? { approvedAt: prevSub.approvedAt } : {}),
+              ...(prevSub?.approvedBy !== undefined ? { approvedBy: prevSub.approvedBy } : {}),
+              ...(prevSub?.lockedAt !== undefined ? { lockedAt: prevSub.lockedAt } : {}),
+              ...(prevSub?.lockedBy !== undefined ? { lockedBy: prevSub.lockedBy } : {}),
+            };
+          }
         }
       }
     }

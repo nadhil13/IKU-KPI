@@ -76,9 +76,10 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
     vercelRewrites = [];
   }
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const startedAt = Date.now();
     if (enableAccessLog && req.url && req.url.startsWith('/api/v1')) {
+      const safeLogPath = String(req.url || '/').split('?')[0];
       res.on('finish', () => {
         const durationMs = Date.now() - startedAt;
         console.log(
@@ -86,7 +87,7 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
             level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
             at: new Date().toISOString(),
             method: req.method || 'GET',
-            url: req.url,
+            url: safeLogPath,
             status: res.statusCode,
             durationMs,
           }),
@@ -109,6 +110,11 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
       try {
         rawPath = decodeURIComponent((req.url || '/').split('?')[0]);
       } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('400 BAD_REQUEST');
+        return;
+      }
+      if (rawPath.includes('\0')) {
         res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('400 BAD_REQUEST');
         return;
@@ -170,15 +176,19 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
         res.end();
       });
       stream.pipe(res);
-    } catch (err) {
+    } catch {
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: err?.message || 'Terjadi kesalahan internal pada server.' }));
+        res.end(JSON.stringify({ ok: false, error: 'Terjadi kesalahan internal pada server.' }));
       } else {
         res.end();
       }
     }
   });
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  return server;
 }
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));

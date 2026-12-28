@@ -336,13 +336,18 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
       return { rev: remoteRev, snapshot: null, unchanged: true };
     }
     if (revMatches && includeAudit && !isAuditInSync) {
-      const rawAudit = await kvCommand(cfg, ['GET', REMOTE_AUDIT_KEY], 9000).catch(() => null);
+      const rawAudit = await kvCommand(cfg, ['GET', REMOTE_AUDIT_KEY], 9000);
       if (rawAudit && typeof rawAudit === 'string') {
         const decodedAudit = decodeSnapshotPayload(rawAudit);
         if (Array.isArray(decodedAudit)) {
           return { rev: remoteRev, snapshot: null, auditOnlyRows: decodedAudit, unchanged: false };
         }
+        throw new Error('Payload split audit_logs pada Redis tidak valid.');
       }
+      if (lastSeenRemoteAuditHead && lastSeenRemoteAuditHead !== '0:empty') {
+        throw new Error('Payload split audit_logs tidak ditemukan pada Redis.');
+      }
+      return { rev: remoteRev, snapshot: null, auditOnlyRows: [], unchanged: false };
     }
     const raw = await kvCommand(cfg, ['GET', REMOTE_STATE_KEY], 9000);
     if (!raw || typeof raw !== 'string') {
@@ -353,12 +358,17 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
       const remoteAuditHead = String(snapshot.auditHead || '');
       lastSeenRemoteAuditHead = remoteAuditHead;
       if (includeAudit && (!lastSyncedAuditHead || !remoteAuditHead || remoteAuditHead !== lastSyncedAuditHead)) {
-        const rawAudit = await kvCommand(cfg, ['GET', REMOTE_AUDIT_KEY], 9000).catch(() => null);
+        const rawAudit = await kvCommand(cfg, ['GET', REMOTE_AUDIT_KEY], 9000);
         if (rawAudit && typeof rawAudit === 'string') {
           const decodedAudit = decodeSnapshotPayload(rawAudit);
-          if (Array.isArray(decodedAudit)) {
-            snapshot.audit_logs = decodedAudit;
+          if (!Array.isArray(decodedAudit)) {
+            throw new Error('Payload split audit_logs pada Redis korup atau bukan array.');
           }
+          snapshot.audit_logs = decodedAudit;
+        } else if (remoteAuditHead === '0:empty') {
+          snapshot.audit_logs = [];
+        } else {
+          throw new Error('Gagal membaca split audit_logs dari Redis; sinkronisasi dibatalkan demi mencegah kehilangan log audit.');
         }
       }
     }
@@ -378,14 +388,19 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
   if (revMatches && includeAudit && !isAuditInSync) {
     const [auditRes] = await tursoPipeline(cfg, [
       { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'audit_logs' LIMIT 1` },
-    ]).catch(() => [null]);
+    ]);
     const rawAudit = tursoFirstCell(auditRes);
     if (rawAudit && typeof rawAudit === 'string') {
       const decodedAudit = decodeSnapshotPayload(rawAudit);
       if (Array.isArray(decodedAudit)) {
         return { rev: remoteRev, snapshot: null, auditOnlyRows: decodedAudit, unchanged: false };
       }
+      throw new Error('Payload split audit_logs pada Turso tidak valid.');
     }
+    if (lastSeenRemoteAuditHead && lastSeenRemoteAuditHead !== '0:empty') {
+      throw new Error('Payload split audit_logs tidak ditemukan pada Turso.');
+    }
+    return { rev: remoteRev, snapshot: null, auditOnlyRows: [], unchanged: false };
   }
   const [snapRes] = await tursoPipeline(cfg, [
     { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'primary' LIMIT 1` },
@@ -401,13 +416,18 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
     if (includeAudit && (!lastSyncedAuditHead || !remoteAuditHead || remoteAuditHead !== lastSyncedAuditHead)) {
       const [auditRes] = await tursoPipeline(cfg, [
         { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'audit_logs' LIMIT 1` },
-      ]).catch(() => [null]);
+      ]);
       const rawAudit = tursoFirstCell(auditRes);
       if (rawAudit && typeof rawAudit === 'string') {
         const decodedAudit = decodeSnapshotPayload(rawAudit);
-        if (Array.isArray(decodedAudit)) {
-          snapshot.audit_logs = decodedAudit;
+        if (!Array.isArray(decodedAudit)) {
+          throw new Error('Payload split audit_logs pada Turso korup atau bukan array.');
         }
+        snapshot.audit_logs = decodedAudit;
+      } else if (remoteAuditHead === '0:empty') {
+        snapshot.audit_logs = [];
+      } else {
+        throw new Error('Gagal membaca split audit_logs dari Turso; sinkronisasi dibatalkan demi mencegah kehilangan log audit.');
       }
     }
   }
