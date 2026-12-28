@@ -51,9 +51,12 @@ export function createViteApiPlugin() {
         }
         next();
       } catch (err) {
+        if (process.env.PERFORMA_SILENT_LOGS !== '1') {
+          console.error('[VITE-API-500]', err?.stack || err?.message || err);
+        }
         if (!res.headersSent) {
           res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: err?.message || 'Terjadi kesalahan internal pada server.' }));
+          res.end(JSON.stringify({ ok: false, error: 'Terjadi kesalahan internal pada server.' }));
           return;
         }
         next(err);
@@ -147,6 +150,11 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
 
       const ext = path.extname(candidate).toLowerCase();
       const baseName = path.basename(candidate).toLowerCase();
+      const isHttpsReq = Boolean(
+        req.socket?.encrypted
+        || String(req.headers?.['x-forwarded-proto'] || '').toLowerCase().includes('https')
+        || process.env.VERCEL,
+      );
       const headers = {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'X-Content-Type-Options': 'nosniff',
@@ -154,7 +162,11 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
         'Cross-Origin-Opener-Policy': 'same-origin',
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
       };
+      if (isHttpsReq) {
+        headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+      }
       if (
         baseName === 'version.json'
         || baseName === 'sw.js'

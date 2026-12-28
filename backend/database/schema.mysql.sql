@@ -20,9 +20,14 @@ CREATE TABLE IF NOT EXISTS users (
   avatar VARCHAR(32),
   status VARCHAR(32) NOT NULL DEFAULT 'Aktif',
   must_change_password TINYINT(1) NOT NULL DEFAULT 0,
+  last_login_at VARCHAR(40),
+  password_updated_at BIGINT NOT NULL DEFAULT 0,
+  created_at VARCHAR(40),
   updated_at VARCHAR(40) NOT NULL,
   PRIMARY KEY (email),
-  KEY idx_users_role_status (role, status)
+  KEY idx_users_role_status (role, status),
+  CONSTRAINT chk_users_role CHECK (role IN ('superadmin_prp', 'pimpinan', 'kpi_only', 'spi')),
+  CONSTRAINT chk_users_status CHECK (status IN ('Aktif', 'Nonaktif'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -34,6 +39,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at VARCHAR(40) NOT NULL,
   expires_at BIGINT NOT NULL,
   revoked_at VARCHAR(40),
+  last_seen_at BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (jti),
   KEY idx_sessions_email (email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -93,10 +99,30 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   actor VARCHAR(190) NOT NULL,
   ip VARCHAR(64),
   at VARCHAR(40) NOT NULL,
-  prev_hash VARCHAR(64) NOT NULL,
-  entry_hash VARCHAR(64) NOT NULL,
+  prev_hash VARCHAR(128) NOT NULL,
+  entry_hash VARCHAR(128) NOT NULL,
   PRIMARY KEY (seq),
   UNIQUE KEY uq_audit_logs_id (id),
   KEY idx_audit_logs_at (at),
   KEY idx_audit_logs_action (action)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS evidence_files (
+  file_id VARCHAR(96) NOT NULL,
+  period VARCHAR(64) NOT NULL,
+  unit_code VARCHAR(48) NOT NULL,
+  owner_email VARCHAR(190) NOT NULL,
+  indicator_id VARCHAR(64) NOT NULL,
+  original_name VARCHAR(255) NOT NULL,
+  safe_name VARCHAR(255) NOT NULL,
+  relative_path TEXT NOT NULL,
+  mime_type VARCHAR(96) NOT NULL,
+  file_size BIGINT NOT NULL,
+  sha256_hash VARCHAR(64) NOT NULL,
+  uploaded_by VARCHAR(190) NOT NULL,
+  uploaded_at VARCHAR(40) NOT NULL,
+  deleted_at VARCHAR(40),
+  PRIMARY KEY (file_id),
+  KEY idx_evidence_files_period_unit (period, unit_code),
+  KEY idx_evidence_files_owner (owner_email, indicator_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

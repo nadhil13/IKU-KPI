@@ -47,9 +47,8 @@ export function canCallerEditKpiRow(item, callerUser) {
     return spiPics.has('SPI');
   }
   if (callerUser.role !== 'kpi_only' && callerUser.role !== 'dual') return false;
-  if (!primaryPic) return true;
+  if (!primaryPic) return false;
   const userPics = new Set(normalizePicList(callerUser.picCodes || []));
-  // Hanya 1 PIC Utama yang memiliki wewenang tulis/input dokumen; Co-PIC bersifat informasi kolaborasi.
   return userPics.has(primaryPic);
 }
 
@@ -183,10 +182,10 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
     ? incomingWorkflow
     : { forms: [], submissions: {}, evidence: {}, drafts: {} };
 
-  // Saat server belum memiliki form aktif (cold-start), izinkan bootstrap struktur form awal
+  // Non-Admin tidak boleh menyuntikkan struktur form saat server belum memiliki form aktif
   const forms = Array.isArray(base.forms) && base.forms.length > 0
     ? base.forms
-    : (Array.isArray(incoming.forms) ? incoming.forms.slice(0, 2) : []);
+    : [];
 
   const nextSubmissions = { ...(base.submissions || {}) };
   const nextEvidence = { ...(base.evidence || {}) };
@@ -280,6 +279,10 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
       }
       return false;
     };
+    const prevSubForUnit = base.submissions?.[unitKey];
+    const isUnitSubmissionLocked = Boolean(
+      prevSubForUnit && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(prevSubForUnit.status),
+    );
     const draftLookup = findUnitEntryWithFormFallback(incoming.drafts, form, callerEmail, incomingForms, forms.length);
     const prevDraftForUnit = base.drafts?.[unitKey];
 
@@ -287,6 +290,18 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
       const rawDraft = draftLookup.value;
       if (!rawDraft) {
         if (prevDraftForUnit !== undefined) {
+          if (isUnitSubmissionLocked) {
+            appendAuditLog(
+              'SECURITY_VIOLATION',
+              `Percobaan hapus draf setelah pengajuan berstatus ${prevSubForUnit.status} pada ${unitKey} oleh ${callerEmail}`,
+              callerEmail,
+              ip,
+            );
+            throw Object.assign(
+              new Error(`Pengajuan unit pada periode ini sudah berstatus ${prevSubForUnit.status} sehingga draf tidak dapat diubah.`),
+              { status: 403 },
+            );
+          }
           assertFormOpenForUnit(form);
           delete nextDrafts[unitKey];
         }
@@ -315,7 +330,22 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           || JSON.stringify(prevDraftForUnit.values || {}) !== JSON.stringify(cleanValues)
           || JSON.stringify(prevDraftForUnit.notes || {}) !== JSON.stringify(cleanNotes)
           || Boolean(prevDraftForUnit.clearedExplicitly) !== Boolean(rawDraft.clearedExplicitly);
-        if (draftChanged) {
+        const hasDraftContent = Object.values(cleanValues).some((v) => String(v ?? '').trim() !== '')
+          || Object.values(cleanNotes).some((v) => String(v ?? '').trim() !== '');
+        if (isUnitSubmissionLocked) {
+          if (hasDraftContent || (prevDraftForUnit && draftChanged)) {
+            appendAuditLog(
+              'SECURITY_VIOLATION',
+              `Percobaan ubah draf setelah pengajuan berstatus ${prevSubForUnit.status} pada ${unitKey} oleh ${callerEmail}`,
+              callerEmail,
+              ip,
+            );
+            throw Object.assign(
+              new Error(`Pengajuan unit pada periode ini sudah berstatus ${prevSubForUnit.status} sehingga draf tidak dapat diubah.`),
+              { status: 403 },
+            );
+          }
+        } else if (draftChanged) {
           assertFormOpenForUnit(form);
           nextDrafts[unitKey] = {
             formId: form.id,
@@ -328,7 +358,7 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
           };
         }
       }
-    } else {
+    } else if (!isUnitSubmissionLocked) {
       const incomingSubStatus = findUnitEntryWithFormFallback(incoming.submissions, form, callerEmail, incomingForms, forms.length).value?.status;
       if (
         matchesClearedDraftForForm()
@@ -343,8 +373,6 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
       }
     }
 
-    const prevSubForUnit = base.submissions?.[unitKey];
-    const isUnitSubmissionLocked = prevSubForUnit && ['SUBMITTED', 'APPROVED', 'LOCKED'].includes(prevSubForUnit.status);
     const evLookup = findUnitEntryWithFormFallback(incoming.evidence, form, callerEmail, incomingForms, forms.length);
 
     if (evLookup.present) {
@@ -553,7 +581,7 @@ export function validateAndMergeKpiWorkflowForUnit(existingWorkflow, incomingWor
   return {
     ...base,
     forms,
-    formsByPeriod: base.formsByPeriod || incoming.formsByPeriod || {},
+    formsByPeriod: base.formsByPeriod || {},
     adminOverrides: base.adminOverrides || {},
     revisions: base.revisions || {},
     submissions: nextSubmissions,
@@ -755,6 +783,8 @@ export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = n
 
       for (const [entryKey, draftVal] of Object.entries(workflow.drafts || {})) {
         if (!entryKey.startsWith(prefix) || !draftVal?.values) continue;
+        const existingSubForDraft = workflow.submissions?.[entryKey];
+        if (existingSubForDraft && ['APPROVED', 'LOCKED'].includes(existingSubForDraft.status)) continue;
         const { email } = splitFormAndEmailKey(entryKey);
         const hasVal = Object.values(draftVal.values).some((v) => String(v ?? '').trim() !== '');
         if (hasVal && email) contributingUnits.add(email);
@@ -944,6 +974,62 @@ export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = n
       }
     }
 
+    const filteredRevisions = {};
+    for (const form of forms) {
+      const formRev = workflow.revisions?.[form.id];
+      if (!formRev || typeof formRev !== 'object') continue;
+      const approvedEmails = new Set([spiEmail]);
+      const approvedPics = new Set(normalizePicList(callerUser.picCodes || ['SPI']));
+      if (!form.renbangExplicitlyLocked) {
+        const prefix = `${form.id}:`;
+        const unitsByEmail = new Map(
+          (Array.isArray(form.units) ? form.units : [])
+            .filter((u) => u?.email)
+            .map((u) => [String(u.email).trim().toLowerCase(), u]),
+        );
+        for (const [entryKey, subVal] of Object.entries(workflow.submissions || {})) {
+          if (!entryKey.startsWith(prefix) || !subVal) continue;
+          if (!['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
+          const em = entryKey.slice(prefix.length).trim().toLowerCase();
+          approvedEmails.add(em);
+          const uMeta = unitsByEmail.get(em);
+          normalizePicList(
+            (Array.isArray(subVal.picCodes) && subVal.picCodes.length > 0)
+              ? subVal.picCodes
+              : (uMeta?.picCodes || []),
+          ).forEach((p) => approvedPics.add(p));
+        }
+      }
+      const allowedItemIds = new Set();
+      const allowedSecCodes = new Set();
+      (form.sections || []).forEach((sec) => {
+        (sec.items || []).forEach((item) => {
+          const primary = resolveRowPrimaryPic(item);
+          if (canCallerEditKpiRow(item, callerUser) || (primary && approvedPics.has(primary))) {
+            if (item?.id) allowedItemIds.add(item.id);
+            if (sec?.code) allowedSecCodes.add(sec.code);
+          }
+        });
+      });
+      const safeItems = {};
+      for (const [itemId, revVal] of Object.entries(formRev.items || {})) {
+        const revEmail = String(revVal?.targetEmail || '').trim().toLowerCase();
+        if (allowedItemIds.has(itemId) && (!revEmail || approvedEmails.has(revEmail))) {
+          safeItems[itemId] = revVal;
+        }
+      }
+      const safeSections = {};
+      for (const [secCode, revVal] of Object.entries(formRev.sections || {})) {
+        const revEmail = String(revVal?.targetEmail || '').trim().toLowerCase();
+        if (allowedSecCodes.has(secCode) && (!revEmail || approvedEmails.has(revEmail))) {
+          safeSections[secCode] = revVal;
+        }
+      }
+      if (Object.keys(safeItems).length > 0 || Object.keys(safeSections).length > 0) {
+        filteredRevisions[form.id] = { items: safeItems, sections: safeSections };
+      }
+    }
+
     return {
       ...workflow,
       forms: annotatedForms,
@@ -952,6 +1038,7 @@ export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = n
       evidence: filteredEvidence,
       drafts: filteredDrafts,
       adminOverrides: filteredOverrides,
+      revisions: filteredRevisions,
     };
   }
   const callerEmail = String(callerUser.email || '').toLowerCase();
@@ -971,6 +1058,7 @@ export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = n
   // kolaborasi Co-PIC Read-Only pasca-disahkan Admin, serta override Admin pada baris PIC milik unit sendiri)
   // tanpa mengekspos draf mentah atau pengajuan unit lain yang belum disahkan.
   const scopedAdminOverrides = {};
+  const scopedRevisions = {};
   const sanitizedForms = (Array.isArray(workflow.forms) ? workflow.forms : []).map((form) => {
     const sharedValues = {};
     const sharedNotes = {};
@@ -981,6 +1069,7 @@ export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = n
     const coPicPrimaryPicByItemId = new Map();
     const ownEditableSubKeys = new Set();
     const ownEditableItemIds = new Set();
+    const ownEditableSectionCodes = new Set();
     const allCustomFormulaSubKeys = new Set();
     const subKeyByCoord = new Map();
     let rowCursor = 2;
@@ -997,6 +1086,7 @@ export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = n
         }
         if (isOwnEditable && item?.id) {
           ownEditableItemIds.add(item.id);
+          if (sec?.code) ownEditableSectionCodes.add(sec.code);
         }
         const subs = item.subrows || item.inputs || [];
         subs.forEach((sub, idx) => {
@@ -1127,6 +1217,27 @@ export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = n
         };
       }
     }
+    const formRev = workflow.revisions?.[form.id];
+    if (formRev && typeof formRev === 'object') {
+      const safeRevItems = {};
+      for (const [itemId, revVal] of Object.entries(formRev.items || {})) {
+        const revEmail = String(revVal?.targetEmail || '').trim().toLowerCase();
+        if (ownEditableItemIds.has(itemId) && (!revEmail || revEmail === callerEmail)) {
+          safeRevItems[itemId] = revVal;
+        }
+      }
+      const safeRevSections = {};
+      for (const [secCode, revVal] of Object.entries(formRev.sections || {})) {
+        const revEmail = String(revVal?.targetEmail || '').trim().toLowerCase();
+        if (ownEditableSectionCodes.has(secCode) && (!revEmail || revEmail === callerEmail)) {
+          safeRevSections[secCode] = revVal;
+        }
+      }
+      if (Object.keys(safeRevItems).length > 0 || Object.keys(safeRevSections).length > 0) {
+        scopedRevisions[form.id] = { items: safeRevItems, sections: safeRevSections };
+      }
+    }
+
     const hasSharedExtra = Object.keys(sharedValues).length > 0
       || Object.keys(sharedNotes).length > 0
       || Object.keys(sharedEvidenceByItem).length > 0
@@ -1149,7 +1260,57 @@ export function filterKpiWorkflowForCaller(workflow, callerUser, periodsList = n
     evidence: filterByOwnEmail(workflow.evidence),
     drafts: filterByOwnEmail(workflow.drafts),
     adminOverrides: scopedAdminOverrides,
+    revisions: scopedRevisions,
   };
+}
+
+export function sanitizeAuditLogsForCaller(auditList, caller, workflow = null) {
+  if (!Array.isArray(auditList) || !caller) return [];
+  if (caller.role === 'superadmin_prp') return auditList;
+  if (caller.role === 'pimpinan') return [];
+  const callerEmail = String(caller.email || '').trim().toLowerCase();
+  if (caller.role !== 'spi') {
+    return auditList.filter((entry) => String(entry?.actor || '').trim().toLowerCase() === callerEmail);
+  }
+
+  // Untuk Auditor SPI, samarkan ID berkas [evf_*] dan nama file pada unggahan bukti unit yang belum disahkan
+  const approvedFileIds = new Set();
+  const wf = workflow && typeof workflow === 'object' ? workflow : {};
+  const formsById = new Map(
+    (Array.isArray(wf.forms) ? wf.forms : []).map((f) => [String(f?.id || ''), f]),
+  );
+  for (const [entryKey, evList] of Object.entries(wf.evidence || {})) {
+    if (!Array.isArray(evList)) continue;
+    const { formId, email: keyEmail } = splitFormAndEmailKey(entryKey);
+    const formObj = formsById.get(String(formId));
+    const subVal = wf.submissions?.[entryKey];
+    const isVisibleToSpi = keyEmail === callerEmail
+      || (subVal && ['APPROVED', 'LOCKED'].includes(subVal.status) && !formObj?.renbangExplicitlyLocked);
+    if (!isVisibleToSpi) continue;
+    for (const ev of evList) {
+      if (!ev || typeof ev !== 'object') continue;
+      if (ev.fileId) approvedFileIds.add(String(ev.fileId).trim().toLowerCase());
+      if (typeof ev.fileUrl === 'string') {
+        const m = ev.fileUrl.match(/\b(evf_[a-f0-9]{16,64})\b/i);
+        if (m) approvedFileIds.add(m[1].toLowerCase());
+      }
+    }
+  }
+
+  return auditList.map((entry) => {
+    if (!entry || entry.action !== 'EVIDENCE_FILE_UPLOADED') return entry;
+    const actorLower = String(entry.actor || '').trim().toLowerCase();
+    if (actorLower === callerEmail) return entry;
+    const detailStr = String(entry.detail || '');
+    const idMatch = detailStr.match(/\b(evf_[a-f0-9]{16,64})\b/i);
+    if (idMatch && approvedFileIds.has(idMatch[1].toLowerCase())) {
+      return entry;
+    }
+    return {
+      ...entry,
+      detail: 'Unggahan berkas bukti unit (tersembunyi hingga pengajuan disahkan Admin)',
+    };
+  });
 }
 
 function buildFormIdForPeriod(periodObj) {

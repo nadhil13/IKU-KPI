@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+
+const pbkdf2Async = promisify(crypto.pbkdf2);
 
 const PLACEHOLDER_SECRET_RE = /^(ganti_dengan_|change_me|replace_me|example|secret|placeholder)/i;
 
@@ -46,7 +49,10 @@ const JWT_SIGNING_KEY = Buffer.from(
 const EVIDENCE_HMAC_KEY = Buffer.from(
   crypto.hkdfSync('sha256', Buffer.from(TOKEN_SECRET, 'utf8'), 'performa-itpln', 'evidence-url-v1', 32),
 );
-const PBKDF2_ITERATIONS = 120000;
+const AUDIT_HMAC_KEY = Buffer.from(
+  crypto.hkdfSync('sha256', Buffer.from(TOKEN_SECRET, 'utf8'), 'performa-itpln', 'audit-chain-v1', 32),
+);
+export const PBKDF2_ITERATIONS = 210000;
 const PBKDF2_KEYLEN = 64;
 const PBKDF2_DIGEST = 'sha512';
 export const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
@@ -59,6 +65,21 @@ export function hashPassword(plainPassword, existingSalt = null) {
     .pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST)
     .toString('hex');
   return `pbkdf2_sha512$${PBKDF2_ITERATIONS}$${salt}$${derived}`;
+}
+
+export async function hashPasswordAsync(plainPassword, existingSalt = null) {
+  const password = String(plainPassword ?? '');
+  const salt = existingSalt || crypto.randomBytes(16).toString('hex');
+  const derived = (await pbkdf2Async(password, salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST)).toString('hex');
+  return `pbkdf2_sha512$${PBKDF2_ITERATIONS}$${salt}$${derived}`;
+}
+
+export function needsPasswordRehash(storedHash) {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha512') return true;
+  const iterations = Number(parts[1]);
+  return !Number.isFinite(iterations) || iterations < PBKDF2_ITERATIONS;
 }
 
 export function verifyPassword(plainPassword, storedHash) {
@@ -77,6 +98,25 @@ export function verifyPassword(plainPassword, storedHash) {
   if (expectedBuf.length !== actualBuf.length) return false;
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
 }
+
+export async function verifyPasswordAsync(plainPassword, storedHash) {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha512') return false;
+  const iterations = Number(parts[1]);
+  const salt = parts[2];
+  const expectedHex = parts[3];
+  if (!Number.isFinite(iterations) || iterations < 10000 || !salt || !expectedHex) return false;
+  const actualHex = (
+    await pbkdf2Async(String(plainPassword ?? ''), salt, iterations, PBKDF2_KEYLEN, PBKDF2_DIGEST)
+  ).toString('hex');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  const actualBuf = Buffer.from(actualHex, 'hex');
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+export const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(24).toString('hex'));
 
 function base64UrlEncode(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
@@ -171,6 +211,24 @@ export function computeSha256(input) {
   return crypto.createHash('sha256').update(raw).digest('hex');
 }
 
+export function needsSpreadsheetEscape(raw) {
+  const str = String(raw ?? '');
+  if (!str) return false;
+  if (/^[\t\r\n]/.test(str)) return true;
+  const trimmed = str.trimStart();
+  if (!trimmed || trimmed === '-') return false;
+  if (/^[=+@]/.test(trimmed)) return true;
+  if (trimmed.startsWith('-')) {
+    return !/^-\d+(?:[.,]\d+)?%?$/.test(trimmed.trim());
+  }
+  return false;
+}
+
+export function escapeSpreadsheetFormula(raw) {
+  const str = String(raw ?? '');
+  return needsSpreadsheetEscape(str) ? `'${str}` : str;
+}
+
 export function signHmacHex(message) {
   return crypto.createHmac('sha256', EVIDENCE_HMAC_KEY).update(String(message)).digest('hex');
 }
@@ -186,6 +244,81 @@ export function verifyHmacHex(message, providedHex) {
   return crypto.timingSafeEqual(a, b);
 }
 
+export function signAuditHmacHex(message) {
+  return crypto.createHmac('sha256', AUDIT_HMAC_KEY).update(String(message)).digest('hex');
+}
+
+export function verifyAuditHmacHex(message, providedHex) {
+  if (!providedHex || typeof providedHex !== 'string' || !/^[a-f0-9]{64}$/i.test(providedHex)) {
+    return false;
+  }
+  const expected = signAuditHmacHex(message);
+  const a = Buffer.from(expected, 'hex');
+  const b = Buffer.from(providedHex.toLowerCase(), 'hex');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function isTrustedOrigin(req, rawOrigin = '', env = process.env) {
+  const origin = String(rawOrigin || '').trim();
+  if (!origin) return false;
+  let parsedOrigin;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== 'https:' && parsedOrigin.protocol !== 'http:') {
+    return false;
+  }
+
+  const isProd = env?.NODE_ENV === 'production' || Boolean(env?.VERCEL);
+  const originLower = parsedOrigin.origin.toLowerCase();
+  const originHost = parsedOrigin.host.toLowerCase();
+  const reqHost = String(req?.headers?.host || '').trim().toLowerCase();
+  const isHttpsReq = Boolean(
+    req?.socket?.encrypted
+    || String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase().includes('https')
+    || env?.VERCEL,
+  );
+
+  if (!isProd && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(originLower)) {
+    return true;
+  }
+  if (reqHost && originHost === reqHost) {
+    if (!isProd || !isHttpsReq || parsedOrigin.protocol === 'https:') {
+      return true;
+    }
+  }
+
+  const configuredOrigins = String(env?.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase().replace(/\/+$/, ''))
+    .filter((s) => s.startsWith('https://') || (!isProd && s.startsWith('http://')));
+  if (configuredOrigins.includes(originLower)) {
+    return true;
+  }
+
+  const vercelProdHost = String(env?.VERCEL_PROJECT_PRODUCTION_URL || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '');
+  const vercelBranchHost = String(env?.VERCEL_URL || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '');
+  if (vercelProdHost && originLower === `https://${vercelProdHost}`) {
+    return true;
+  }
+  if (vercelBranchHost && originLower === `https://${vercelBranchHost}`) {
+    return true;
+  }
+
+  return false;
+}
+
 export function applySecurityHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -195,6 +328,7 @@ export function applySecurityHeaders(req, res) {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-XSS-Protection', '0');
   res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  res.setHeader('Vary', 'Origin');
   const isHttps = Boolean(
     req.socket?.encrypted
     || String(req.headers?.['x-forwarded-proto'] || '').toLowerCase().includes('https')
@@ -205,37 +339,12 @@ export function applySecurityHeaders(req, res) {
   }
 
   const origin = req.headers?.origin;
-  if (origin) {
-    const reqHost = String(req.headers?.host || '').toLowerCase();
-    const configuredOrigins = String(process.env.ALLOWED_ORIGINS || '')
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    const vercelProdHost = String(process.env.VERCEL_PROJECT_PRODUCTION_URL || '').trim().toLowerCase();
-    const vercelBranchHost = String(process.env.VERCEL_URL || '').trim().toLowerCase();
-    let originAllowed = false;
-    try {
-      const parsedOrigin = new URL(origin);
-      const originHost = parsedOrigin.host.toLowerCase();
-      originAllowed =
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
-        (reqHost && originHost === reqHost) ||
-        configuredOrigins.includes(origin.toLowerCase()) ||
-        configuredOrigins.includes(originHost) ||
-        (vercelProdHost && originHost === vercelProdHost) ||
-        (vercelBranchHost && originHost === vercelBranchHost) ||
-        /^https:\/\/iku-kpi(-[a-z0-9-]+)?\.vercel\.app$/i.test(origin);
-    } catch {
-      originAllowed = false;
-    }
-    if (originAllowed) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id, X-CSRF-Token, X-Tab-Isolated');
-      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Archive-File-Count, X-Archive-Entry-Count');
-      res.setHeader('Vary', 'Origin');
-    }
+  if (origin && isTrustedOrigin(req, origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Id, X-CSRF-Token, X-Tab-Isolated');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Archive-File-Count, X-Archive-Entry-Count');
   }
 }
 
@@ -274,13 +383,35 @@ export function extractTokenFromRequest(req, urlObj = null, { allowQueryToken = 
   return null;
 }
 
-export function getClientIp(req) {
-  const trustProxy = process.env.TRUST_PROXY === '1' || Boolean(process.env.VERCEL);
+export function isCookieAuthenticatedRequest(req) {
+  const authHeader = String(req?.headers?.authorization || '');
+  if (authHeader.toLowerCase().startsWith('bearer ')) return false;
+  const cookies = parseCookies(req?.headers?.cookie);
+  return Boolean(cookies.performa_access_token);
+}
+
+export function getClientIp(req, env = process.env) {
+  const isVercel = Boolean(env?.VERCEL);
+  if (isVercel) {
+    const vercelFwd = String(req?.headers?.['x-vercel-forwarded-for'] || '').trim();
+    if (vercelFwd) {
+      const parts = vercelFwd.split(',').map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1];
+    }
+    const realIp = String(req?.headers?.['x-real-ip'] || '').trim();
+    if (realIp) return realIp;
+  }
+  const trustProxy = env?.TRUST_PROXY === '1' || isVercel;
   if (trustProxy) {
-    const forwarded = req.headers?.['x-forwarded-for'];
-    if (typeof forwarded === 'string' && forwarded.trim()) {
-      return forwarded.split(',')[0].trim();
+    const forwarded = String(req?.headers?.['x-forwarded-for'] || '').trim();
+    if (forwarded) {
+      const parts = forwarded.split(',').map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) {
+        const hops = Math.max(1, Number.parseInt(String(env?.TRUST_PROXY_HOPS || '1'), 10) || 1);
+        const idx = Math.max(0, parts.length - hops);
+        return parts[idx];
+      }
     }
   }
-  return req.socket?.remoteAddress || '127.0.0.1';
+  return req?.socket?.remoteAddress || '127.0.0.1';
 }

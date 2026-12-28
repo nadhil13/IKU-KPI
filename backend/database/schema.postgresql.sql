@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   name VARCHAR(255) NOT NULL,
   short_name VARCHAR(120),
-  role VARCHAR(32) NOT NULL CHECK (role IN ('superadmin_prp', 'kpi_only', 'iku_only', 'dual', 'spi')),
+  role VARCHAR(32) NOT NULL CHECK (role IN ('superadmin_prp', 'pimpinan', 'kpi_only', 'spi')),
   role_title VARCHAR(160),
   badge VARCHAR(120),
   allowed_portals_json JSONB NOT NULL DEFAULT '["kpi"]'::jsonb,
@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS users (
   avatar VARCHAR(32),
   status VARCHAR(32) NOT NULL DEFAULT 'Aktif' CHECK (status IN ('Aktif', 'Nonaktif')),
   must_change_password SMALLINT NOT NULL DEFAULT 0,
+  last_login_at TIMESTAMPTZ,
+  password_updated_at BIGINT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -32,7 +35,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_agent TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at BIGINT NOT NULL,
-  revoked_at TIMESTAMPTZ
+  revoked_at TIMESTAMPTZ,
+  last_seen_at BIGINT NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_email ON sessions (email);
@@ -88,8 +92,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   actor VARCHAR(190) NOT NULL,
   ip VARCHAR(64),
   at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  prev_hash VARCHAR(64) NOT NULL,
-  entry_hash VARCHAR(64) NOT NULL
+  prev_hash VARCHAR(128) NOT NULL,
+  entry_hash VARCHAR(128) NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_at ON audit_logs (at DESC);

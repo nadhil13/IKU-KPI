@@ -12,7 +12,7 @@
     "start": "node backend/src/server.js",
     "alpha": "vite build && node backend/src/server.js",
     "db:check": "node backend/src/scripts/dbCheck.js",
-    "test": "node --test tests/governance.test.mjs tests/kpi.test.mjs tests/backend.test.mjs tests/evidenceLink.test.mjs tests/guideAssignments.test.mjs tests/ambiguousNumber.test.mjs tests/securityWave1.test.mjs"
+    "test": "node --test tests/governance.test.mjs tests/kpi.test.mjs tests/backend.test.mjs tests/evidenceLink.test.mjs tests/guideAssignments.test.mjs tests/ambiguousNumber.test.mjs tests/securityWave1.test.mjs tests/securityWave2.test.mjs"
   },
   "dependencies": {
     "@gsap/react": "^2.1.2",
@@ -22,8 +22,7 @@
     "lucide-react": "^1.52.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "react-router-dom": "^7.18.5",
-    "three": "^0.186.1"
+    "react-router-dom": "^7.18.5"
   },
   "devDependencies": {
     "@types/react": "^19.2.18",

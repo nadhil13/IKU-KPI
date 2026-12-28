@@ -4,7 +4,19 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { hashPassword, verifyPassword, computeSha256, isExplicitAppSecretConfigured } from '../config/security.js';
+import {
+  ACCESS_TOKEN_TTL_SECONDS,
+  DUMMY_PASSWORD_HASH,
+  hashPassword,
+  hashPasswordAsync,
+  verifyPassword,
+  verifyPasswordAsync,
+  needsPasswordRehash,
+  computeSha256,
+  signAuditHmacHex,
+  verifyAuditHmacHex,
+  isExplicitAppSecretConfigured,
+} from '../config/security.js';
 import { getRemotePersistenceStatus, isRemotePersistenceEnabled, registerPostImportMigrationHook } from './remotePersistence.js';
 import { KPI_SECTIONS_CONFIG } from '../../../src/features/kpi/kpiTemplateConfig.js';
 import { normalizeKpiSections } from '../../../src/features/kpi/kpiSchema.js';
@@ -725,9 +737,14 @@ export function closeDatabase() {
   resolvedDbPath = null;
 }
 
-const sharedDefaultPasswordHash = hashPassword(
-  process.env.PERFORMA_SEED_PASSWORD || crypto.randomBytes(32).toString('base64url'),
-);
+function shouldForceSeedPasswordRotation() {
+  return process.env.NODE_ENV === 'production' || process.env.PERFORMA_ENFORCE_SEED_ROTATION === '1';
+}
+
+function buildUniqueSeedPasswordHash() {
+  const rawSeed = process.env.PERFORMA_SEED_PASSWORD || crypto.randomBytes(32).toString('base64url');
+  return hashPassword(rawSeed);
+}
 
 function applyKpiRoleSeparationMigrations(db) {
   db.prepare("DELETE FROM users WHERE email IN ('iku@itpln.ac.id', 'kpi@itpln.ac.id') OR role = 'iku_only'").run();
@@ -740,7 +757,7 @@ function applyKpiRoleSeparationMigrations(db) {
       INSERT OR IGNORE INTO users (
         email, id, code, password_hash, name, short_name, role, role_title,
         badge, allowed_portals_json, pic_codes_json, unit, avatar, status, must_change_password, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const updateCanonical = db.prepare(`
       UPDATE users
@@ -757,25 +774,30 @@ function applyKpiRoleSeparationMigrations(db) {
       WHERE email = ?
     `);
 
+    const forceSeedChange = shouldForceSeedPasswordRotation() ? 1 : 0;
+    const existsEmailStmt = db.prepare('SELECT 1 FROM users WHERE email = ?');
     for (const acc of SEED_ACCOUNTS) {
       const emailLower = acc.email.toLowerCase();
-      insertMissing.run(
-        emailLower,
-        acc.id,
-        acc.code,
-        sharedDefaultPasswordHash,
-        acc.name,
-        acc.shortName,
-        acc.role,
-        acc.roleTitle,
-        acc.badge,
-        JSON.stringify(acc.allowedPortals),
-        JSON.stringify(acc.picCodes),
-        acc.unit,
-        acc.avatar,
-        acc.status,
-        now,
-      );
+      if (!existsEmailStmt.get(emailLower)) {
+        insertMissing.run(
+          emailLower,
+          acc.id,
+          acc.code,
+          buildUniqueSeedPasswordHash(),
+          acc.name,
+          acc.shortName,
+          acc.role,
+          acc.roleTitle,
+          acc.badge,
+          JSON.stringify(acc.allowedPortals),
+          JSON.stringify(acc.picCodes),
+          acc.unit,
+          acc.avatar,
+          acc.status,
+          forceSeedChange,
+          now,
+        );
+      }
       updateCanonical.run(
         acc.code,
         acc.name,
@@ -900,26 +922,32 @@ function applyKpiRoleSeparationMigrations(db) {
       INSERT OR IGNORE INTO users (
         email, id, code, password_hash, name, short_name, role, role_title,
         badge, allowed_portals_json, pic_codes_json, unit, avatar, status, must_change_password, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    const forceSeedChange = shouldForceSeedPasswordRotation() ? 1 : 0;
+    const existsPimpinanStmt = db.prepare('SELECT 1 FROM users WHERE email = ?');
     for (const acc of SEED_ACCOUNTS.filter((a) => a.role === 'pimpinan')) {
-      insertPimpinan.run(
-        acc.email.toLowerCase(),
-        acc.id,
-        acc.code,
-        sharedDefaultPasswordHash,
-        acc.name,
-        acc.shortName,
-        acc.role,
-        acc.roleTitle,
-        acc.badge,
-        JSON.stringify(acc.allowedPortals),
-        JSON.stringify([]),
-        acc.unit,
-        acc.avatar,
-        acc.status,
-        now,
-      );
+      const emailLower = acc.email.toLowerCase();
+      if (!existsPimpinanStmt.get(emailLower)) {
+        insertPimpinan.run(
+          emailLower,
+          acc.id,
+          acc.code,
+          buildUniqueSeedPasswordHash(),
+          acc.name,
+          acc.shortName,
+          acc.role,
+          acc.roleTitle,
+          acc.badge,
+          JSON.stringify(acc.allowedPortals),
+          JSON.stringify([]),
+          acc.unit,
+          acc.avatar,
+          acc.status,
+          forceSeedChange,
+          now,
+        );
+      }
     }
     db.prepare(`
       INSERT OR IGNORE INTO kv_store (store_key, payload_json, version, checksum, updated_by, updated_at)
@@ -1038,9 +1066,10 @@ function seedDefaultAccounts(db) {
     INSERT OR IGNORE INTO users (
       email, id, code, password_hash, name, short_name, role, role_title,
       badge, allowed_portals_json, pic_codes_json, unit, avatar, status, must_change_password, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const now = new Date().toISOString();
+  const forceSeedChange = shouldForceSeedPasswordRotation() ? 1 : 0;
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const acc of SEED_ACCOUNTS) {
@@ -1048,7 +1077,7 @@ function seedDefaultAccounts(db) {
         acc.email.toLowerCase(),
         acc.id,
         acc.code || '',
-        sharedDefaultPasswordHash,
+        buildUniqueSeedPasswordHash(),
         acc.name,
         acc.shortName || acc.name,
         acc.role,
@@ -1059,6 +1088,7 @@ function seedDefaultAccounts(db) {
         acc.unit || '',
         acc.avatar || 'USR',
         acc.status || 'Aktif',
+        forceSeedChange,
         now,
       );
     }
@@ -1127,12 +1157,39 @@ export function listAllUsers() {
 
 export function verifyUserCredentials(email, plainPassword) {
   const record = findUserByEmail(email);
-  if (!record) return { ok: false, reason: 'USER_NOT_FOUND' };
-  if (record.status === 'Nonaktif') return { ok: false, reason: 'USER_INACTIVE' };
+  if (!record) {
+    verifyPassword(plainPassword, DUMMY_PASSWORD_HASH);
+    return { ok: false, reason: 'USER_NOT_FOUND' };
+  }
   const valid = verifyPassword(plainPassword, record.passwordHash);
   if (!valid) return { ok: false, reason: 'INVALID_PASSWORD' };
+  if (record.status === 'Nonaktif') return { ok: false, reason: 'USER_INACTIVE' };
   const { passwordHash: _ignored, ...safeUser } = record;
-  return { ok: true, user: safeUser };
+  return { ok: true, user: safeUser, needsRehash: needsPasswordRehash(record.passwordHash) };
+}
+
+export async function verifyUserCredentialsAsync(email, plainPassword) {
+  const record = findUserByEmail(email);
+  if (!record) {
+    await verifyPasswordAsync(plainPassword, DUMMY_PASSWORD_HASH);
+    return { ok: false, reason: 'USER_NOT_FOUND' };
+  }
+  const valid = await verifyPasswordAsync(plainPassword, record.passwordHash);
+  if (!valid) return { ok: false, reason: 'INVALID_PASSWORD' };
+  if (record.status === 'Nonaktif') return { ok: false, reason: 'USER_INACTIVE' };
+  const { passwordHash: _ignored, ...safeUser } = record;
+  return { ok: true, user: safeUser, needsRehash: needsPasswordRehash(record.passwordHash) };
+}
+
+export async function rehashUserPasswordByEmail(email, plainPassword) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !plainPassword) return false;
+  const db = getDatabase();
+  const upgradedHash = await hashPasswordAsync(plainPassword);
+  const info = db
+    .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE email = ?')
+    .run(upgradedHash, new Date().toISOString(), cleanEmail);
+  return Number(info?.changes) > 0;
 }
 
 export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.id') {
@@ -1140,7 +1197,9 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
   const db = getDatabase();
   const now = new Date().toISOString();
   const cleanActor = String(actorEmail || 'admin@itpln.ac.id').trim().toLowerCase();
-  const existingStmt = db.prepare('SELECT password_hash, must_change_password, created_at FROM users WHERE email = ?');
+  const existingStmt = db.prepare('SELECT password_hash, must_change_password, created_at, role, pic_codes_json FROM users WHERE email = ?');
+  const sysCfgForPw = readKvStore('prp_system_config', {}).value || {};
+  const minPwLen = Math.max(8, Math.min(64, Number(sysCfgForPw.minimumPasswordLength ?? sysCfgForPw.passwordMinLength) || 8));
   const upsertStmt = db.prepare(`
     INSERT INTO users (
       email, id, code, password_hash, name, short_name, role, role_title,
@@ -1174,7 +1233,9 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
     usersArray.forEach((u, idx) => {
       if (!u?.email || typeof u.email !== 'string') return;
       const email = u.email.trim().toLowerCase();
-      if (!email) return;
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw Object.assign(new Error(`Alamat email pengguna tidak valid (${email || 'kosong'}).`), { status: 400 });
+      }
       if (u._deleted === true || u.deleted === true) {
         if (email !== cleanActor) {
           deleteUserStmt.run(email);
@@ -1186,21 +1247,47 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
       const existing = existingStmt.get(email);
       const rawPw = typeof u.password === 'string' ? u.password : '';
       const hasValidIncomingPw = Boolean(rawPw && rawPw !== '********');
+      if (hasValidIncomingPw) {
+        if (!rawPw.trim()) {
+          throw Object.assign(new Error('Kata sandi tidak boleh hanya berisi spasi.'), { status: 400 });
+        }
+        if (rawPw.length < minPwLen || rawPw.length > 256) {
+          throw Object.assign(new Error(`Kata sandi harus terdiri dari ${minPwLen} hingga 256 karakter.`), { status: 400 });
+        }
+      }
       const shouldUpdateExistingPw = hasValidIncomingPw && (
         u.passwordUpdatedByAdmin === true
         || (u.mustChangePassword === true && !existing?.must_change_password)
       );
       const pwHash = !existing
-        ? (hasValidIncomingPw ? hashPassword(rawPw) : sharedDefaultPasswordHash)
+        ? (hasValidIncomingPw ? hashPassword(rawPw) : buildUniqueSeedPasswordHash())
         : (shouldUpdateExistingPw ? hashPassword(rawPw) : existing.password_hash);
       const mustChangePw = typeof u.mustChangePassword === 'boolean'
         ? (u.mustChangePassword ? 1 : 0)
         : (existing ? Number(existing.must_change_password) || 0 : 0);
       const role = ['superadmin_prp', 'pimpinan', 'kpi_only', 'dual', 'spi'].includes(u.role) ? u.role : 'kpi_only';
+      if (role === 'dual' && (!existing || existing.role !== 'dual')) {
+        throw Object.assign(
+          new Error('Peran dual tidak didukung untuk akun baru. Gunakan kpi_only, spi, pimpinan, atau superadmin_prp.'),
+          { status: 400 },
+        );
+      }
       const portals = ['kpi'];
       const picCodes = role === 'superadmin_prp' || role === 'pimpinan'
         ? []
         : (Array.isArray(u.picCodes) ? u.picCodes : []);
+      let prevPicArr = [];
+      if (existing?.pic_codes_json) {
+        try {
+          const parsed = JSON.parse(existing.pic_codes_json);
+          if (Array.isArray(parsed)) prevPicArr = parsed;
+        } catch {
+          prevPicArr = [];
+        }
+      }
+      const prevPicNorm = JSON.stringify(prevPicArr.map((c) => String(c || '').trim().toUpperCase()).sort());
+      const nextPicNorm = JSON.stringify(picCodes.map((c) => String(c || '').trim().toUpperCase()).sort());
+      const roleOrPicChanged = Boolean(existing && (existing.role !== role || prevPicNorm !== nextPicNorm));
       const nextStatus = u.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
       const rawAvatar = String(u.avatar || '').trim().toUpperCase();
       const derivedAvatar = rawAvatar && rawAvatar !== 'PIC'
@@ -1247,7 +1334,7 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
         resolvedCreatedAt,
         now,
       );
-      if (existing && (nextStatus === 'Nonaktif' || shouldUpdateExistingPw)) {
+      if (existing && (nextStatus === 'Nonaktif' || shouldUpdateExistingPw || roleOrPicChanged)) {
         revokeAllSessionsStmt.run(now, email);
         if (shouldUpdateExistingPw) {
           db.prepare('UPDATE users SET password_updated_at = ? WHERE email = ?').run(Math.floor(Date.now() / 1000), email);
@@ -1275,23 +1362,7 @@ export function syncUsersListFromAdmin(usersArray, actorEmail = 'admin@itpln.ac.
   } catch (err) {
     try {
       db.exec('ROLLBACK TO SAVEPOINT sp_sync_users');
-      // Aturan Tata Kelola Superadmin Tunggal: pastikan tepat 1 akun Superadmin aktif (tidak boleh ganda atau nol)
-    const superadminRows = db.prepare("SELECT email, status FROM users WHERE role = 'superadmin_prp'").all();
-    const activeSuperadmins = superadminRows.filter((r) => r.status === 'Aktif');
-    if (superadminRows.length > 1) {
-      throw Object.assign(
-        new Error('Aturan Tata Kelola: Akun Superadmin hanya boleh dimiliki oleh satu pihak tunggal agar tidak terjadi bentrok data dan konfigurasi.'),
-        { status: 409 },
-      );
-    }
-    if (activeSuperadmins.length === 0) {
-      throw Object.assign(
-        new Error('Minimal satu akun Superadmin aktif harus tetap tersedia.'),
-        { status: 400 },
-      );
-    }
-
-    db.exec('RELEASE SAVEPOINT sp_sync_users');
+      db.exec('RELEASE SAVEPOINT sp_sync_users');
     } catch {
       // Abaikan bila savepoint sudah ditutup
     }
@@ -1348,6 +1419,29 @@ export function changeUserPasswordByEmail(email, newPassword, keepJti = null) {
     SET password_hash = ?, must_change_password = 0, password_updated_at = ?, updated_at = ?
     WHERE email = ?
   `).run(hashPassword(newPassword), nowSec, now, cleanEmail);
+  if (keepJti) {
+    db.prepare('UPDATE sessions SET revoked_at = ? WHERE email = ? AND jti != ? AND revoked_at IS NULL').run(now, cleanEmail, keepJti);
+  } else {
+    db.prepare('UPDATE sessions SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL').run(now, cleanEmail);
+  }
+  appendAuditLog('PASSWORD_DIUBAH', `Kata sandi ${cleanEmail} diperbarui`, cleanEmail);
+  return rowToUser(db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail));
+}
+
+export async function changeUserPasswordByEmailAsync(email, newPassword, keepJti = null) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !newPassword) return null;
+  const existing = findUserByEmail(cleanEmail);
+  if (!existing) return null;
+  const newHash = await hashPasswordAsync(newPassword);
+  const db = getDatabase();
+  const now = new Date().toISOString();
+  const nowSec = Math.floor(Date.now() / 1000);
+  db.prepare(`
+    UPDATE users
+    SET password_hash = ?, must_change_password = 0, password_updated_at = ?, updated_at = ?
+    WHERE email = ?
+  `).run(newHash, nowSec, now, cleanEmail);
   if (keepJti) {
     db.prepare('UPDATE sessions SET revoked_at = ? WHERE email = ? AND jti != ? AND revoked_at IS NULL').run(now, cleanEmail, keepJti);
   } else {
@@ -1482,17 +1576,36 @@ export function revokeNonAdminSessions() {
   };
 }
 
-export function revokeSessionRecord(jti) {
+export function revokeSessionRecord(jti, meta = {}) {
   if (!jti) return;
   const db = getDatabase();
-  db.prepare('UPDATE sessions SET revoked_at = ? WHERE jti = ?').run(new Date().toISOString(), jti);
+  const nowIso = new Date().toISOString();
+  const existing = db.prepare('SELECT jti FROM sessions WHERE jti = ?').get(jti);
+  if (existing) {
+    db.prepare('UPDATE sessions SET revoked_at = ? WHERE jti = ?').run(nowIso, jti);
+    return;
+  }
+  const expSec = Number(meta?.expiresAt) || (Math.floor(Date.now() / 1000) + ACCESS_TOKEN_TTL_SECONDS);
+  db.prepare(`
+    INSERT OR REPLACE INTO sessions (jti, email, role, ip, user_agent, created_at, expires_at, revoked_at, last_seen_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, -1)
+  `).run(
+    String(jti),
+    String(meta?.email || '').trim().toLowerCase(),
+    String(meta?.role || ''),
+    String(meta?.ip || ''),
+    String(meta?.userAgent || ''),
+    nowIso,
+    expSec,
+    nowIso,
+  );
 }
 
 export function isSessionActive(jti) {
   if (!jti) return false;
   const db = getDatabase();
   const row = db.prepare('SELECT revoked_at, expires_at FROM sessions WHERE jti = ?').get(jti);
-  if (!row) return true;
+  if (!row) return false;
   if (row.revoked_at) return false;
   const numericExp = Number(row.expires_at);
   const expSeconds = Number.isFinite(numericExp)
@@ -1724,15 +1837,22 @@ export function appendAuditLog(action, detail, actor = 'system', ip = '127.0.0.1
     const prevHash = lastRow?.entry_hash || 'GENESIS_PERFORMA_ITPLN_2026';
     const at = new Date().toISOString();
     const id = `aud_${crypto.randomUUID()}`;
-    const entryHash = computeSha256(`${prevHash}|${id}|${action}|${detail}|${actor}|${at}`);
+    const cleanAction = String(action);
+    const cleanDetail = String(detail);
+    const cleanActor = String(actor);
+    const cleanIp = String(ip || '');
 
-    db.prepare(`
+    const info = db.prepare(`
       INSERT INTO audit_logs (id, action, detail, actor, ip, at, prev_hash, entry_hash)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, String(action), String(detail), String(actor), String(ip || ''), at, prevHash, entryHash);
+    `).run(id, cleanAction, cleanDetail, cleanActor, cleanIp, at, prevHash, 'pending');
+    const seq = Number(info.lastInsertRowid);
+    const canonical = JSON.stringify([prevHash, seq, id, cleanAction, cleanDetail, cleanActor, cleanIp, at]);
+    const entryHash = `hmac_sha256:${signAuditHmacHex(canonical)}`;
+    db.prepare('UPDATE audit_logs SET entry_hash = ? WHERE seq = ?').run(entryHash, seq);
 
     db.exec('RELEASE SAVEPOINT sp_audit_log');
-    return { id, action, detail, actor, at, prevHash, entryHash };
+    return { id, seq, action: cleanAction, detail: cleanDetail, actor: cleanActor, ip: cleanIp, at, prevHash, entryHash };
   } catch (err) {
     try {
       db.exec('ROLLBACK TO SAVEPOINT sp_audit_log');
@@ -1864,15 +1984,33 @@ export function listUserLoginSummaries() {
 
 export function verifyAuditChain() {
   const db = getDatabase();
-  const rows = db.prepare('SELECT id, action, detail, actor, at, prev_hash, entry_hash FROM audit_logs ORDER BY seq ASC').all();
+  const rows = db.prepare('SELECT seq, id, action, detail, actor, ip, at, prev_hash, entry_hash FROM audit_logs ORDER BY seq ASC').all();
   let expectedPrev = 'GENESIS_PERFORMA_ITPLN_2026';
   for (const row of rows) {
     if (row.prev_hash !== expectedPrev) {
       return { valid: false, totalEntries: rows.length, brokenAtId: row.id };
     }
-    const recomputed = computeSha256(`${row.prev_hash}|${row.id}|${row.action}|${row.detail}|${row.actor}|${row.at}`);
-    if (recomputed !== row.entry_hash) {
-      return { valid: false, totalEntries: rows.length, brokenAtId: row.id };
+    const storedHash = String(row.entry_hash || '');
+    if (storedHash.startsWith('hmac_sha256:')) {
+      const providedHex = storedHash.slice('hmac_sha256:'.length);
+      const canonical = JSON.stringify([
+        row.prev_hash,
+        Number(row.seq),
+        row.id,
+        row.action,
+        row.detail,
+        row.actor,
+        row.ip ?? '',
+        row.at,
+      ]);
+      if (!verifyAuditHmacHex(canonical, providedHex)) {
+        return { valid: false, totalEntries: rows.length, brokenAtId: row.id };
+      }
+    } else {
+      const recomputed = computeSha256(`${row.prev_hash}|${row.id}|${row.action}|${row.detail}|${row.actor}|${row.at}`);
+      if (recomputed !== storedHash) {
+        return { valid: false, totalEntries: rows.length, brokenAtId: row.id };
+      }
     }
     expectedPrev = row.entry_hash;
   }
@@ -1944,13 +2082,17 @@ export function createBroadcast({
   return getBroadcastById(id);
 }
 
-export function getBroadcastById(id) {
+export function getBroadcastById(id, viewer = null) {
   const db = getDatabase();
   const row = db.prepare('SELECT * FROM broadcasts WHERE id = ?').get(id);
   if (!row) return null;
-  const acks = db
+  let acks = db
     .prepare('SELECT user_email AS email, user_name AS name, unit, acked_at AS ackedAt FROM broadcast_acks WHERE broadcast_id = ? ORDER BY acked_at DESC')
     .all(id);
+  if (viewer && viewer.role !== 'superadmin_prp') {
+    const viewerEmail = String(viewer.email || '').trim().toLowerCase();
+    acks = acks.filter((a) => String(a?.email || '').trim().toLowerCase() === viewerEmail);
+  }
   return {
     id: row.id,
     title: row.title,
@@ -2011,7 +2153,7 @@ export function listBroadcastsForUser(user = null) {
   const db = getDatabase();
   const rows = db.prepare('SELECT id FROM broadcasts WHERE active = 1 ORDER BY created_at DESC LIMIT 50').all();
   const all = rows
-    .map((r) => getBroadcastById(r.id))
+    .map((r) => getBroadcastById(r.id, user))
     .filter((b) => b && !isBroadcastExpired(b));
   if (!user || user.role === 'superadmin_prp') return all;
   return all.filter((b) => doesBroadcastMatchUser(b, user));
@@ -2273,6 +2415,13 @@ export function insertEvidenceFileRecord(entry) {
   return getEvidenceFileById(entry.fileId);
 }
 
+export function deleteEvidenceFileRecordById(fileId) {
+  if (!fileId) return false;
+  const db = getDatabase();
+  const info = db.prepare('DELETE FROM evidence_files WHERE file_id = ?').run(String(fileId));
+  return Number(info?.changes || 0) > 0;
+}
+
 export function getEvidenceFileById(fileId) {
   if (!fileId) return null;
   const db = getDatabase();
@@ -2397,13 +2546,10 @@ export function getPublicPortalMetadata() {
       shortName: row.short_name || row.name,
       role: row.role,
       roleTitle: row.role_title || row.role,
-      badge: row.badge || '',
-      allowedPortals: ['kpi'],
       picCodes,
       unit: row.unit || '',
       avatar: row.avatar || 'USR',
       status: 'Aktif',
-      hasServerPassword: true,
     };
   });
 
@@ -2422,7 +2568,6 @@ export function getPublicPortalMetadata() {
     accountCount: units.length,
     units,
     database: {
-      engine: telemetry.engine,
       mode: telemetry.mode,
       persistent: telemetry.persistent,
       ready: telemetry.integrityOk,

@@ -1227,6 +1227,9 @@ export async function updateOwnProfileViaBackend(changes) {
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return { handled: false };
     const data = await res.json();
+    if (res.ok && data?.ok && data.accessToken) {
+      setAccessToken(data.accessToken);
+    }
     return { handled: true, ok: res.ok && data.ok, user: data.user, error: data.error };
   } catch {
     return { handled: false };
@@ -1248,6 +1251,9 @@ export async function changeOwnPasswordViaBackend(currentPassword, newPassword) 
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return { handled: false };
     const data = await res.json();
+    if (res.ok && data?.ok && data.accessToken) {
+      setAccessToken(data.accessToken);
+    }
     return { handled: true, ok: res.ok && data.ok, user: data.user, error: data.error };
   } catch {
     return { handled: false };
@@ -2887,7 +2893,8 @@ export function connectRealtimeEngine() {
     }
   };
 
-  const openSseStream = () => {
+  let sseConnectSeq = 0;
+  const openSseStream = async () => {
     if (disposed || serverlessDigestOnly || typeof EventSource === 'undefined') return;
     closeSse();
 
@@ -2896,7 +2903,29 @@ export function connectRealtimeEngine() {
       notifyRealtimeStatus({ connected: false, mode: 'local-bus' });
       return;
     }
-    const url = apiUrl(`/api/v1/realtime/stream?token=${encodeURIComponent(token)}`);
+    const mySeq = ++sseConnectSeq;
+    let ticket = '';
+    try {
+      const ticketRes = await fetch(apiUrl('/api/v1/realtime/ticket'), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        credentials: 'same-origin',
+      });
+      if (!ticketRes.ok) {
+        if (ticketRes.status === 401 || ticketRes.status === 503) {
+          notifyRealtimeStatus({ connected: false, mode: 'server-digest' });
+        }
+        return;
+      }
+      const ticketData = await ticketRes.json();
+      ticket = String(ticketData?.ticket || '').trim();
+    } catch {
+      return;
+    }
+    if (!ticket || disposed || serverlessDigestOnly || mySeq !== sseConnectSeq) return;
+    const url = apiUrl(`/api/v1/realtime/stream?ticket=${encodeURIComponent(ticket)}`);
     const es = new EventSource(url);
     sseSource = es;
 

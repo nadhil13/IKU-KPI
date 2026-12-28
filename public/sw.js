@@ -188,7 +188,8 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   if (event.action === 'dismiss') return;
 
-  const targetUrl = event.notification?.data?.url || '/internal';
+  const rawTargetUrl = String(event.notification?.data?.url || '').trim();
+  const targetUrl = /^\/(?!\/)[^\r\n]*$/.test(rawTargetUrl) ? rawTargetUrl : '/internal';
   event.waitUntil(
     (async () => {
       const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

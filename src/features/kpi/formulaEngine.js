@@ -22,6 +22,17 @@ const FUNCTION_ARITY = {
   OR: [1, Infinity],
 };
 const RANGE_FUNCTIONS = new Set(['SUM', 'AVG', 'AVERAGE', 'COUNT', 'MIN', 'MAX']);
+const MAX_FORMULA_LENGTH = 512;
+const MAX_FORMULA_TOKENS = 256;
+const MAX_AST_DEPTH = 32;
+const MAX_RANGE_CELLS = 500;
+
+export const FORMULA_LIMITS = Object.freeze({
+  maxLength: MAX_FORMULA_LENGTH,
+  maxTokens: MAX_FORMULA_TOKENS,
+  maxAstDepth: MAX_AST_DEPTH,
+  maxRangeCells: MAX_RANGE_CELLS,
+});
 
 export const FORMULA_FUNCTIONS = Object.keys(FUNCTION_ARITY);
 
@@ -64,7 +75,16 @@ export function expandCellRangeTokens(startName, endName) {
 }
 
 function tokenize(source) {
+  if (source.length > MAX_FORMULA_LENGTH) {
+    throw new FormulaError(`Panjang rumus melebihi batas maksimum (${MAX_FORMULA_LENGTH} karakter)`);
+  }
   const tokens = [];
+  const pushToken = (tok) => {
+    if (tokens.length >= MAX_FORMULA_TOKENS) {
+      throw new FormulaError(`Jumlah token rumus melebihi batas maksimum (${MAX_FORMULA_TOKENS} token)`);
+    }
+    tokens.push(tok);
+  };
   let i = 0;
   while (i < source.length) {
     const ch = source[i];
@@ -76,7 +96,7 @@ function tokenize(source) {
       const text = source.slice(i, j);
       const value = Number(text);
       if (!Number.isFinite(value)) throw new FormulaError(`Angka tidak valid "${text}"`);
-      tokens.push({ type: 'num', value });
+      pushToken({ type: 'num', value });
       i = j;
       continue;
     }
@@ -84,14 +104,14 @@ function tokenize(source) {
     if (/[A-Za-z_]/.test(ch)) {
       let j = i;
       while (j < source.length && /[A-Za-z0-9_]/.test(source[j])) j += 1;
-      tokens.push({ type: 'id', value: source.slice(i, j).toUpperCase() });
+      pushToken({ type: 'id', value: source.slice(i, j).toUpperCase() });
       i = j;
       continue;
     }
 
     const pair = source.slice(i, i + 2);
     if (['<=', '>=', '<>', '!='].includes(pair)) {
-      tokens.push({ type: 'op', value: pair === '!=' ? '<>' : pair });
+      pushToken({ type: 'op', value: pair === '!=' ? '<>' : pair });
       i += 2;
       continue;
     }
@@ -106,7 +126,7 @@ function tokenize(source) {
       '\u2260': '<>',
     };
     if ('+-*/^(),;:<>=%×÷\u2212\u2264\u2265\u2260'.includes(ch)) {
-      tokens.push({ type: 'op', value: alias[ch] || ch });
+      pushToken({ type: 'op', value: alias[ch] || ch });
       i += 1;
       continue;
     }
@@ -117,14 +137,21 @@ function tokenize(source) {
 
 function parse(tokens) {
   let pos = 0;
+  let totalRangeCells = 0;
   const peek = () => tokens[pos];
   const isOp = (value) => peek()?.type === 'op' && peek().value === value;
   const expect = (value) => {
     if (!isOp(value)) throw new FormulaError(`Diharapkan "${value}"`);
     pos += 1;
   };
+  const guardDepth = (depth) => {
+    if (depth > MAX_AST_DEPTH) {
+      throw new FormulaError(`Kedalaman ekspresi rumus melebihi batas maksimum (${MAX_AST_DEPTH})`);
+    }
+  };
 
-  const parseArgOrRange = (allowRange) => {
+  const parseArgOrRange = (allowRange, depth) => {
+    guardDepth(depth);
     if (
       allowRange
       && peek()?.type === 'id'
@@ -136,51 +163,58 @@ function parse(tokens) {
       const endId = tokens[pos + 2].value;
       pos += 3;
       const cells = expandCellRangeTokens(startId, endId);
+      totalRangeCells += cells.length;
+      if (totalRangeCells > MAX_RANGE_CELLS) {
+        throw new FormulaError(`Jumlah sel rentang melebihi batas maksimum (${MAX_RANGE_CELLS} sel)`);
+      }
       return { t: 'range', start: startId, end: endId, cells };
     }
-    return parseComparison();
+    return parseComparison(depth + 1);
   };
 
-  const parseComparison = () => {
-    let left = parseAdditive();
+  const parseComparison = (depth = 0) => {
+    guardDepth(depth);
+    let left = parseAdditive(depth + 1);
     while (['<', '>', '<=', '>=', '=', '<>'].some(isOp)) {
       const op = tokens[pos++].value;
-      left = { t: 'bin', op, l: left, r: parseAdditive() };
+      left = { t: 'bin', op, l: left, r: parseAdditive(depth + 1) };
     }
     return left;
   };
-  const parseAdditive = () => {
-    let left = parseTerm();
+  const parseAdditive = (depth) => {
+    let left = parseTerm(depth);
     while (isOp('+') || isOp('-')) {
       const op = tokens[pos++].value;
-      left = { t: 'bin', op, l: left, r: parseTerm() };
+      left = { t: 'bin', op, l: left, r: parseTerm(depth) };
     }
     return left;
   };
-  const parseTerm = () => {
-    let left = parseUnary();
+  const parseTerm = (depth) => {
+    let left = parseUnary(depth);
     while (isOp('*') || isOp('/')) {
       const op = tokens[pos++].value;
-      left = { t: 'bin', op, l: left, r: parseUnary() };
+      left = { t: 'bin', op, l: left, r: parseUnary(depth) };
     }
     return left;
   };
-  const parseUnary = () => {
-    if (isOp('-')) { pos += 1; return { t: 'neg', e: parseUnary() }; }
-    if (isOp('+')) { pos += 1; return parseUnary(); }
-    return parsePower();
+  const parseUnary = (depth) => {
+    guardDepth(depth);
+    if (isOp('-')) { pos += 1; return { t: 'neg', e: parseUnary(depth + 1) }; }
+    if (isOp('+')) { pos += 1; return parseUnary(depth + 1); }
+    return parsePower(depth);
   };
-  const parsePower = () => {
-    const base = parsePostfix();
-    if (isOp('^')) { pos += 1; return { t: 'bin', op: '^', l: base, r: parseUnary() }; }
+  const parsePower = (depth) => {
+    const base = parsePostfix(depth);
+    if (isOp('^')) { pos += 1; return { t: 'bin', op: '^', l: base, r: parseUnary(depth + 1) }; }
     return base;
   };
-  const parsePostfix = () => {
-    let node = parsePrimary();
+  const parsePostfix = (depth) => {
+    let node = parsePrimary(depth);
     while (isOp('%')) { pos += 1; node = { t: 'pct', e: node }; }
     return node;
   };
-  const parsePrimary = () => {
+  const parsePrimary = (depth) => {
+    guardDepth(depth);
     const token = peek();
     if (!token) throw new FormulaError('Rumus berakhir terlalu cepat');
     if (token.type === 'num') { pos += 1; return { t: 'num', v: token.value }; }
@@ -195,8 +229,8 @@ function parse(tokens) {
         pos += 1;
         const args = [];
         if (!isOp(')')) {
-          args.push(parseArgOrRange(allowRange));
-          while (isOp(',')) { pos += 1; args.push(parseArgOrRange(allowRange)); }
+          args.push(parseArgOrRange(allowRange, depth + 1));
+          while (isOp(',')) { pos += 1; args.push(parseArgOrRange(allowRange, depth + 1)); }
         }
         expect(')');
         const [min, max] = FUNCTION_ARITY[token.value];
@@ -207,14 +241,14 @@ function parse(tokens) {
     }
     if (isOp('(')) {
       pos += 1;
-      const inner = parseComparison();
+      const inner = parseComparison(depth + 1);
       expect(')');
       return inner;
     }
     throw new FormulaError(`Simbol "${token.value}" tidak di tempat yang benar`);
   };
 
-  const ast = parseComparison();
+  const ast = parseComparison(0);
   if (pos < tokens.length) throw new FormulaError(`Sisa rumus tidak terbaca mulai "${tokens[pos].value}"`);
   return ast;
 }
@@ -308,8 +342,20 @@ function evaluate(node, scope) {
           case 'AVERAGE':
             return values.reduce((sum, value) => sum + value, 0) / values.length;
           case 'COUNT': return values.length;
-          case 'MIN': return Math.min(...values);
-          case 'MAX': return Math.max(...values);
+          case 'MIN': {
+            let best = values[0];
+            for (let k = 1; k < values.length; k += 1) {
+              if (values[k] < best) best = values[k];
+            }
+            return best;
+          }
+          case 'MAX': {
+            let best = values[0];
+            for (let k = 1; k < values.length; k += 1) {
+              if (values[k] > best) best = values[k];
+            }
+            return best;
+          }
           default: break;
         }
       }

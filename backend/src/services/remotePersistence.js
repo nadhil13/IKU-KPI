@@ -24,10 +24,45 @@ const REMOTE_WRITE_LOCK_KEY = 'performa:itpln:write_lock:v1';
 const REMOTE_SESSION_HB_PREFIX = 'performa:itpln:sess_hb:v1:';
 const REMOTE_LOGIN_FAIL_PREFIX = 'performa:itpln:login_fail:v1:';
 const REMOTE_LOGIN_LOCK_PREFIX = 'performa:itpln:login_lock:v1:';
+const REMOTE_SSE_TICKET_PREFIX = 'performa:itpln:sse_ticket:v1:';
 const TURSO_META_TABLE = '_performa_remote_meta';
 const TURSO_SNAP_TABLE = '_performa_remote_snapshots';
 const TURSO_BLOB_TABLE = '_performa_remote_blobs';
 const TURSO_EPHEMERAL_TABLE = '_performa_remote_ephemeral';
+
+// Prefix default produksi tetap kosong agar key/tabel eksisting (performa:itpln:*, _performa_remote_*) tidak ter-orphan.
+export function resolveRemoteKeyNamespace(env = process.env) {
+  const explicit = String(env?.REMOTE_KEY_PREFIX || '').trim().replace(/[^a-zA-Z0-9:_-]/g, '');
+  if (explicit) return explicit.endsWith(':') ? explicit : `${explicit}:`;
+  const vercelEnv = String(env?.VERCEL_ENV || '').trim().toLowerCase();
+  if (vercelEnv === 'preview') return 'preview:';
+  if (vercelEnv === 'development') return 'dev:';
+  return '';
+}
+
+function rk(baseKey) {
+  const ns = resolveRemoteKeyNamespace();
+  return ns ? `${ns}${baseKey}` : baseKey;
+}
+
+function tt(baseTable) {
+  const ns = resolveRemoteKeyNamespace().replace(/[^a-zA-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  return ns ? `${ns}_${baseTable}` : baseTable;
+}
+
+export function isTrustedVercelBlobUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host.endsWith('.')) return false;
+    return host === 'blob.vercel-storage.com' || host.endsWith('.blob.vercel-storage.com');
+  } catch {
+    return false;
+  }
+}
 
 let lastSyncedRev = '';
 let lastSyncedAuditHead = '';
@@ -35,7 +70,8 @@ let lastSeenRemoteAuditHead = '';
 let lastFlushedCoreHash = '';
 let lastSyncedAt = null;
 let lastSyncError = '';
-let tursoSchemaReady = false;
+let tursoSchemaReadyKey = '';
+let localStateDirty = false;
 let hydrateInFlight = null;
 let localMutationTail = Promise.resolve();
 let localWriteEpoch = 0;
@@ -95,6 +131,10 @@ function resolveTursoConfig() {
     || '',
   ).trim();
   if (!rawUrl || !token) return null;
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  if (isProd && /^(ws|http):\/\//i.test(rawUrl)) {
+    throw new Error('Konfigurasi Turso tidak aman: protokol plaintext ws:// atau http:// ditolak pada lingkungan produksi.');
+  }
   const httpUrl = rawUrl
     .replace(/^libsql:\/\//i, 'https://')
     .replace(/^wss:\/\//i, 'https://')
@@ -133,8 +173,17 @@ export function resetRemoteSyncCache() {
   lastFlushedCoreHash = '';
   lastSyncedAt = null;
   lastSyncError = '';
-  tursoSchemaReady = false;
+  tursoSchemaReadyKey = '';
+  localStateDirty = false;
   hydrateInFlight = null;
+}
+
+export function markLocalStateDirty() {
+  localStateDirty = true;
+}
+
+export function isLocalStateDirty() {
+  return localStateDirty;
 }
 
 export function invalidateRemoteSyncCache() {
@@ -252,25 +301,31 @@ async function tursoPipeline(cfg, statements) {
 }
 
 async function ensureTursoTables(cfg) {
-  if (tursoSchemaReady) return;
+  const metaTable = tt(TURSO_META_TABLE);
+  const snapTable = tt(TURSO_SNAP_TABLE);
+  const blobTable = tt(TURSO_BLOB_TABLE);
+  const ephTable = tt(TURSO_EPHEMERAL_TABLE);
+  const schemaKey = `${cfg.url}|${metaTable}`;
+  if (tursoSchemaReadyKey === schemaKey) return;
+  const idxName = tt('idx_performa_ephemeral_exp');
   await tursoPipeline(cfg, [
     {
-      sql: `CREATE TABLE IF NOT EXISTS ${TURSO_META_TABLE} (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+      sql: `CREATE TABLE IF NOT EXISTS ${metaTable} (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at TEXT NOT NULL)`,
     },
     {
-      sql: `CREATE TABLE IF NOT EXISTS ${TURSO_SNAP_TABLE} (id TEXT PRIMARY KEY, rev TEXT NOT NULL, payload_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+      sql: `CREATE TABLE IF NOT EXISTS ${snapTable} (id TEXT PRIMARY KEY, rev TEXT NOT NULL, payload_json TEXT NOT NULL, updated_at TEXT NOT NULL)`,
     },
     {
-      sql: `CREATE TABLE IF NOT EXISTS ${TURSO_BLOB_TABLE} (file_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, content_b64 TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+      sql: `CREATE TABLE IF NOT EXISTS ${blobTable} (file_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, content_b64 TEXT NOT NULL, updated_at TEXT NOT NULL)`,
     },
     {
-      sql: `CREATE TABLE IF NOT EXISTS ${TURSO_EPHEMERAL_TABLE} (k TEXT PRIMARY KEY, v TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
+      sql: `CREATE TABLE IF NOT EXISTS ${ephTable} (k TEXT PRIMARY KEY, v TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
     },
     {
-      sql: `CREATE INDEX IF NOT EXISTS idx_performa_ephemeral_exp ON ${TURSO_EPHEMERAL_TABLE} (expires_at)`,
+      sql: `CREATE INDEX IF NOT EXISTS ${idxName} ON ${ephTable} (expires_at)`,
     },
   ]);
-  tursoSchemaReady = true;
+  tursoSchemaReadyKey = schemaKey;
 }
 
 function tursoFirstCell(result) {
@@ -305,11 +360,13 @@ function encodeSnapshotPayload(snapshot) {
   return json;
 }
 
-function decodeSnapshotPayload(raw) {
+const MAX_GUNZIP_OUTPUT_BYTES = 32 * 1024 * 1024;
+
+export function decodeSnapshotPayload(raw) {
   if (!raw || typeof raw !== 'string') return null;
   if (raw.startsWith(GZIP_SNAPSHOT_PREFIX)) {
     const buf = Buffer.from(raw.slice(GZIP_SNAPSHOT_PREFIX.length), 'base64');
-    const plain = zlib.gunzipSync(buf).toString('utf8');
+    const plain = zlib.gunzipSync(buf, { maxOutputLength: MAX_GUNZIP_OUTPUT_BYTES }).toString('utf8');
     return JSON.parse(plain);
   }
   return JSON.parse(raw);
@@ -327,16 +384,19 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
     && lastSeenRemoteAuditHead
     && lastSyncedAuditHead === lastSeenRemoteAuditHead,
   );
+  const revKey = rk(REMOTE_REV_KEY);
+  const stateKey = rk(REMOTE_STATE_KEY);
+  const auditKey = rk(REMOTE_AUDIT_KEY);
   if (cfg.provider === 'remote-kv-synced') {
-    const rev = await kvCommand(cfg, ['GET', REMOTE_REV_KEY], 5000);
+    const rev = await kvCommand(cfg, ['GET', revKey], 5000);
     const remoteRev = rev ? String(rev) : '';
     if (!remoteRev) return { rev: '', snapshot: null, unchanged: false };
-    const revMatches = Boolean(onlyIfChangedFrom && remoteRev === onlyIfChangedFrom);
+    const revMatches = Boolean(!localStateDirty && onlyIfChangedFrom && remoteRev === onlyIfChangedFrom);
     if (revMatches && (!includeAudit || isAuditInSync)) {
       return { rev: remoteRev, snapshot: null, unchanged: true };
     }
     if (revMatches && includeAudit && !isAuditInSync) {
-      const rawAudit = await kvCommand(cfg, ['GET', REMOTE_AUDIT_KEY], 9000);
+      const rawAudit = await kvCommand(cfg, ['GET', auditKey], 9000);
       if (rawAudit && typeof rawAudit === 'string') {
         const decodedAudit = decodeSnapshotPayload(rawAudit);
         if (Array.isArray(decodedAudit)) {
@@ -349,7 +409,7 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
       }
       return { rev: remoteRev, snapshot: null, auditOnlyRows: [], unchanged: false };
     }
-    const raw = await kvCommand(cfg, ['GET', REMOTE_STATE_KEY], 9000);
+    const raw = await kvCommand(cfg, ['GET', stateKey], 9000);
     if (!raw || typeof raw !== 'string') {
       return { rev: remoteRev, snapshot: null, unchanged: false };
     }
@@ -358,7 +418,7 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
       const remoteAuditHead = String(snapshot.auditHead || '');
       lastSeenRemoteAuditHead = remoteAuditHead;
       if (includeAudit && (!lastSyncedAuditHead || !remoteAuditHead || remoteAuditHead !== lastSyncedAuditHead)) {
-        const rawAudit = await kvCommand(cfg, ['GET', REMOTE_AUDIT_KEY], 9000);
+        const rawAudit = await kvCommand(cfg, ['GET', auditKey], 9000);
         if (rawAudit && typeof rawAudit === 'string') {
           const decodedAudit = decodeSnapshotPayload(rawAudit);
           if (!Array.isArray(decodedAudit)) {
@@ -376,18 +436,20 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
   }
 
   await ensureTursoTables(cfg);
+  const metaTable = tt(TURSO_META_TABLE);
+  const snapTable = tt(TURSO_SNAP_TABLE);
   const [revRes] = await tursoPipeline(cfg, [
-    { sql: `SELECT v FROM ${TURSO_META_TABLE} WHERE k = 'state_rev' LIMIT 1` },
+    { sql: `SELECT v FROM ${metaTable} WHERE k = 'state_rev' LIMIT 1` },
   ]);
   const remoteRev = String(tursoFirstCell(revRes) || '');
   if (!remoteRev) return { rev: '', snapshot: null, unchanged: false };
-  const revMatches = Boolean(onlyIfChangedFrom && remoteRev === onlyIfChangedFrom);
+  const revMatches = Boolean(!localStateDirty && onlyIfChangedFrom && remoteRev === onlyIfChangedFrom);
   if (revMatches && (!includeAudit || isAuditInSync)) {
     return { rev: remoteRev, snapshot: null, unchanged: true };
   }
   if (revMatches && includeAudit && !isAuditInSync) {
     const [auditRes] = await tursoPipeline(cfg, [
-      { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'audit_logs' LIMIT 1` },
+      { sql: `SELECT payload_json FROM ${snapTable} WHERE id = 'audit_logs' LIMIT 1` },
     ]);
     const rawAudit = tursoFirstCell(auditRes);
     if (rawAudit && typeof rawAudit === 'string') {
@@ -403,7 +465,7 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
     return { rev: remoteRev, snapshot: null, auditOnlyRows: [], unchanged: false };
   }
   const [snapRes] = await tursoPipeline(cfg, [
-    { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'primary' LIMIT 1` },
+    { sql: `SELECT payload_json FROM ${snapTable} WHERE id = 'primary' LIMIT 1` },
   ]);
   const raw = tursoFirstCell(snapRes);
   if (!raw || typeof raw !== 'string') {
@@ -415,7 +477,7 @@ async function fetchRemoteRevAndSnapshot(cfg, onlyIfChangedFrom = '', { includeA
     lastSeenRemoteAuditHead = remoteAuditHead;
     if (includeAudit && (!lastSyncedAuditHead || !remoteAuditHead || remoteAuditHead !== lastSyncedAuditHead)) {
       const [auditRes] = await tursoPipeline(cfg, [
-        { sql: `SELECT payload_json FROM ${TURSO_SNAP_TABLE} WHERE id = 'audit_logs' LIMIT 1` },
+        { sql: `SELECT payload_json FROM ${snapTable} WHERE id = 'audit_logs' LIMIT 1` },
       ]);
       const rawAudit = tursoFirstCell(auditRes);
       if (rawAudit && typeof rawAudit === 'string') {
@@ -442,6 +504,10 @@ async function writeRemoteRevAndSnapshot(
 ) {
   const serialized = encodeSnapshotPayload(snapshot);
   const nowIso = new Date().toISOString();
+  const revKey = rk(REMOTE_REV_KEY);
+  const stateKey = rk(REMOTE_STATE_KEY);
+  const auditKey = rk(REMOTE_AUDIT_KEY);
+  const writeLockKey = rk(REMOTE_WRITE_LOCK_KEY);
   if (cfg.provider === 'remote-kv-synced') {
     const shouldWriteAuditKey = Boolean(
       snapshot?.auditSplit === true
@@ -451,8 +517,7 @@ async function writeRemoteRevAndSnapshot(
     );
     const serializedAudit = shouldWriteAuditKey ? encodeSnapshotPayload(auditRows) : '';
 
-    // Compare-And-Swap (CAS) atomik di Redis + pelepasan write_lock atomik dalam 1 skrip Lua:
-    // mencegah penulisan basi menimpa revisi lebih baru DAN mencegah write_lock bocor saat Lambda dibekukan Vercel
+    // Compare-And-Swap (CAS) atomik di Redis + pelepasan write_lock atomik dalam 1 skrip Lua
     if (expectedRev || lockToken) {
       const luaCas = [
         "local curLock = redis.call('GET', KEYS[1])",
@@ -472,10 +537,10 @@ async function writeRemoteRevAndSnapshot(
             'EVAL',
             luaCas,
             '4',
-            REMOTE_WRITE_LOCK_KEY,
-            REMOTE_REV_KEY,
-            REMOTE_STATE_KEY,
-            REMOTE_AUDIT_KEY,
+            writeLockKey,
+            revKey,
+            stateKey,
+            auditKey,
             String(lockToken || ''),
             String(expectedRev || ''),
             serialized,
@@ -501,31 +566,43 @@ async function writeRemoteRevAndSnapshot(
       } catch (err) {
         if (err?.conflict) throw err;
         if (isFatalKvStorageErrorMessage(err?.message)) throw err;
-        // Fallback aman untuk server KV tanpa dukungan EVAL (mis. mock test): cek lock & rev sebelum pipeline SET
-        const checks = await kvPipeline(cfg, [
-          ['GET', REMOTE_WRITE_LOCK_KEY],
-          ['GET', REMOTE_REV_KEY],
-        ], 4000).catch(() => null);
-        if (Array.isArray(checks)) {
-          const curLock = String(checks[0] || '');
-          const curRev = String(checks[1] || '');
-          if (lockToken && curLock && curLock !== lockToken) {
-            const cErr = new Error('Kunci transaksi penyimpanan pusat diambil alih sesi lain (penulisan basi dibatalkan).');
-            cErr.conflict = true;
-            throw cErr;
-          }
-          if (expectedRev && curRev && curRev !== expectedRev) {
-            const cErr = new Error('Revisi penyimpanan pusat telah berubah oleh sesi lain (penulisan basi dibatalkan).');
-            cErr.conflict = true;
-            throw cErr;
-          }
+        // Fallback fail-closed untuk server KV tanpa EVAL: gagal baca/mismatch lock atau rev wajib abort
+        let checks = null;
+        try {
+          checks = await kvPipeline(cfg, [
+            ['GET', writeLockKey],
+            ['GET', revKey],
+          ], 4000);
+        } catch (pipeCheckErr) {
+          if (isFatalKvStorageErrorMessage(pipeCheckErr?.message)) throw pipeCheckErr;
+          checks = await Promise.all([
+            kvCommand(cfg, ['GET', writeLockKey], 4000),
+            kvCommand(cfg, ['GET', revKey], 4000),
+          ]);
+        }
+        if (!Array.isArray(checks) || checks.length < 2) {
+          const cErr = new Error('Verifikasi kunci & revisi penyimpanan pusat gagal (fail-closed).');
+          cErr.conflict = true;
+          throw cErr;
+        }
+        const curLock = String(checks[0] || '');
+        const curRev = String(checks[1] || '');
+        if (lockToken && (!curLock || curLock !== lockToken)) {
+          const cErr = new Error('Kunci transaksi penyimpanan pusat telah kedaluwarsa atau diambil alih sesi lain (penulisan basi dibatalkan).');
+          cErr.conflict = true;
+          throw cErr;
+        }
+        if (expectedRev && curRev !== expectedRev) {
+          const cErr = new Error('Revisi penyimpanan pusat telah berubah oleh sesi lain (penulisan basi dibatalkan).');
+          cErr.conflict = true;
+          throw cErr;
         }
       }
     }
     const writeOps = [
-      ['SET', REMOTE_STATE_KEY, serialized],
-      ...(shouldWriteAuditKey ? [['SET', REMOTE_AUDIT_KEY, serializedAudit]] : []),
-      ['SET', REMOTE_REV_KEY, rev],
+      ['SET', stateKey, serialized],
+      ...(shouldWriteAuditKey ? [['SET', auditKey, serializedAudit]] : []),
+      ['SET', revKey, rev],
     ];
     try {
       await kvPipeline(cfg, writeOps, 10000);
@@ -533,17 +610,18 @@ async function writeRemoteRevAndSnapshot(
       return { ok: true, lockReleasedAtomically: false };
     } catch (pipeErr) {
       if (isFatalKvStorageErrorMessage(pipeErr?.message)) throw pipeErr;
-      // Fallback ke perintah berurutan bila endpoint KV kustom/uji hanya melayani root POST
-      await kvCommand(cfg, ['SET', REMOTE_STATE_KEY, serialized], 10000);
+      await kvCommand(cfg, ['SET', stateKey, serialized], 10000);
       if (shouldWriteAuditKey) {
-        await kvCommand(cfg, ['SET', REMOTE_AUDIT_KEY, serializedAudit], 10000);
+        await kvCommand(cfg, ['SET', auditKey, serializedAudit], 10000);
         lastSyncedAuditHead = auditHead;
       }
-      await kvCommand(cfg, ['SET', REMOTE_REV_KEY, rev], 4000);
+      await kvCommand(cfg, ['SET', revKey, rev], 4000);
       return { ok: true, lockReleasedAtomically: false };
     }
   }
   await ensureTursoTables(cfg);
+  const metaTable = tt(TURSO_META_TABLE);
+  const snapTable = tt(TURSO_SNAP_TABLE);
   const shouldWriteAuditRow = Boolean(
     snapshot?.auditSplit === true
     && Array.isArray(auditRows)
@@ -551,52 +629,78 @@ async function writeRemoteRevAndSnapshot(
     && auditHead !== lastSyncedAuditHead,
   );
   const serializedAudit = shouldWriteAuditRow ? encodeSnapshotPayload(auditRows) : '';
-  if (expectedRev || lockToken) {
-    const [metaRes] = await tursoPipeline(cfg, [
-      { sql: `SELECT k, v FROM ${TURSO_META_TABLE} WHERE k IN ('write_lock', 'state_rev')` },
-    ]);
-    const metaMap = new Map(tursoAllRows(metaRes).map(([k, v]) => [String(k || ''), String(v || '')]));
-    const curLock = metaMap.get('write_lock') || '';
-    const curRev = metaMap.get('state_rev') || '';
-    if (lockToken && (!curLock || !curLock.startsWith(`${lockToken}:`))) {
-      const cErr = new Error('Kunci transaksi basis data Turso telah kedaluwarsa sebelum commit selesai (penulisan basi dibatalkan).');
-      cErr.conflict = true;
-      throw cErr;
-    }
-    if (expectedRev && curRev && curRev !== expectedRev) {
-      const cErr = new Error('Revisi basis data Turso telah berubah oleh sesi lain (penulisan basi dibatalkan).');
-      cErr.conflict = true;
-      throw cErr;
-    }
+
+  // Turso Atomic CAS: validasi state_rev + write_lock dan commit snapshot di dalam 1 transaksi BEGIN IMMEDIATE
+  const lockLikePattern = lockToken ? `${lockToken}:%` : '';
+  const txStmts = [{ sql: 'BEGIN IMMEDIATE' }];
+  if (expectedRev) {
+    txStmts.push({
+      sql: lockToken
+        ? `UPDATE ${metaTable} SET v = ?, updated_at = ?
+           WHERE k = 'state_rev' AND v = ?
+             AND EXISTS (SELECT 1 FROM ${metaTable} WHERE k = 'write_lock' AND v LIKE ?)`
+        : `UPDATE ${metaTable} SET v = ?, updated_at = ?
+           WHERE k = 'state_rev' AND v = ?`,
+      args: lockToken ? [rev, nowIso, expectedRev, lockLikePattern] : [rev, nowIso, expectedRev],
+    });
+  } else if (lockToken) {
+    txStmts.push({
+      sql: `INSERT OR IGNORE INTO ${metaTable} (k, v, updated_at)
+            SELECT 'state_rev', ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM ${metaTable} WHERE k = 'state_rev')
+              AND EXISTS (SELECT 1 FROM ${metaTable} WHERE k = 'write_lock' AND v LIKE ?)`,
+      args: [rev, nowIso, lockLikePattern],
+    });
+    txStmts.push({
+      sql: `UPDATE ${metaTable} SET v = ?, updated_at = ?
+            WHERE k = 'state_rev' AND v != ?
+              AND EXISTS (SELECT 1 FROM ${metaTable} WHERE k = 'write_lock' AND v LIKE ?)`,
+      args: [rev, nowIso, rev, lockLikePattern],
+    });
+  } else {
+    txStmts.push({
+      sql: `INSERT INTO ${metaTable} (k, v, updated_at) VALUES ('state_rev', ?, ?)
+            ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at`,
+      args: [rev, nowIso],
+    });
   }
-  const txStmts = [
-    { sql: 'BEGIN IMMEDIATE' },
-    {
-      sql: `INSERT INTO ${TURSO_SNAP_TABLE} (id, rev, payload_json, updated_at) VALUES ('primary', ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET rev = excluded.rev, payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
-      args: [rev, serialized, nowIso],
-    },
-  ];
+
+  txStmts.push({
+    sql: `INSERT OR REPLACE INTO ${snapTable} (id, rev, payload_json, updated_at)
+          SELECT 'primary', ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM ${metaTable} WHERE k = 'state_rev' AND v = ?)`,
+    args: [rev, serialized, nowIso, rev],
+  });
   if (shouldWriteAuditRow) {
     txStmts.push({
-      sql: `INSERT INTO ${TURSO_SNAP_TABLE} (id, rev, payload_json, updated_at) VALUES ('audit_logs', ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET rev = excluded.rev, payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
-      args: [auditHead, serializedAudit, nowIso],
+      sql: `INSERT OR REPLACE INTO ${snapTable} (id, rev, payload_json, updated_at)
+            SELECT 'audit_logs', ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM ${metaTable} WHERE k = 'state_rev' AND v = ?)`,
+      args: [auditHead, serializedAudit, nowIso, rev],
     });
   }
-  txStmts.push({
-    sql: `INSERT INTO ${TURSO_META_TABLE} (k, v, updated_at) VALUES ('state_rev', ?, ?)
-          ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at`,
-    args: [rev, nowIso],
-  });
   if (lockToken) {
     txStmts.push({
-      sql: `DELETE FROM ${TURSO_META_TABLE} WHERE k = 'write_lock' AND v LIKE ?`,
-      args: [`${lockToken}:%`],
+      sql: `DELETE FROM ${metaTable}
+            WHERE k = 'write_lock' AND v LIKE ?
+              AND EXISTS (SELECT 1 FROM ${metaTable} WHERE k = 'state_rev' AND v = ?)`,
+      args: [lockLikePattern, rev],
     });
   }
+  const casCheckIdx = txStmts.length;
+  txStmts.push({
+    sql: `SELECT COUNT(*) FROM ${metaTable} WHERE k = 'state_rev' AND v = ?`,
+    args: [rev],
+  });
   txStmts.push({ sql: 'COMMIT' });
-  await tursoPipeline(cfg, txStmts);
+
+  const txResults = await tursoPipeline(cfg, txStmts);
+  const casApplied = Number(tursoFirstCell(txResults[casCheckIdx]) || 0) === 1;
+  if (!casApplied) {
+    const cErr = new Error('Konflik transaksi CAS pada Turso: kunci transaksi kedaluwarsa atau revisi telah berubah.');
+    cErr.conflict = true;
+    throw cErr;
+  }
   if (shouldWriteAuditRow) {
     lastSyncedAuditHead = auditHead;
   }
@@ -614,13 +718,14 @@ export async function acquireRemoteWriteLock({ ttlMs = 10000, waitTimeoutMs = 11
   const safeTtlMs = Math.max(4000, Number(ttlMs) || 10000);
   const deadline = Date.now() + Math.max(1000, Number(waitTimeoutMs) || 11500);
 
+  const writeLockKey = rk(REMOTE_WRITE_LOCK_KEY);
   if (cfg.provider === 'remote-kv-synced') {
     let lastErr = '';
     let consecutiveHardErrors = 0;
     let pollAttempt = 0;
     while (Date.now() <= deadline) {
       try {
-        const res = await kvCommand(cfg, ['SET', REMOTE_WRITE_LOCK_KEY, lockToken, 'NX', 'PX', String(safeTtlMs)], 3500);
+        const res = await kvCommand(cfg, ['SET', writeLockKey, lockToken, 'NX', 'PX', String(safeTtlMs)], 3500);
         consecutiveHardErrors = 0;
         if (res === 'OK' || res === true) {
           let released = false;
@@ -634,14 +739,14 @@ export async function acquireRemoteWriteLock({ ttlMs = 10000, waitTimeoutMs = 11
             try {
               if (!remoteAlreadyDeleted) {
                 const luaRelease = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
-                await kvCommand(cfg, ['EVAL', luaRelease, '1', REMOTE_WRITE_LOCK_KEY, lockToken], 3000);
+                await kvCommand(cfg, ['EVAL', luaRelease, '1', writeLockKey, lockToken], 3000);
               }
             } catch {
               try {
                 if (!remoteAlreadyDeleted) {
-                  const holder = await kvCommand(cfg, ['GET', REMOTE_WRITE_LOCK_KEY], 2500);
+                  const holder = await kvCommand(cfg, ['GET', writeLockKey], 2500);
                   if (holder === lockToken) {
-                    await kvCommand(cfg, ['DEL', REMOTE_WRITE_LOCK_KEY], 2500);
+                    await kvCommand(cfg, ['DEL', writeLockKey], 2500);
                   }
                 }
               } catch {
@@ -699,6 +804,7 @@ export async function acquireRemoteWriteLock({ ttlMs = 10000, waitTimeoutMs = 11
     return { acquired: false, remote: true, fatalStorageError: true, error: lastSyncError, markReleased: () => {}, release: async () => {} };
   }
 
+  const metaTable = tt(TURSO_META_TABLE);
   let tursoPollAttempt = 0;
   let tursoHardErrors = 0;
   while (Date.now() <= deadline) {
@@ -707,15 +813,15 @@ export async function acquireRemoteWriteLock({ ttlMs = 10000, waitTimeoutMs = 11
     try {
       const results = await tursoPipeline(cfg, [
         {
-          sql: `DELETE FROM ${TURSO_META_TABLE} WHERE k = 'write_lock' AND CAST(substr(v, instr(v, ':') + 1) AS INTEGER) < ?`,
+          sql: `DELETE FROM ${metaTable} WHERE k = 'write_lock' AND CAST(substr(v, instr(v, ':') + 1) AS INTEGER) < ?`,
           args: [nowMs],
         },
         {
-          sql: `INSERT OR IGNORE INTO ${TURSO_META_TABLE} (k, v, updated_at) VALUES ('write_lock', ?, ?)`,
+          sql: `INSERT OR IGNORE INTO ${metaTable} (k, v, updated_at) VALUES ('write_lock', ?, ?)`,
           args: [lockVal, new Date(nowMs).toISOString()],
         },
         {
-          sql: `SELECT v FROM ${TURSO_META_TABLE} WHERE k = 'write_lock' LIMIT 1`,
+          sql: `SELECT v FROM ${metaTable} WHERE k = 'write_lock' LIMIT 1`,
         },
       ]);
       tursoHardErrors = 0;
@@ -733,7 +839,7 @@ export async function acquireRemoteWriteLock({ ttlMs = 10000, waitTimeoutMs = 11
             if (!remoteAlreadyDeleted) {
               await tursoPipeline(cfg, [
                 {
-                  sql: `DELETE FROM ${TURSO_META_TABLE} WHERE k = 'write_lock' AND v = ?`,
+                  sql: `DELETE FROM ${metaTable} WHERE k = 'write_lock' AND v = ?`,
                   args: [lockVal],
                 },
               ]);
@@ -787,12 +893,12 @@ export async function getRemoteRevision() {
   if (!cfg) return null;
   try {
     if (cfg.provider === 'remote-kv-synced') {
-      const rev = await kvCommand(cfg, ['GET', REMOTE_REV_KEY]);
+      const rev = await kvCommand(cfg, ['GET', rk(REMOTE_REV_KEY)]);
       return rev ? String(rev) : '';
     }
     await ensureTursoTables(cfg);
     const [revRes] = await tursoPipeline(cfg, [
-      { sql: `SELECT v FROM ${TURSO_META_TABLE} WHERE k = 'state_rev' LIMIT 1` },
+      { sql: `SELECT v FROM ${tt(TURSO_META_TABLE)} WHERE k = 'state_rev' LIMIT 1` },
     ]);
     return String(tursoFirstCell(revRes) || '');
   } catch {
@@ -804,7 +910,7 @@ export async function touchRemoteSessionHeartbeat(jti, ttlSec = 75) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !jti) return false;
   const safeTtlSec = Math.max(25, Number(ttlSec) || 75);
-  const key = `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`;
+  const key = `${rk(REMOTE_SESSION_HB_PREFIX)}${String(jti)}`;
   const nowSec = Math.floor(Date.now() / 1000);
   try {
     if (cfg.provider === 'remote-kv-synced') {
@@ -812,16 +918,17 @@ export async function touchRemoteSessionHeartbeat(jti, ttlSec = 75) {
       return true;
     }
     await ensureTursoTables(cfg);
+    const ephTable = tt(TURSO_EPHEMERAL_TABLE);
     const nowMs = Date.now();
     const expiresAtMs = nowMs + safeTtlSec * 1000;
     await tursoPipeline(cfg, [
       {
-        sql: `INSERT INTO ${TURSO_EPHEMERAL_TABLE} (k, v, expires_at) VALUES (?, ?, ?)
+        sql: `INSERT INTO ${ephTable} (k, v, expires_at) VALUES (?, ?, ?)
               ON CONFLICT(k) DO UPDATE SET v = excluded.v, expires_at = excluded.expires_at`,
         args: [key, String(nowSec), expiresAtMs],
       },
       {
-        sql: `DELETE FROM ${TURSO_EPHEMERAL_TABLE} WHERE expires_at < ?`,
+        sql: `DELETE FROM ${ephTable} WHERE expires_at < ?`,
         args: [nowMs - 60000],
       },
     ]);
@@ -834,7 +941,7 @@ export async function touchRemoteSessionHeartbeat(jti, ttlSec = 75) {
 export async function isRemoteSessionHeartbeatAlive(jti) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !jti) return null;
-  const key = `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`;
+  const key = `${rk(REMOTE_SESSION_HB_PREFIX)}${String(jti)}`;
   try {
     if (cfg.provider === 'remote-kv-synced') {
       const val = await kvCommand(cfg, ['GET', key], 3000);
@@ -843,7 +950,7 @@ export async function isRemoteSessionHeartbeatAlive(jti) {
     await ensureTursoTables(cfg);
     const [res] = await tursoPipeline(cfg, [
       {
-        sql: `SELECT v FROM ${TURSO_EPHEMERAL_TABLE} WHERE k = ? AND expires_at > ? LIMIT 1`,
+        sql: `SELECT v FROM ${tt(TURSO_EPHEMERAL_TABLE)} WHERE k = ? AND expires_at > ? LIMIT 1`,
         args: [key, Date.now()],
       },
     ]);
@@ -858,7 +965,8 @@ export async function checkRemoteSessionHeartbeatsBatch(jtis = []) {
   const list = [...new Set((Array.isArray(jtis) ? jtis : []).map((v) => String(v || '').trim()).filter(Boolean))];
   if (!cfg || list.length === 0) return null;
   try {
-    const keys = list.map((jti) => `${REMOTE_SESSION_HB_PREFIX}${jti}`);
+    const hbPrefix = rk(REMOTE_SESSION_HB_PREFIX);
+    const keys = list.map((jti) => `${hbPrefix}${jti}`);
     if (cfg.provider === 'remote-kv-synced') {
       const values = await kvCommand(cfg, ['MGET', ...keys], 3500);
       if (!Array.isArray(values) || values.length !== list.length) return null;
@@ -872,7 +980,7 @@ export async function checkRemoteSessionHeartbeatsBatch(jtis = []) {
     const placeholders = keys.map(() => '?').join(', ');
     const [res] = await tursoPipeline(cfg, [
       {
-        sql: `SELECT k FROM ${TURSO_EPHEMERAL_TABLE} WHERE k IN (${placeholders}) AND expires_at > ?`,
+        sql: `SELECT k FROM ${tt(TURSO_EPHEMERAL_TABLE)} WHERE k IN (${placeholders}) AND expires_at > ?`,
         args: [...keys, Date.now()],
       },
     ]);
@@ -890,7 +998,7 @@ export async function checkRemoteSessionHeartbeatsBatch(jtis = []) {
 export async function deleteRemoteSessionHeartbeat(jti) {
   const cfg = getRemotePersistenceConfig();
   if (!cfg || !jti) return false;
-  const key = `${REMOTE_SESSION_HB_PREFIX}${String(jti)}`;
+  const key = `${rk(REMOTE_SESSION_HB_PREFIX)}${String(jti)}`;
   try {
     if (cfg.provider === 'remote-kv-synced') {
       await kvCommand(cfg, ['DEL', key]);
@@ -898,7 +1006,7 @@ export async function deleteRemoteSessionHeartbeat(jti) {
     }
     await ensureTursoTables(cfg);
     await tursoPipeline(cfg, [
-      { sql: `DELETE FROM ${TURSO_EPHEMERAL_TABLE} WHERE k = ?`, args: [key] },
+      { sql: `DELETE FROM ${tt(TURSO_EPHEMERAL_TABLE)} WHERE k = ?`, args: [key] },
     ]);
     return true;
   } catch {
@@ -913,10 +1021,11 @@ export async function deleteRemoteSessionHeartbeatsBatch(jtis = []) {
   if (cfg.provider === 'remote-turso-synced') {
     try {
       await ensureTursoTables(cfg);
-      const keys = list.map((jti) => `${REMOTE_SESSION_HB_PREFIX}${jti}`);
+      const hbPrefix = rk(REMOTE_SESSION_HB_PREFIX);
+      const keys = list.map((jti) => `${hbPrefix}${jti}`);
       const placeholders = keys.map(() => '?').join(', ');
       await tursoPipeline(cfg, [
-        { sql: `DELETE FROM ${TURSO_EPHEMERAL_TABLE} WHERE k IN (${placeholders})`, args: keys },
+        { sql: `DELETE FROM ${tt(TURSO_EPHEMERAL_TABLE)} WHERE k IN (${placeholders})`, args: keys },
       ]);
       return;
     } catch {
@@ -934,8 +1043,8 @@ export async function getRemoteLoginLockout(email, maxFailures = 5) {
   const cfg = getRemotePersistenceConfig();
   const cleanEmail = normalizeRemoteLoginKey(email);
   if (!cfg || !cleanEmail) return null;
-  const lockKey = `${REMOTE_LOGIN_LOCK_PREFIX}${cleanEmail}`;
-  const failKey = `${REMOTE_LOGIN_FAIL_PREFIX}${cleanEmail}`;
+  const lockKey = `${rk(REMOTE_LOGIN_LOCK_PREFIX)}${cleanEmail}`;
+  const failKey = `${rk(REMOTE_LOGIN_FAIL_PREFIX)}${cleanEmail}`;
   try {
     if (cfg.provider === 'remote-kv-synced') {
       const lockedUntilRaw = await kvCommand(cfg, ['GET', lockKey]);
@@ -961,7 +1070,7 @@ export async function getRemoteLoginLockout(email, maxFailures = 5) {
     const now = Date.now();
     const [res] = await tursoPipeline(cfg, [
       {
-        sql: `SELECT k, v, expires_at FROM ${TURSO_EPHEMERAL_TABLE} WHERE k IN (?, ?) AND expires_at > ?`,
+        sql: `SELECT k, v, expires_at FROM ${tt(TURSO_EPHEMERAL_TABLE)} WHERE k IN (?, ?) AND expires_at > ?`,
         args: [lockKey, failKey, now],
       },
     ]);
@@ -987,21 +1096,57 @@ export async function getRemoteLoginLockout(email, maxFailures = 5) {
   }
 }
 
+const ATOMIC_LOGIN_FAIL_LUA = `
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+if c >= tonumber(ARGV[2]) then
+  redis.call('SET', KEYS[2], ARGV[3], 'EX', tonumber(ARGV[4]))
+  redis.call('DEL', KEYS[1])
+end
+return c
+`;
+
 export async function recordRemoteLoginFailure(email, maxFailures = 5, lockoutMs = 5 * 60 * 1000) {
   const cfg = getRemotePersistenceConfig();
   const cleanEmail = normalizeRemoteLoginKey(email);
   if (!cfg || !cleanEmail) return null;
-  const lockKey = `${REMOTE_LOGIN_LOCK_PREFIX}${cleanEmail}`;
-  const failKey = `${REMOTE_LOGIN_FAIL_PREFIX}${cleanEmail}`;
+  const lockKey = `${rk(REMOTE_LOGIN_LOCK_PREFIX)}${cleanEmail}`;
+  const failKey = `${rk(REMOTE_LOGIN_FAIL_PREFIX)}${cleanEmail}`;
   try {
     if (cfg.provider === 'remote-kv-synced') {
-      const failures = Number(await kvCommand(cfg, ['INCR', failKey])) || 1;
-      await kvCommand(cfg, ['EXPIRE', failKey, String(600)]).catch(() => undefined);
+      const lockoutSec = Math.max(30, Math.ceil(lockoutMs / 1000));
+      const lockedUntilMs = Date.now() + lockoutSec * 1000;
+      let failures = null;
+      try {
+        const evalRes = await kvCommand(cfg, [
+          'EVAL',
+          ATOMIC_LOGIN_FAIL_LUA,
+          '2',
+          failKey,
+          lockKey,
+          '600',
+          String(maxFailures),
+          String(lockedUntilMs),
+          String(lockoutSec),
+        ]);
+        const parsedCount = Number(evalRes);
+        if (Number.isFinite(parsedCount) && parsedCount >= 1) {
+          failures = parsedCount;
+        }
+      } catch {
+        failures = null;
+      }
+      if (failures === null) {
+        failures = Number(await kvCommand(cfg, ['INCR', failKey])) || 1;
+        await kvCommand(cfg, ['EXPIRE', failKey, String(600)]).catch(() => undefined);
+        if (failures >= maxFailures) {
+          await kvCommand(cfg, ['SET', lockKey, String(lockedUntilMs), 'EX', String(lockoutSec)]);
+          await kvCommand(cfg, ['DEL', failKey]).catch(() => undefined);
+        }
+      }
       if (failures >= maxFailures) {
-        const lockoutSec = Math.max(30, Math.ceil(lockoutMs / 1000));
-        const lockedUntilMs = Date.now() + lockoutSec * 1000;
-        await kvCommand(cfg, ['SET', lockKey, String(lockedUntilMs), 'EX', String(lockoutSec)]);
-        await kvCommand(cfg, ['DEL', failKey]).catch(() => undefined);
         return {
           failures,
           locked: true,
@@ -1017,18 +1162,19 @@ export async function recordRemoteLoginFailure(email, maxFailures = 5, lockoutMs
       };
     }
     await ensureTursoTables(cfg);
+    const ephTable = tt(TURSO_EPHEMERAL_TABLE);
     const now = Date.now();
     const failExpMs = now + 600 * 1000;
     const resList = await tursoPipeline(cfg, [
       {
-        sql: `INSERT INTO ${TURSO_EPHEMERAL_TABLE} (k, v, expires_at) VALUES (?, '1', ?)
+        sql: `INSERT INTO ${ephTable} (k, v, expires_at) VALUES (?, '1', ?)
               ON CONFLICT(k) DO UPDATE SET
                 v = CASE WHEN expires_at <= ? THEN '1' ELSE CAST(CAST(v AS INTEGER) + 1 AS TEXT) END,
                 expires_at = ?`,
         args: [failKey, failExpMs, now, failExpMs],
       },
       {
-        sql: `SELECT v FROM ${TURSO_EPHEMERAL_TABLE} WHERE k = ? LIMIT 1`,
+        sql: `SELECT v FROM ${ephTable} WHERE k = ? LIMIT 1`,
         args: [failKey],
       },
     ]);
@@ -1038,12 +1184,12 @@ export async function recordRemoteLoginFailure(email, maxFailures = 5, lockoutMs
       const lockedUntilMs = Date.now() + lockoutSec * 1000;
       await tursoPipeline(cfg, [
         {
-          sql: `INSERT INTO ${TURSO_EPHEMERAL_TABLE} (k, v, expires_at) VALUES (?, ?, ?)
+          sql: `INSERT INTO ${ephTable} (k, v, expires_at) VALUES (?, ?, ?)
                 ON CONFLICT(k) DO UPDATE SET v = excluded.v, expires_at = excluded.expires_at`,
           args: [lockKey, String(lockedUntilMs), lockedUntilMs],
         },
         {
-          sql: `DELETE FROM ${TURSO_EPHEMERAL_TABLE} WHERE k = ?`,
+          sql: `DELETE FROM ${ephTable} WHERE k = ?`,
           args: [failKey],
         },
       ]);
@@ -1069,8 +1215,8 @@ export async function clearRemoteLoginFailures(email) {
   const cfg = getRemotePersistenceConfig();
   const cleanEmail = normalizeRemoteLoginKey(email);
   if (!cfg || !cleanEmail) return false;
-  const failKey = `${REMOTE_LOGIN_FAIL_PREFIX}${cleanEmail}`;
-  const lockKey = `${REMOTE_LOGIN_LOCK_PREFIX}${cleanEmail}`;
+  const failKey = `${rk(REMOTE_LOGIN_FAIL_PREFIX)}${cleanEmail}`;
+  const lockKey = `${rk(REMOTE_LOGIN_LOCK_PREFIX)}${cleanEmail}`;
   try {
     if (cfg.provider === 'remote-kv-synced') {
       await Promise.all([
@@ -1082,13 +1228,74 @@ export async function clearRemoteLoginFailures(email) {
     await ensureTursoTables(cfg);
     await tursoPipeline(cfg, [
       {
-        sql: `DELETE FROM ${TURSO_EPHEMERAL_TABLE} WHERE k IN (?, ?)`,
+        sql: `DELETE FROM ${tt(TURSO_EPHEMERAL_TABLE)} WHERE k IN (?, ?)`,
         args: [failKey, lockKey],
       },
     ]);
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function storeRemoteSseTicket(ticketHash, payloadObj, ttlSec = 30) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !ticketHash || !payloadObj) return false;
+  const key = `${rk(REMOTE_SSE_TICKET_PREFIX)}${String(ticketHash).trim()}`;
+  const serialized = JSON.stringify(payloadObj);
+  const safeTtl = Math.max(5, Math.min(60, Number(ttlSec) || 30));
+  try {
+    if (cfg.provider === 'remote-kv-synced') {
+      await kvCommand(cfg, ['SET', key, serialized, 'EX', String(safeTtl)]);
+      return true;
+    }
+    await ensureTursoTables(cfg);
+    const expMs = Date.now() + safeTtl * 1000;
+    await tursoPipeline(cfg, [
+      {
+        sql: `INSERT INTO ${tt(TURSO_EPHEMERAL_TABLE)} (k, v, expires_at) VALUES (?, ?, ?)
+              ON CONFLICT(k) DO UPDATE SET v = excluded.v, expires_at = excluded.expires_at`,
+        args: [key, serialized, expMs],
+      },
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function consumeRemoteSseTicket(ticketHash) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !ticketHash) return null;
+  const key = `${rk(REMOTE_SSE_TICKET_PREFIX)}${String(ticketHash).trim()}`;
+  try {
+    if (cfg.provider === 'remote-kv-synced') {
+      const results = await kvPipeline(cfg, [
+        ['GET', key],
+        ['DEL', key],
+      ]);
+      const raw = results?.[0]?.result;
+      if (!raw || typeof raw !== 'string') return null;
+      return JSON.parse(raw);
+    }
+    await ensureTursoTables(cfg);
+    const ephTable = tt(TURSO_EPHEMERAL_TABLE);
+    const now = Date.now();
+    const resList = await tursoPipeline(cfg, [
+      {
+        sql: `SELECT v FROM ${ephTable} WHERE k = ? AND expires_at > ? LIMIT 1`,
+        args: [key, now],
+      },
+      {
+        sql: `DELETE FROM ${ephTable} WHERE k = ?`,
+        args: [key],
+      },
+    ]);
+    const raw = tursoFirstCell(resList[0]);
+    if (!raw || typeof raw !== 'string') return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
   }
 }
 
@@ -1376,6 +1583,7 @@ export async function syncFromRemoteIfNeeded(db, { force = false, insideWriteLoc
           }
         }
         lastSyncedRev = rev;
+        localStateDirty = false;
         lastSyncedAt = new Date().toISOString();
         lastSyncError = '';
         return { synced: true, enabled: true, changed: true, rev };
@@ -1390,6 +1598,7 @@ export async function syncFromRemoteIfNeeded(db, { force = false, insideWriteLoc
       lastSyncedRev = initialRev;
       lastSyncedAuditHead = split.auditHead;
       lastSeenRemoteAuditHead = split.auditHead;
+      localStateDirty = false;
       lastSyncedAt = new Date().toISOString();
       lastSyncError = '';
       return { synced: true, enabled: true, changed: true, rev: initialRev, seededRemote: true };
@@ -1444,6 +1653,7 @@ export async function flushDatabaseToRemote(db, { expectedRev = '', lockToken = 
     lastSyncedAuditHead = auditHead;
     lastSeenRemoteAuditHead = auditHead;
     lastFlushedCoreHash = nextCoreHash;
+    localStateDirty = false;
     lastSyncedAt = new Date().toISOString();
     lastSyncError = '';
     localWriteEpoch += 1;
@@ -1453,6 +1663,7 @@ export async function flushDatabaseToRemote(db, { expectedRev = '', lockToken = 
     lastSyncedAuditHead = '';
     lastSeenRemoteAuditHead = '';
     lastFlushedCoreHash = '';
+    localStateDirty = true;
     lastSyncError = err?.message || 'Gagal menulis state ke remote persistence.';
     return {
       flushed: false,
@@ -1469,6 +1680,8 @@ export async function saveEvidenceBlobToRemote(fileId, buffer, sha256Hash) {
   const blobToken = resolveVercelBlobToken();
   if ((!cfg && !blobToken) || !fileId || !Buffer.isBuffer(buffer)) return { saved: false, enabled: false };
   const nowIso = new Date().toISOString();
+  const blobPrefix = rk(REMOTE_BLOB_PREFIX);
+  const blobTable = tt(TURSO_BLOB_TABLE);
 
   // Prioritaskan Vercel Blob apabila BLOB_READ_WRITE_TOKEN dikonfigurasi agar biner eviden keluar dari Redis
   if (blobToken) {
@@ -1476,6 +1689,7 @@ export async function saveEvidenceBlobToRemote(fileId, buffer, sha256Hash) {
       const blobPath = `performa-evidence/${encodeURIComponent(String(fileId))}.bin`;
       const putRes = await fetch(`https://blob.vercel-storage.com/${blobPath}`, {
         method: 'PUT',
+        redirect: 'error',
         headers: {
           Authorization: `Bearer ${blobToken}`,
           'x-api-version': '7',
@@ -1487,19 +1701,22 @@ export async function saveEvidenceBlobToRemote(fileId, buffer, sha256Hash) {
       });
       if (putRes.ok) {
         const meta = await putRes.json().catch(() => ({}));
-        if (meta?.url && cfg?.provider === 'remote-kv-synced') {
-          await kvCommand(cfg, ['SET', `${REMOTE_BLOB_PREFIX}${fileId}`, JSON.stringify({ sha256: sha256Hash, blobUrl: meta.url })], 4000).catch(() => undefined);
-        } else if (meta?.url && cfg?.provider === 'remote-turso-synced') {
+        const safeBlobUrl = meta?.url && isTrustedVercelBlobUrl(meta.url) ? String(meta.url) : '';
+        if (safeBlobUrl && cfg?.provider === 'remote-kv-synced') {
+          await kvCommand(cfg, ['SET', `${blobPrefix}${fileId}`, JSON.stringify({ sha256: sha256Hash, blobUrl: safeBlobUrl })], 4000).catch(() => undefined);
+        } else if (safeBlobUrl && cfg?.provider === 'remote-turso-synced') {
           await ensureTursoTables(cfg).catch(() => undefined);
           await tursoPipeline(cfg, [
             {
-              sql: `INSERT INTO ${TURSO_BLOB_TABLE} (file_id, sha256, content_b64, updated_at) VALUES (?, ?, ?, ?)
+              sql: `INSERT INTO ${blobTable} (file_id, sha256, content_b64, updated_at) VALUES (?, ?, ?, ?)
                     ON CONFLICT(file_id) DO UPDATE SET sha256 = excluded.sha256, content_b64 = excluded.content_b64, updated_at = excluded.updated_at`,
-              args: [String(fileId), String(sha256Hash || ''), `bloburl:${String(meta.url)}`, nowIso],
+              args: [String(fileId), String(sha256Hash || ''), `bloburl:${safeBlobUrl}`, nowIso],
             },
           ]).catch(() => undefined);
         }
-        return { saved: true, enabled: true, provider: 'vercel-blob', blobUrl: meta?.url || '' };
+        if (safeBlobUrl) {
+          return { saved: true, enabled: true, provider: 'vercel-blob', blobUrl: safeBlobUrl };
+        }
       }
     } catch {
       // Jatuh kembali ke KV/Turso bila Vercel Blob sedang tidak terjangkau
@@ -1510,13 +1727,13 @@ export async function saveEvidenceBlobToRemote(fileId, buffer, sha256Hash) {
   const b64 = buffer.toString('base64');
   try {
     if (cfg.provider === 'remote-kv-synced') {
-      await kvCommand(cfg, ['SET', `${REMOTE_BLOB_PREFIX}${fileId}`, JSON.stringify({ sha256: sha256Hash, b64 })]);
+      await kvCommand(cfg, ['SET', `${blobPrefix}${fileId}`, JSON.stringify({ sha256: sha256Hash, b64 })]);
       return { saved: true, enabled: true };
     }
     await ensureTursoTables(cfg);
     await tursoPipeline(cfg, [
       {
-        sql: `INSERT INTO ${TURSO_BLOB_TABLE} (file_id, sha256, content_b64, updated_at) VALUES (?, ?, ?, ?)
+        sql: `INSERT INTO ${blobTable} (file_id, sha256, content_b64, updated_at) VALUES (?, ?, ?, ?)
               ON CONFLICT(file_id) DO UPDATE SET sha256 = excluded.sha256, content_b64 = excluded.content_b64, updated_at = excluded.updated_at`,
         args: [String(fileId), String(sha256Hash || ''), b64, nowIso],
       },
@@ -1531,13 +1748,16 @@ export async function fetchEvidenceBlobFromRemote(fileId) {
   const cfg = getRemotePersistenceConfig();
   const blobToken = resolveVercelBlobToken();
   if ((!cfg && !blobToken) || !fileId) return null;
+  const blobPrefix = rk(REMOTE_BLOB_PREFIX);
+  const blobTable = tt(TURSO_BLOB_TABLE);
   try {
     if (cfg?.provider === 'remote-kv-synced') {
-      const raw = await kvCommand(cfg, ['GET', `${REMOTE_BLOB_PREFIX}${fileId}`]);
+      const raw = await kvCommand(cfg, ['GET', `${blobPrefix}${fileId}`]);
       if (raw && typeof raw === 'string') {
         const parsed = JSON.parse(raw);
-        if (parsed?.blobUrl && /^https:\/\//i.test(String(parsed.blobUrl))) {
+        if (parsed?.blobUrl && isTrustedVercelBlobUrl(parsed.blobUrl)) {
           const dl = await fetch(String(parsed.blobUrl), {
+            redirect: 'error',
             headers: blobToken ? { Authorization: `Bearer ${blobToken}` } : undefined,
             signal: AbortSignal.timeout(10000),
           });
@@ -1554,12 +1774,15 @@ export async function fetchEvidenceBlobFromRemote(fileId) {
     if (cfg) {
       await ensureTursoTables(cfg);
       const [res] = await tursoPipeline(cfg, [
-        { sql: `SELECT content_b64 FROM ${TURSO_BLOB_TABLE} WHERE file_id = ? LIMIT 1`, args: [String(fileId)] },
+        { sql: `SELECT content_b64 FROM ${blobTable} WHERE file_id = ? LIMIT 1`, args: [String(fileId)] },
       ]);
       const rawVal = tursoFirstCell(res);
       if (rawVal && typeof rawVal === 'string') {
-        if (rawVal.startsWith('bloburl:https://')) {
-          const dl = await fetch(rawVal.slice('bloburl:'.length), {
+        if (rawVal.startsWith('bloburl:')) {
+          const targetUrl = rawVal.slice('bloburl:'.length);
+          if (!isTrustedVercelBlobUrl(targetUrl)) return null;
+          const dl = await fetch(targetUrl, {
+            redirect: 'error',
             headers: blobToken ? { Authorization: `Bearer ${blobToken}` } : undefined,
             signal: AbortSignal.timeout(10000),
           });
@@ -1582,6 +1805,8 @@ export async function deleteEvidenceBlobsFromRemote(fileIds = []) {
   const blobToken = resolveVercelBlobToken();
   const cleanIds = [...new Set((Array.isArray(fileIds) ? fileIds : []).map((id) => String(id || '').trim()).filter(Boolean))];
   if ((!cfg && !blobToken) || cleanIds.length === 0) return { deleted: 0, enabled: Boolean(cfg || blobToken) };
+  const blobPrefix = rk(REMOTE_BLOB_PREFIX);
+  const blobTable = tt(TURSO_BLOB_TABLE);
   let deleted = 0;
   try {
     if (cfg?.provider === 'remote-kv-synced') {
@@ -1589,13 +1814,15 @@ export async function deleteEvidenceBlobsFromRemote(fileIds = []) {
       for (const fid of cleanIds) {
         try {
           if (blobToken) {
-            const raw = await kvCommand(cfg, ['GET', `${REMOTE_BLOB_PREFIX}${fid}`], 3000).catch(() => null);
+            const raw = await kvCommand(cfg, ['GET', `${blobPrefix}${fid}`], 3000).catch(() => null);
             if (raw && typeof raw === 'string') {
               const parsed = JSON.parse(raw);
-              if (parsed?.blobUrl) blobUrlsToDelete.push(String(parsed.blobUrl));
+              if (parsed?.blobUrl && isTrustedVercelBlobUrl(parsed.blobUrl)) {
+                blobUrlsToDelete.push(String(parsed.blobUrl));
+              }
             }
           }
-          await kvCommand(cfg, ['DEL', `${REMOTE_BLOB_PREFIX}${fid}`]);
+          await kvCommand(cfg, ['DEL', `${blobPrefix}${fid}`]);
           deleted += 1;
         } catch {
           // Lanjutkan penghapusan blob lainnya
@@ -1604,6 +1831,7 @@ export async function deleteEvidenceBlobsFromRemote(fileIds = []) {
       if (blobToken && blobUrlsToDelete.length > 0) {
         await fetch('https://blob.vercel-storage.com/delete', {
           method: 'POST',
+          redirect: 'error',
           headers: {
             Authorization: `Bearer ${blobToken}`,
             'Content-Type': 'application/json',
@@ -1620,15 +1848,17 @@ export async function deleteEvidenceBlobsFromRemote(fileIds = []) {
       if (blobToken) {
         const placeholders = cleanIds.map(() => '?').join(', ');
         const [res] = await tursoPipeline(cfg, [
-          { sql: `SELECT content_b64 FROM ${TURSO_BLOB_TABLE} WHERE file_id IN (${placeholders})`, args: cleanIds },
+          { sql: `SELECT content_b64 FROM ${blobTable} WHERE file_id IN (${placeholders})`, args: cleanIds },
         ]).catch(() => [null]);
         const urls = tursoAllRows(res)
           .map(([v]) => String(v || ''))
-          .filter((v) => v.startsWith('bloburl:https://'))
-          .map((v) => v.slice('bloburl:'.length));
+          .filter((v) => v.startsWith('bloburl:'))
+          .map((v) => v.slice('bloburl:'.length))
+          .filter((u) => isTrustedVercelBlobUrl(u));
         if (urls.length > 0) {
           await fetch('https://blob.vercel-storage.com/delete', {
             method: 'POST',
+            redirect: 'error',
             headers: {
               Authorization: `Bearer ${blobToken}`,
               'Content-Type': 'application/json',
@@ -1642,7 +1872,7 @@ export async function deleteEvidenceBlobsFromRemote(fileIds = []) {
       await tursoPipeline(
         cfg,
         cleanIds.map((fid) => ({
-          sql: `DELETE FROM ${TURSO_BLOB_TABLE} WHERE file_id = ?`,
+          sql: `DELETE FROM ${blobTable} WHERE file_id = ?`,
           args: [fid],
         })),
       );

@@ -537,7 +537,10 @@ test('KPI-01 & KPI-06: pemilih formulir ekspor ketat (404 tak ditemukan, 409 amb
         code: 'A',
         title: `Perspektif ${marker}`,
         totalWeight: 100,
-        items: [{ id: 'A_1', no: '1', indikator: marker, primaryPic: 'PPA', pics: ['PPA'], bobot: 100, targetNum: 100, satuan: '%', calcType: 'single_target', subrows: [{ key: 'k1', label: 'Val' }] }],
+        items: [
+          { id: 'A_1', no: '1', indikator: marker, primaryPic: 'PPA', pics: ['PPA'], bobot: 100, targetNum: 100, satuan: '%', calcType: 'single_target', subrows: [{ key: 'k1', label: 'Val' }] },
+          { id: 'B_2', no: '2', indikator: `${marker} B2`, primaryPic: 'PPA', pics: ['PPA'], bobot: 0, targetNum: 100, satuan: '%', calcType: 'single_target', subrows: [{ key: 'k2', label: 'Val 2' }] },
+        ],
       },
     ],
     units: [{ email: 'ppa@itpln.ac.id', unit: 'PPA', picCodes: ['PPA'] }],

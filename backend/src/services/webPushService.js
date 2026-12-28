@@ -181,7 +181,11 @@ function validatePushEndpointUrl(endpoint) {
     throw Object.assign(new Error('Endpoint Web Push tidak boleh menyertakan kredensial pada URL.'), { status: 400 });
   }
 
-  const host = parsedUrl.hostname.toLowerCase();
+  const rawHost = parsedUrl.hostname.toLowerCase();
+  if (!rawHost || rawHost.endsWith('.')) {
+    throw Object.assign(new Error('Hostname endpoint Web Push tidak valid (trailing dot tidak diizinkan).'), { status: 400 });
+  }
+  const host = rawHost;
   const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
   const isLocalDevHost = !isProd && (host === 'localhost' || host === '127.0.0.1');
 
@@ -193,33 +197,30 @@ function validatePushEndpointUrl(endpoint) {
     return parsedUrl;
   }
 
-  // Blokir seluruh literal IPv6, IPv4 (termasuk 169.254.*, 10.*, 172.16-31.*, 192.168.*, 127.*, 0.*),
-  // serta nama host jaringan internal agar tidak dapat disalahgunakan sebagai vektor SSRF.
-  const isIpv6Literal = host.startsWith('[') || host.includes(':');
-  const isIpv4Literal = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || /^0x[0-9a-f]+$/i.test(host) || /^\d+$/.test(host);
-  const isInternalDomain =
-    host === 'localhost'
-    || host === 'metadata.google.internal'
-    || !host.includes('.')
-    || host.endsWith('.local')
-    || host.endsWith('.internal')
-    || host.endsWith('.localhost')
-    || host.endsWith('.lan')
-    || host.endsWith('.home.arpa');
-
-  if (isIpv6Literal || isIpv4Literal || isInternalDomain) {
-    throw Object.assign(
-      new Error('Endpoint Web Push harus mengarah ke domain layanan push publik resmi melalui HTTPS.'),
-      { status: 400 },
-    );
-  }
-
   if (parsedUrl.port && parsedUrl.port !== '443') {
     throw Object.assign(new Error('Endpoint Web Push hanya mengizinkan port standar HTTPS (443).'), { status: 400 });
   }
 
+  const isAllowedVendor =
+    host === 'fcm.googleapis.com'
+    || host === 'updates.push.services.mozilla.com'
+    || host === 'push.apple.com'
+    || host.endsWith('.push.apple.com')
+    || host === 'notify.windows.com'
+    || host.endsWith('.notify.windows.com');
+
+  if (!isAllowedVendor) {
+    throw Object.assign(
+      new Error('Endpoint Web Push hanya diizinkan ke layanan push publik resmi (FCM, Mozilla, Apple, Windows) melalui HTTPS port 443.'),
+      { status: 400 },
+    );
+  }
+
   return parsedUrl;
 }
+
+const MAX_PUSH_SUBS_PER_EMAIL = 5;
+const MAX_PUSH_SUBS_GLOBAL = 500;
 
 export function savePushSubscription(subscription, caller = null) {
   const endpoint = String(subscription?.endpoint || '').trim();
@@ -253,20 +254,50 @@ export function savePushSubscription(subscription, caller = null) {
     updatedAt: now,
   };
 
-  const filtered = list.filter((item) => item?.endpoint && item.endpoint !== endpoint);
-  const nextList = [entry, ...filtered].slice(0, 500);
+  const withoutSameEndpoint = list.filter((item) => item?.endpoint && item.endpoint !== endpoint);
+  const ownSubs = entry.email
+    ? withoutSameEndpoint
+        .filter((item) => String(item.email || '').trim().toLowerCase() === entry.email)
+        .slice(0, MAX_PUSH_SUBS_PER_EMAIL - 1)
+    : [];
+  const otherSubs = entry.email
+    ? withoutSameEndpoint.filter((item) => String(item.email || '').trim().toLowerCase() !== entry.email)
+    : withoutSameEndpoint;
+  const nextList = [entry, ...ownSubs, ...otherSubs].slice(0, MAX_PUSH_SUBS_GLOBAL);
   writeKvStore(PUSH_SUBS_STORE_KEY, nextList, entry.email || 'system_push');
   return entry;
 }
 
-export function removePushSubscription(endpoint, actorEmail = 'system_push') {
+export function removePushSubscription(endpoint, actorEmail = 'system_push', options = {}) {
   const cleanEndpoint = String(endpoint || '').trim();
   if (!cleanEndpoint) return false;
   const list = listPushSubscriptions();
+  const target = list.find((item) => item?.endpoint === cleanEndpoint);
+  if (!target) return false;
+  const allowAnyOwner = Boolean(options?.allowAnyOwner);
+  const actorLower = String(actorEmail || '').trim().toLowerCase();
+  const ownerLower = String(target.email || '').trim().toLowerCase();
+  if (!allowAnyOwner && ownerLower && ownerLower !== actorLower) {
+    throw Object.assign(
+      new Error('Akses ditolak: Anda hanya dapat membatalkan langganan Web Push milik akun sendiri.'),
+      { status: 403 },
+    );
+  }
   const nextList = list.filter((item) => item?.endpoint !== cleanEndpoint);
-  if (nextList.length === list.length) return false;
   writeKvStore(PUSH_SUBS_STORE_KEY, nextList, actorEmail);
   return true;
+}
+
+export function removePushSubscriptionsByEmail(email, actorEmail = 'system_push') {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return 0;
+  const list = listPushSubscriptions();
+  const nextList = list.filter((item) => String(item?.email || '').trim().toLowerCase() !== cleanEmail);
+  const removed = list.length - nextList.length;
+  if (removed > 0) {
+    writeKvStore(PUSH_SUBS_STORE_KEY, nextList, actorEmail);
+  }
+  return removed;
 }
 
 export async function sendWebPushNotification(subscription, payloadObj) {
@@ -296,7 +327,7 @@ export async function sendWebPushNotification(subscription, payloadObj) {
     });
 
     if (response.status === 404 || response.status === 410) {
-      removePushSubscription(endpoint, 'vapid_cleanup');
+      removePushSubscription(endpoint, 'vapid_cleanup', { allowAnyOwner: true });
       return { ok: false, status: response.status, expired: true };
     }
 
@@ -314,10 +345,13 @@ export async function sendWebPushNotification(subscription, payloadObj) {
 }
 
 function subscriptionMatchesTarget(sub, filter = {}) {
-  if (!filter || filter.broadcastAll || filter.targetType === 'ALL') return true;
+  const subRole = String(sub?.role || '').trim();
+  const subRoleLower = subRole.toLowerCase();
+  if (!filter || filter.broadcastAll || filter.targetType === 'ALL') {
+    return subRoleLower !== 'pimpinan';
+  }
 
   const subEmail = String(sub?.email || '').trim().toLowerCase();
-  const subRole = String(sub?.role || '').trim();
   const subUnit = String(sub?.unit || '').trim().toLowerCase();
   const subPicCodes = Array.isArray(sub?.picCodes)
     ? sub.picCodes.map((c) => String(c || '').trim().toUpperCase())

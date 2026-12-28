@@ -3888,7 +3888,7 @@ function KPIEntryContent({
       html += `
         <tr style="background-color: #F7FAFB; font-weight: bold; color: #072534;">
           <td colspan="${footerLabelColSpan}" style="border:1px solid #CBD5E1; text-align:right; padding:9px;">
-            ${footerLabel}
+            ${esc(footerLabel)}
           </td>
           <td style="border:1px solid #CBD5E1; text-align:center; padding:9px;">${isUnitMode ? '-' : '100'}</td>
           <td colspan="4" style="border:1px solid #CBD5E1;"></td>
@@ -3900,7 +3900,7 @@ function KPIEntryContent({
       html += `
         <tr class="cat-row">
           <td colspan="${footerLabelColSpan}" class="right">
-            ${footerLabel}
+            ${esc(footerLabel)}
           </td>
           <td class="center">${isUnitMode ? '-' : '100'}</td>
           <td colspan="4"></td>
@@ -3946,6 +3946,13 @@ function KPIEntryContent({
 
   const handleExportExcel = async () => {
     const periodTag = periodStatusMeta?.year || activeForm?.period || '2026';
+    const escapeXmlText = (val) => String(val ?? '').replace(/[&<>'"]/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      "'": '&#39;',
+      '"': '&quot;',
+    }[ch]));
     const clientExcelFallback = () => {
       const tableRowsHtml = buildDocumentRowsHtml(true);
 
@@ -3958,7 +3965,7 @@ function KPIEntryContent({
             <x:ExcelWorkbook>
               <x:ExcelWorksheets>
                 <x:ExcelWorksheet>
-                  <x:Name>KPI ITPLN ${periodTag}</x:Name>
+                  <x:Name>KPI ITPLN ${escapeXmlText(String(periodTag || '').replace(/[\[\]*?:/\\]+/g, ' ').trim().slice(0, 20))}</x:Name>
                   <x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
                 </x:ExcelWorksheet>
               </x:ExcelWorksheets>
