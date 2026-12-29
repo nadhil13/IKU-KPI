@@ -45,7 +45,7 @@ export default defineConfig({
   },
   plugins: [react(), lazyBackendApiPlugin(), performaVersionStampPlugin()],
   server: {
-    host: true,
+    host: '127.0.0.1',
     port: 5174,
     watch: {
       usePolling: true,

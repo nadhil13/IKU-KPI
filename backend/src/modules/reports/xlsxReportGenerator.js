@@ -8,6 +8,7 @@
  */
 import zlib from 'node:zlib';
 import { buildZipBytes } from '../../../../src/lib/zipArchive.js';
+import { needsSpreadsheetEscape } from '../../config/security.js';
 
 function buildZipBuffer(entries) {
   const bytes = buildZipBytes(entries, {
@@ -39,11 +40,7 @@ function stripIllegalXmlChars(str) {
 
 function sanitizeFormulaText(raw) {
   const str = stripIllegalXmlChars(raw);
-  const trimmed = str.trimStart();
-  if (!trimmed || trimmed === '-') return str;
-  if (/^[=+@]/.test(trimmed)) return `'${str}`;
-  if (trimmed.startsWith('-') && !/^-\d/.test(trimmed)) return `'${str}`;
-  return str;
+  return needsSpreadsheetEscape(str) ? `'${str}` : str;
 }
 
 function escapeXml(value) {

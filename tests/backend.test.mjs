@@ -1100,12 +1100,24 @@ test('Proteksi endpoint /api/v1/bootstrap & SSE tanpa login (401), wajib current
     return { status: statusCode, json };
   }
 
+  const { createSessionRecord } = await import('../backend/src/services/database.js');
   function mintSessionToken(email, role) {
     const signed = signAccessToken(
       { sub: email, email, role },
       { ttlSeconds: ACCESS_TOKEN_TTL_SECONDS },
     );
-    return typeof signed === 'string' ? signed : signed.token;
+    if (signed && typeof signed === 'object' && signed.payload?.jti) {
+      createSessionRecord({
+        jti: signed.payload.jti,
+        email,
+        role,
+        ip: '127.0.0.1',
+        userAgent: 'test-runner',
+        expiresAt: signed.payload.exp,
+      });
+      return signed.token;
+    }
+    return signed;
   }
 
   const anonBootstrap = await callApi('GET', '/api/v1/bootstrap');

@@ -810,9 +810,16 @@ export default function KPISubmissionInbox({
         <h2 style="margin:0 0 4px;">LAPORAN EVALUASI KPI ITPLN PERIODE ${safePeriodHtml}</h2>
         <p style="margin:0 0 10px;"><strong>Cakupan:</strong> ${isConf ? 'Rekapitulasi Terkonfirmasi Admin' : 'Rekapitulasi Konsolidasi Live'} · <strong>Skor Institusi:</strong> ${formatIndonesianNumber(activeBoard.totalScore, 2)} / ${formatIndonesianNumber(maxBoardScorePdf, 0)} Poin · <strong>Indikator Terisi:</strong> ${activeBoard.filledIndicatorCount}/${activeBoard.totalIndicatorCount}</p>
         <table><thead><tr><th>NO</th><th>INDIKATOR</th><th>PIC</th><th>RUMUSAN</th><th>ISIAN</th><th>BOBOT</th><th>TARGET</th><th>SATUAN</th><th>CAPAIAN</th><th>SKOR</th><th>BUKTI &amp; KETERANGAN</th></tr></thead><tbody>${rowsHtml}</tbody></table>
-        <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
       </body></html>`);
       printWin.document.close();
+      window.setTimeout(() => {
+        try {
+          printWin.focus();
+          printWin.print();
+        } catch {
+          // Abaikan jika jendela cetak ditutup pengguna
+        }
+      }, 250);
     };
     const res = await downloadKpiPdfViaBackend({
       period: latestForm.period,

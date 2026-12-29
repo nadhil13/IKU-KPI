@@ -4,7 +4,12 @@
  * sebelum & sesudah meneruskan permintaan ke router backend terpusat (handleApiRequest).
  */
 import '../../backend/src/config/env.js';
-import { handleApiRequest } from '../../backend/src/routes/apiRouter.js';
+import {
+  handleApiRequest,
+  isAuditReadPath,
+  isForceFreshReadPath,
+  normalizeApiPathname,
+} from '../../backend/src/routes/apiRouter.js';
 import { getDatabase } from '../../backend/src/services/database.js';
 import {
   isRemotePersistenceEnabled,
@@ -16,18 +21,10 @@ export default async function handler(req, res) {
   const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || 'GET');
   // Mutasi disinkronkan di dalam kunci tulis terdistribusi oleh handleApiRequest agar anti lost-update
   if (!isMutation && isRemotePersistenceEnabled()) {
-    const reqPath = String(req.url || '').split('?')[0];
-    const forceFreshRead = reqPath === '/api/v1/bootstrap'
-      || reqPath === '/api/v1/public/meta'
-      || reqPath === '/api/v1/broadcasts'
-      || reqPath === '/api/v1/realtime/digest'
-      || reqPath === '/api/v1/audit'
-      || reqPath === '/api/v1/system/status';
+    const reqPath = normalizeApiPathname(req.url || '/');
+    const forceFreshRead = isForceFreshReadPath(reqPath);
     // Endpoint ringan tidak perlu mengunduh log audit terpisah (hemat bandwidth Upstash >80%)
-    const needsAuditPayload = reqPath === '/api/v1/audit'
-      || reqPath === '/api/v1/bootstrap'
-      || reqPath === '/api/v1/health'
-      || reqPath === '/api/v1/system/status';
+    const needsAuditPayload = isAuditReadPath(reqPath);
     let syncRes = await syncFromRemoteIfNeeded(db, {
       force: forceFreshRead,
       includeAudit: needsAuditPayload,

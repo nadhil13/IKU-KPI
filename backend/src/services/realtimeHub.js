@@ -7,10 +7,12 @@ import {
   doesBroadcastMatchUser,
   getDatabase,
   INTERNAL_KV_KEYS,
+  isSessionActive,
   LIVE_SESSION_TTL_SECONDS,
   listAuditLogs,
   listBroadcastsForUser,
   readAllKvStores,
+  readKvStore,
   touchSessionActivity,
 } from './database.js';
 import {
@@ -21,10 +23,15 @@ import {
   touchRemoteSessionHeartbeat,
 } from './remotePersistence.js';
 import { getAppVersionInfo } from './appVersion.js';
-import { filterKpiWorkflowForCaller } from '../modules/kpi/kpiAccessPolicy.js';
+import {
+  filterKpiWorkflowForCaller,
+  sanitizeAuditLogsForCaller,
+} from '../modules/kpi/kpiAccessPolicy.js';
 
 const clients = new Map();
 const MAX_CLIENTS_PER_IP = 100;
+const MAX_CLIENTS_PER_USER = 5;
+const MAX_GLOBAL_CLIENTS = 500;
 
 let heartbeatInterval = null;
 let remoteWatchInterval = null;
@@ -77,6 +84,7 @@ function ensureHeartbeat() {
   if (heartbeatInterval) return;
   heartbeatInterval = setInterval(() => {
     const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
     const currentVersion = getAppVersionInfo();
     const versionChanged = Boolean(
       currentVersion?.buildId
@@ -86,9 +94,32 @@ function ensureHeartbeat() {
     if (versionChanged) {
       lastKnownBuildId = currentVersion.buildId;
     }
+    const sysCfg = readKvStore('prp_system_config', {}).value || {};
+    const maintenanceActive = Boolean(sysCfg.maintenanceMode);
 
     for (const [clientId, client] of clients.entries()) {
       try {
+        const expSec = Number(client.user?.exp || 0);
+        const isExpired = expSec > 0 && nowSec >= expSec;
+        const isRevoked = Boolean(client.jti && !isSessionActive(client.jti));
+        const isBlockedByMaintenance = maintenanceActive && client.user?.role !== 'superadmin_prp';
+        if (isExpired || isRevoked || isBlockedByMaintenance) {
+          sendSseEvent(client, 'session:revoked', {
+            email: String(client.user?.email || '').trim().toLowerCase(),
+            ...(isBlockedByMaintenance ? { code: 'MAINTENANCE_MODE', maintenanceMode: true } : {}),
+            reason: isBlockedByMaintenance
+              ? 'Sistem sedang dalam Mode Pemeliharaan. Sesi Anda diakhiri sementara.'
+              : 'Sesi Anda telah berakhir atau dicabut. Silakan masuk kembali.',
+            at: new Date(now).toISOString(),
+          });
+          try {
+            client.res.end();
+          } catch {
+            // Stream already closed
+          }
+          clients.delete(clientId);
+          continue;
+        }
         if (client.jti) {
           touchSessionActivity(client.jti);
           touchRemoteSessionHeartbeat(client.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
@@ -115,11 +146,27 @@ function ensureHeartbeat() {
 }
 
 export function registerSseClient(req, res, user, ip) {
+  if (clients.size >= MAX_GLOBAL_CLIENTS) {
+    res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: false, error: 'Kapasitas koneksi realtime server penuh.' }));
+    return null;
+  }
   const ipCount = [...clients.values()].filter((c) => c.ip === ip).length;
   if (ipCount >= MAX_CLIENTS_PER_IP) {
     res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ ok: false, error: 'Batas koneksi realtime per IP tercapai.' }));
     return null;
+  }
+  const userEmailLower = String(user?.email || '').trim().toLowerCase();
+  if (userEmailLower) {
+    const userCount = [...clients.values()].filter(
+      (c) => String(c.user?.email || '').trim().toLowerCase() === userEmailLower,
+    ).length;
+    if (userCount >= MAX_CLIENTS_PER_USER) {
+      res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'Batas koneksi realtime per akun tercapai (maksimal 5 tab aktif).' }));
+      return null;
+    }
   }
 
   const clientId = `sse_${crypto.randomUUID()}`;
@@ -221,8 +268,14 @@ export function registerSseClient(req, res, user, ip) {
   const cleanup = () => {
     clients.delete(clientId);
   };
-  req.on('close', cleanup);
-  req.on('error', cleanup);
+  if (typeof req?.on === 'function') {
+    req.on('close', cleanup);
+    req.on('error', cleanup);
+  }
+  if (typeof res?.on === 'function') {
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+  }
   return client;
 }
 
@@ -268,6 +321,12 @@ function doesNotificationTargetClient(notif, user) {
 
 export function publishRealtimeEvent(eventName, payload, filterFn = null) {
   let delivered = 0;
+  const cachedPeriods = (payload && typeof payload === 'object' && Array.isArray(payload.stores?.prp_periods))
+    ? payload.stores.prp_periods
+    : readKvStore('prp_periods', []).value;
+  const rawWorkflowForAudit = (payload && typeof payload === 'object' && payload.stores?.prp_kpi_distribution_v1)
+    ? payload.stores.prp_kpi_distribution_v1
+    : readKvStore('prp_kpi_distribution_v1', null).value;
   for (const client of clients.values()) {
     if (eventName === 'state:updated' && !client.user) {
       continue;
@@ -278,14 +337,19 @@ export function publishRealtimeEvent(eventName, payload, filterFn = null) {
     let clientPayload = payload;
     if (payload && typeof payload === 'object') {
       const nextPayload = { ...payload };
+      const isSuperadmin = client.user?.role === 'superadmin_prp';
       if (payload.stores && typeof payload.stores === 'object') {
         const nextStores = { ...payload.stores };
         for (const internalKey of INTERNAL_KV_KEYS) {
           delete nextStores[internalKey];
         }
-        if (client.user?.role !== 'superadmin_prp') {
+        if (!isSuperadmin) {
           if (nextStores.prp_kpi_distribution_v1) {
-            nextStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(nextStores.prp_kpi_distribution_v1, client.user);
+            nextStores.prp_kpi_distribution_v1 = filterKpiWorkflowForCaller(
+              nextStores.prp_kpi_distribution_v1,
+              client.user,
+              cachedPeriods,
+            );
           }
           if (Array.isArray(nextStores.prp_notifications_v1)) {
             nextStores.prp_notifications_v1 = nextStores.prp_notifications_v1.filter((n) => doesNotificationTargetClient(n, client.user));
@@ -325,11 +389,48 @@ export function publishRealtimeEvent(eventName, payload, filterFn = null) {
         }
         nextPayload.stores = nextStores;
       }
-      if (client.user?.role !== 'superadmin_prp' && Array.isArray(payload.audit) && client.user?.role !== 'spi') {
-        const clientEmail = String(client.user?.email || '').toLowerCase();
-        nextPayload.audit = payload.audit.filter(
-          (entry) => String(entry?.actor || '').toLowerCase() === clientEmail,
-        );
+      if (!isSuperadmin) {
+        if (nextPayload.meta && typeof nextPayload.meta === 'object') {
+          const filteredMeta = {};
+          const blockedKeysForPimpinan = new Set([
+            'prp_users',
+            'prp_notifications_v1',
+            'prp_email_outbox_v1',
+            'prp_kpi_config',
+            'prp_spi_audit_v1',
+          ]);
+          for (const [mk, mv] of Object.entries(nextPayload.meta)) {
+            if (INTERNAL_KV_KEYS.has(mk) || mk === 'prp_iku_submissions_v1') continue;
+            if (client.user?.role === 'pimpinan' && blockedKeysForPimpinan.has(mk)) continue;
+            if (client.user?.role !== 'spi' && mk === 'prp_spi_audit_v1') continue;
+            if (mv && typeof mv === 'object') {
+              const { updatedBy: _dropUpdatedBy, ...safeMetaEntry } = mv;
+              filteredMeta[mk] = safeMetaEntry;
+            } else {
+              filteredMeta[mk] = mv;
+            }
+          }
+          nextPayload.meta = filteredMeta;
+        }
+        if (nextPayload.actor && typeof nextPayload.actor === 'object') {
+          const clientEmail = String(client.user?.email || '').toLowerCase();
+          const actorEmail = String(nextPayload.actor.email || '').toLowerCase();
+          if (actorEmail !== clientEmail) {
+            nextPayload.actor = { role: nextPayload.actor.role || '' };
+          }
+        }
+        if (nextPayload.broadcast && Array.isArray(nextPayload.broadcast.acknowledgements)) {
+          const clientEmail = String(client.user?.email || '').toLowerCase();
+          nextPayload.broadcast = {
+            ...nextPayload.broadcast,
+            acknowledgements: nextPayload.broadcast.acknowledgements.filter(
+              (a) => String(a?.email || '').trim().toLowerCase() === clientEmail,
+            ),
+          };
+        }
+      }
+      if (!isSuperadmin && Array.isArray(nextPayload.audit)) {
+        nextPayload.audit = sanitizeAuditLogsForCaller(nextPayload.audit, client.user, rawWorkflowForAudit);
       }
       clientPayload = nextPayload;
     }
@@ -496,6 +597,10 @@ export function closeAllSseClients() {
   if (heartbeatInterval) {
     clearInterval(heartbeatInterval);
     heartbeatInterval = null;
+  }
+  if (remoteWatchInterval) {
+    clearInterval(remoteWatchInterval);
+    remoteWatchInterval = null;
   }
   for (const client of clients.values()) {
     try {

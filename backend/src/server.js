@@ -51,9 +51,12 @@ export function createViteApiPlugin() {
         }
         next();
       } catch (err) {
+        if (process.env.PERFORMA_SILENT_LOGS !== '1') {
+          console.error('[VITE-API-500]', err?.stack || err?.message || err);
+        }
         if (!res.headersSent) {
           res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: err?.message || 'Terjadi kesalahan internal pada server.' }));
+          res.end(JSON.stringify({ ok: false, error: 'Terjadi kesalahan internal pada server.' }));
           return;
         }
         next(err);
@@ -76,9 +79,10 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
     vercelRewrites = [];
   }
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const startedAt = Date.now();
     if (enableAccessLog && req.url && req.url.startsWith('/api/v1')) {
+      const safeLogPath = String(req.url || '/').split('?')[0];
       res.on('finish', () => {
         const durationMs = Date.now() - startedAt;
         console.log(
@@ -86,7 +90,7 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
             level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
             at: new Date().toISOString(),
             method: req.method || 'GET',
-            url: req.url,
+            url: safeLogPath,
             status: res.statusCode,
             durationMs,
           }),
@@ -109,6 +113,11 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
       try {
         rawPath = decodeURIComponent((req.url || '/').split('?')[0]);
       } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('400 BAD_REQUEST');
+        return;
+      }
+      if (rawPath.includes('\0')) {
         res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('400 BAD_REQUEST');
         return;
@@ -141,6 +150,11 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
 
       const ext = path.extname(candidate).toLowerCase();
       const baseName = path.basename(candidate).toLowerCase();
+      const isHttpsReq = Boolean(
+        req.socket?.encrypted
+        || String(req.headers?.['x-forwarded-proto'] || '').toLowerCase().includes('https')
+        || process.env.VERCEL,
+      );
       const headers = {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'X-Content-Type-Options': 'nosniff',
@@ -148,7 +162,11 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
         'Cross-Origin-Opener-Policy': 'same-origin',
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
       };
+      if (isHttpsReq) {
+        headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+      }
       if (
         baseName === 'version.json'
         || baseName === 'sw.js'
@@ -170,15 +188,19 @@ export function createAppServer({ serveStaticDist = true, enableAccessLog = fals
         res.end();
       });
       stream.pipe(res);
-    } catch (err) {
+    } catch {
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: err?.message || 'Terjadi kesalahan internal pada server.' }));
+        res.end(JSON.stringify({ ok: false, error: 'Terjadi kesalahan internal pada server.' }));
       } else {
         res.end();
       }
     }
   });
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  return server;
 }
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));

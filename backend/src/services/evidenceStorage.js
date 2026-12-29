@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { computeSha256, signHmacHex, verifyHmacHex } from '../config/security.js';
+import { computeSha256, signHmacHex, verifyHmacHex, isTrustedOrigin } from '../config/security.js';
 import {
   insertEvidenceFileRecord,
   getEvidenceFileById,
@@ -331,23 +331,36 @@ export function resolvePublicOrigin(req) {
   if (configured && /^https?:\/\//i.test(configured)) {
     return configured;
   }
-  const protoHeader = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-  const hostHeader = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || 'localhost:8000')
-    .split(',')[0]
-    .trim();
-  const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(hostHeader);
-  const proto = protoHeader === 'https' || protoHeader === 'http'
-    ? protoHeader
-    : (isLocalHost ? 'http' : 'https');
-  return `${proto}://${hostHeader}`;
+  const trustProxy = process.env.TRUST_PROXY === '1' || Boolean(process.env.VERCEL);
+  const reqHostRaw = String(req?.headers?.host || 'localhost:8000').split(',')[0].trim();
+  const safeReqHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(reqHostRaw) ? reqHostRaw : 'localhost:8000';
+  const isLocalReqHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(safeReqHost);
+  const defaultProto = req?.socket?.encrypted || (!isLocalReqHost && Boolean(process.env.VERCEL))
+    ? 'https'
+    : (isLocalReqHost ? 'http' : 'https');
+
+  if (trustProxy) {
+    const fwdProtoRaw = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const fwdHostRaw = String(req?.headers?.['x-forwarded-host'] || '').split(',')[0].trim();
+    if (fwdHostRaw && /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(fwdHostRaw)) {
+      const fwdProto = fwdProtoRaw === 'https' || fwdProtoRaw === 'http' ? fwdProtoRaw : defaultProto;
+      const candidate = `${fwdProto}://${fwdHostRaw}`;
+      if (isTrustedOrigin(req, candidate)) {
+        return candidate;
+      }
+    }
+    const protoOnly = fwdProtoRaw === 'https' || fwdProtoRaw === 'http' ? fwdProtoRaw : defaultProto;
+    return `${protoOnly}://${safeReqHost}`;
+  }
+  return `${defaultProto}://${safeReqHost}`;
 }
 
 export function buildSignedEvidenceUrl(origin, record, scope = 'report', ttlDaysOverride = null) {
   if (!record?.fileId || !record?.sha256Hash) return '';
   const envDays = Number(process.env.EVIDENCE_SIGNED_URL_TTL_DAYS);
   const days = Math.min(
-    365,
-    Math.max(1, Number(ttlDaysOverride) || (Number.isFinite(envDays) && envDays > 0 ? envDays : 30)),
+    30,
+    Math.max(1, Number(ttlDaysOverride) || (Number.isFinite(envDays) && envDays > 0 ? envDays : 7)),
   );
   const exp = Math.floor(Date.now() / 1000) + Math.floor(days * 86400);
   const cleanScope = sanitizeFolderSegment(scope, 'report', { maxLen: 24 }).toLowerCase();

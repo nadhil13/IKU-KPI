@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PERFORMA ITPLN Backend API",
-    "version": "1.0.0",
-    "description": "Spesifikasi REST & SSE Realtime API untuk Sistem Pemantauan 8 IKU Kemendikbudristek dan Evaluasi KPI Operasional Unit Institut Teknologi PLN."
+    "version": "1.1.0",
+    "description": "Spesifikasi REST & SSE Realtime API lengkap untuk Sistem Evaluasi, Pengesahan, dan Audit KPI Unit Kerja Institut Teknologi PLN."
   },
   "servers": [
     {
@@ -23,17 +23,49 @@
   "paths": {
     "/health": {
       "get": {
-        "summary": "Periksa status kesehatan server, rantai audit SHA-256, dan telemetri rate limiter",
+        "summary": "Periksa kesehatan server, integritas SQLite, dan rantai HMAC audit",
         "responses": {
           "200": { "description": "Server sehat dan rantai audit terverifikasi" }
         }
       }
     },
+    "/public/meta": {
+      "get": {
+        "summary": "Ambil metadata publik portal (nama institusi, mode pemeliharaan, periode aktif, daftar unit aktif)",
+        "responses": {
+          "200": { "description": "Metadata publik portal" }
+        }
+      }
+    },
+    "/system/status": {
+      "get": {
+        "summary": "Telemetri operasional server, DB, storage, audit chain, dan koneksi realtime (khusus Superadmin PRP)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Status lengkap sistem" },
+          "401": { "description": "Belum terautentikasi" },
+          "403": { "description": "Hanya Superadmin PRP" }
+        }
+      }
+    },
+    "/system/checkpoint": {
+      "post": {
+        "summary": "Jalankan verifikasi quick_check dan WAL checkpoint SQLite (khusus Superadmin PRP)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Checkpoint berhasil" },
+          "401": { "description": "Belum terautentikasi" },
+          "403": { "description": "Hanya Superadmin PRP" }
+        }
+      }
+    },
     "/openapi.json": {
       "get": {
-        "summary": "Ambil spesifikasi OpenAPI 3.1.0",
+        "summary": "Ambil spesifikasi OpenAPI 3.1.0 (dibatasi ke Superadmin PRP di produksi)",
         "responses": {
-          "200": { "description": "Dokumen spesifikasi OpenAPI JSON" }
+          "200": { "description": "Dokumen spesifikasi OpenAPI JSON" },
+          "401": { "description": "Belum terautentikasi di produksi" },
+          "403": { "description": "Hanya Superadmin PRP di produksi" }
         }
       }
     },
@@ -41,16 +73,18 @@
       "post": {
         "summary": "Autentikasi kredensial email dan kata sandi pengguna",
         "responses": {
-          "200": { "description": "Berhasil login dan mengembalikan token akses" },
+          "200": { "description": "Berhasil login dan mengembalikan token akses serta status sesi ganda" },
+          "400": { "description": "Email atau kata sandi tidak valid" },
           "401": { "description": "Kredensial tidak valid" },
           "403": { "description": "Akun nonaktif" },
-          "429": { "description": "Terkunci sementara karena batas percobaan gagal" }
+          "429": { "description": "Terkunci sementara karena batas percobaan gagal" },
+          "503": { "description": "Mode Pemeliharaan aktif atau penyimpanan sesi remote tidak tersedia" }
         }
       }
     },
     "/auth/logout": {
       "post": {
-        "summary": "Cabut sesi aktif dan hapus cookie akses",
+        "summary": "Cabut sesi aktif, simpan tombstone revokasi, dan hapus cookie akses",
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": { "description": "Sesi berhasil ditutup" }
@@ -59,32 +93,84 @@
     },
     "/auth/me": {
       "get": {
-        "summary": "Ambil profil akun sesi aktif",
+        "summary": "Ambil profil akun sesi aktif dan jumlah sesi paralel",
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": { "description": "Profil pengguna terautentikasi" },
-          "401": { "description": "Belum terautentikasi" }
+          "401": { "description": "Belum terautentikasi atau sesi dicabut" },
+          "503": { "description": "Mode Pemeliharaan aktif untuk non-Admin" }
         }
       }
     },
     "/auth/profile": {
       "post": {
-        "summary": "Perbarui nama tampilan atau unit profil mandiri",
+        "summary": "Perbarui nama tampilan atau unit profil mandiri (diblokir untuk Pimpinan)",
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": { "description": "Profil berhasil diperbarui" },
-          "401": { "description": "Belum terautentikasi" }
+          "401": { "description": "Belum terautentikasi" },
+          "403": { "description": "Peran Pimpinan bersifat hanya lihat" }
         }
       }
     },
     "/auth/password": {
       "post": {
-        "summary": "Ubah kata sandi akun sendiri dan cabut sesi lain",
+        "summary": "Ubah kata sandi akun sendiri, rotasi token jti aktif, dan cabut sesi lain",
         "security": [{ "bearerAuth": [] }],
         "responses": {
-          "200": { "description": "Kata sandi berhasil diperbarui" },
-          "400": { "description": "Validasi panjang kata sandi gagal" },
-          "403": { "description": "Kata sandi saat ini tidak sesuai" }
+          "200": { "description": "Kata sandi diperbarui dan token akses baru diterbitkan" },
+          "400": { "description": "Validasi kata sandi gagal" },
+          "403": { "description": "Kata sandi saat ini tidak sesuai" },
+          "429": { "description": "Terkunci sementara karena batas kegagalan kata sandi" }
+        }
+      }
+    },
+    "/auth/sessions": {
+      "get": {
+        "summary": "Daftar sesi aktif milik pengguna saat ini",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Daftar sesi aktif" },
+          "401": { "description": "Belum terautentikasi" }
+        }
+      }
+    },
+    "/auth/sessions/sleep": {
+      "post": {
+        "summary": "Tandai tab/sesi saat ini nonaktif sementara (beforeunload/pagehide)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Heartbeat sesi ditandai tidur" }
+        }
+      }
+    },
+    "/auth/sessions/heartbeat": {
+      "post": {
+        "summary": "Perpanjang heartbeat sesi aktif pengguna",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Heartbeat sesi diperbarui" },
+          "401": { "description": "Belum terautentikasi" }
+        }
+      }
+    },
+    "/auth/sessions/revoke-others": {
+      "post": {
+        "summary": "Cabut seluruh sesi aktif lain pada akun yang sama",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Sesi lain berhasil diputus" },
+          "401": { "description": "Belum terautentikasi" }
+        }
+      }
+    },
+    "/auth/sessions/revoke-all": {
+      "post": {
+        "summary": "Cabut seluruh sesi aktif termasuk sesi saat ini dan hapus cookie",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Seluruh sesi berhasil diputus" },
+          "401": { "description": "Belum terautentikasi" }
         }
       }
     },
@@ -93,18 +179,40 @@
         "summary": "Muat state awal aplikasi sesuai isolasi peran dan kode PIC pemanggil",
         "security": [{ "bearerAuth": [] }],
         "responses": {
-          "200": { "description": "Data store, daftar pengguna, siaran aktif, dan log audit" },
+          "200": { "description": "Data store, daftar pengguna, siaran aktif, dan log audit tersaring" },
+          "401": { "description": "Belum terautentikasi" }
+        }
+      }
+    },
+    "/audit": {
+      "get": {
+        "summary": "Kueri jejak audit dengan filter aksi, pelaku, kata kunci, dan rentang tanggal (khusus Superadmin PRP dan SPI)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Daftar entri audit dan ringkasan login" },
+          "401": { "description": "Belum terautentikasi" },
+          "403": { "description": "Hanya Superadmin PRP dan SPI" }
+        }
+      }
+    },
+    "/realtime/ticket": {
+      "post": {
+        "summary": "Terbitkan tiket SSE sekali pakai berumur 30 detik",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Tiket SSE sekali pakai diterbitkan" },
           "401": { "description": "Belum terautentikasi" }
         }
       }
     },
     "/realtime/stream": {
       "get": {
-        "summary": "Buka aliran Server-Sent Events (SSE) untuk pembaruan state dan siaran realtime",
+        "summary": "Buka aliran Server-Sent Events (SSE) memakai ?ticket= sekali pakai atau header Bearer",
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": { "description": "Aliran text/event-stream aktif" },
-          "401": { "description": "Belum terautentikasi" }
+          "401": { "description": "Tiket tidak valid atau ?token= ditolak" },
+          "429": { "description": "Batas koneksi SSE tercapai" }
         }
       }
     },
@@ -113,35 +221,58 @@
         "summary": "Periksa ringkasan checksum state dan siaran aktif",
         "security": [{ "bearerAuth": [] }],
         "responses": {
-          "200": { "description": "Ringkasan versi dan hash state" }
+          "200": { "description": "Ringkasan versi dan hash state" },
+          "401": { "description": "Belum terautentikasi" }
         }
       }
     },
     "/sync/push": {
       "post": {
-        "summary": "Sinkronkan perubahan state (KPI, IKU, konfigurasi, pengguna, notifikasi) dalam satu transaksi",
+        "summary": "Sinkronkan perubahan state KPI, konfigurasi, pengguna, atau notifikasi dalam satu transaksi",
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": { "description": "Perubahan berhasil disimpan dan disiarkan" },
-          "403": { "description": "Pelanggaran isolasi peran atau otoritas PIC" }
+          "401": { "description": "Belum terautentikasi" },
+          "403": { "description": "Pelanggaran isolasi peran, periode terkunci, atau otoritas PIC" },
+          "409": { "description": "Konflik versi state" }
+        }
+      }
+    },
+    "/kpi/periods/reset": {
+      "post": {
+        "summary": "Reset seluruh pengajuan, draf, bukti, catatan SPI, dan notifikasi pada satu periode KPI (khusus Superadmin PRP)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Data periode berhasil direset" },
+          "403": { "description": "Hanya Superadmin PRP" }
         }
       }
     },
     "/spi/audit": {
       "get": {
-        "summary": "Muat rekaman audit SPI (khusus peran SPI dan Superadmin PRP)",
+        "summary": "Muat rekaman pemeriksaan SPI (khusus peran SPI dan Superadmin PRP)",
         "security": [{ "bearerAuth": [] }],
         "responses": {
-          "200": { "description": "Data audit SPI" },
+          "200": { "description": "Data pemeriksaan SPI" },
           "403": { "description": "Akses ditolak" }
         }
       },
       "post": {
-        "summary": "Simpan evaluasi real-time Bagian D.5 oleh Auditor SPI",
+        "deprecated": true,
+        "summary": "Endpoint warisan yang dinonaktifkan (selalu mengembalikan 403; gunakan POST /spi/inspection)",
         "security": [{ "bearerAuth": [] }],
         "responses": {
-          "200": { "description": "Rekaman audit SPI tersimpan" },
-          "403": { "description": "Hanya akun SPI pada indikator D_5 yang diizinkan" }
+          "403": { "description": "Endpoint warisan ditutup; pemeriksaan SPI hanya melalui POST /spi/inspection" }
+        }
+      }
+    },
+    "/spi/inspection": {
+      "post": {
+        "summary": "Simpan status pemeriksaan dan catatan audit SPI per indikator tervalidasi",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Status pemeriksaan SPI tersimpan" },
+          "403": { "description": "Hanya akun SPI pada periode aktif dan indikator belum terkunci final" }
         }
       }
     },
@@ -151,7 +282,110 @@
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": { "description": "Tercatat pada outbox atau terkirim via gateway" },
+          "403": { "description": "Ditolak untuk SPI, Pimpinan, atau penerima tidak berwenang" },
           "502": { "description": "Gateway eksternal gagal namun tercatat di outbox audit" }
+        }
+      }
+    },
+    "/evidence/verify-link": {
+      "post": {
+        "summary": "Validasi domain allowlist dan format tautan bukti capaian",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Tautan bukti valid" },
+          "400": { "description": "Tautan bukti tidak sah" },
+          "403": { "description": "Ditolak untuk peran Pimpinan" }
+        }
+      }
+    },
+    "/evidence/upload": {
+      "post": {
+        "summary": "Unggah berkas bukti PDF/PNG/JPG/WEBP maksimal 2 MB ke penyimpanan privat terstruktur",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "201": { "description": "Berkas bukti tersimpan dan tersinkronisasi" },
+          "400": { "description": "Format berkas atau indikator tidak valid" },
+          "403": { "description": "Pelanggaran otoritas PIC atau periode terkunci" },
+          "413": { "description": "Ukuran berkas melebihi 2 MB" },
+          "429": { "description": "Kuota berkas per unit/periode tercapai" }
+        }
+      }
+    },
+    "/evidence/files": {
+      "get": {
+        "summary": "Daftar indeks berkas bukti sesuai cakupan peran, periode, unit, dan indicatorId",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Indeks berkas bukti" },
+          "403": { "description": "Ditolak untuk peran Pimpinan" }
+        }
+      }
+    },
+    "/evidence/file/{fileId}": {
+      "get": {
+        "summary": "Pratinjau atau unduh berkas bukti privat via sesi sah atau tautan bertanda tangan HMAC",
+        "responses": {
+          "200": { "description": "Konten biner berkas bukti" },
+          "401": { "description": "Autentikasi atau tanda tangan diperlukan" },
+          "403": { "description": "Akses lintas unit atau tanda tangan tidak valid" },
+          "404": { "description": "Berkas tidak ditemukan" }
+        }
+      }
+    },
+    "/evidence/archive": {
+      "get": {
+        "summary": "Unduh arsip ZIP eviden beserta MANIFEST_EVIDEN.csv",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Berkas arsip application/zip" },
+          "403": { "description": "Ditolak untuk peran Pimpinan" },
+          "404": { "description": "Formulir periode atau berkas bukti tidak ditemukan" },
+          "409": { "description": "Parameter periode ambigu" },
+          "413": { "description": "Ukuran arsip melampaui batas server" }
+        }
+      }
+    },
+    "/reports/kpi/pdf": {
+      "get": {
+        "summary": "Unduh laporan resmi KPI berformat PDF A4 dengan tautan bukti bertanda tangan",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Dokumen application/pdf" },
+          "403": { "description": "Ditolak untuk peran Pimpinan" },
+          "404": { "description": "Formulir periode tidak ditemukan" },
+          "409": { "description": "Parameter periode ambigu" }
+        }
+      },
+      "post": {
+        "summary": "Buat dan unduh laporan resmi KPI berformat PDF A4 berdasarkan payload filter",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Dokumen application/pdf" },
+          "403": { "description": "Ditolak untuk peran Pimpinan" },
+          "404": { "description": "Formulir periode tidak ditemukan" },
+          "409": { "description": "Parameter periode ambigu" }
+        }
+      }
+    },
+    "/reports/kpi/excel": {
+      "get": {
+        "summary": "Unduh workbook evaluasi KPI berformat XLSX dua sheet",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Dokumen XLSX" },
+          "403": { "description": "Ditolak untuk peran Pimpinan" },
+          "404": { "description": "Formulir periode tidak ditemukan" },
+          "409": { "description": "Parameter periode ambigu" }
+        }
+      },
+      "post": {
+        "summary": "Buat dan unduh workbook evaluasi KPI berformat XLSX berdasarkan payload filter",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Dokumen XLSX" },
+          "403": { "description": "Ditolak untuk peran Pimpinan" },
+          "404": { "description": "Formulir periode tidak ditemukan" },
+          "409": { "description": "Parameter periode ambigu" }
         }
       }
     },
@@ -174,20 +408,46 @@
     },
     "/broadcasts/{id}/ack": {
       "post": {
-        "summary": "Konfirmasi pembacaan siaran instruksi",
+        "summary": "Konfirmasi pembacaan siaran instruksi (diblokir untuk Pimpinan)",
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": { "description": "Konfirmasi baca tercatat" },
+          "403": { "description": "Di luar target siaran atau peran Pimpinan" },
           "404": { "description": "Siaran tidak ditemukan" }
+        }
+      }
+    },
+    "/broadcasts/deactivate-all": {
+      "post": {
+        "summary": "Hentikan serentak seluruh siaran aktif (khusus Superadmin PRP)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Seluruh siaran aktif dihentikan" },
+          "403": { "description": "Hanya Superadmin PRP" }
         }
       }
     },
     "/broadcasts/{id}": {
       "delete": {
-        "summary": "Hentikan dan arsipkan siaran aktif (khusus Superadmin PRP)",
+        "summary": "Hentikan dan arsipkan satu siaran aktif (khusus Superadmin PRP)",
         "security": [{ "bearerAuth": [] }],
         "responses": {
-          "200": { "description": "Siaran berhasil dihentikan" }
+          "200": { "description": "Siaran berhasil dihentikan" },
+          "403": { "description": "Hanya Superadmin PRP" },
+          "404": { "description": "Siaran tidak ditemukan" }
+        }
+      }
+    },
+    "/users": {
+      "post": {
+        "summary": "Buat atau perbarui akun pengguna (khusus Superadmin PRP; aturan Superadmin tunggal)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Akun pengguna diperbarui" },
+          "201": { "description": "Akun pengguna baru dibuat" },
+          "400": { "description": "Validasi email, peran, atau kata sandi gagal" },
+          "403": { "description": "Hanya Superadmin PRP" },
+          "409": { "description": "Pelanggaran aturan Superadmin tunggal" }
         }
       }
     },
@@ -196,7 +456,9 @@
         "summary": "Hapus akun pengguna kustom (khusus Superadmin PRP)",
         "security": [{ "bearerAuth": [] }],
         "responses": {
-          "200": { "description": "Status penghapusan akun" }
+          "200": { "description": "Status penghapusan akun" },
+          "400": { "description": "Akun sendiri atau Superadmin terakhir tidak dapat dihapus" },
+          "403": { "description": "Hanya Superadmin PRP" }
         }
       }
     },
@@ -210,19 +472,22 @@
     },
     "/push/subscribe": {
       "post": {
-        "summary": "Daftarkan endpoint Web Push browser untuk pengguna aktif",
+        "summary": "Daftarkan endpoint Web Push browser resmi (maks 5 per email; diblokir untuk Pimpinan)",
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "201": { "description": "Langganan Web Push tersimpan" },
-          "400": { "description": "Payload subscription tidak lengkap" }
+          "400": { "description": "Payload atau domain vendor Web Push tidak valid" },
+          "403": { "description": "Ditolak untuk peran Pimpinan" }
         }
       }
     },
     "/push/unsubscribe": {
       "post": {
-        "summary": "Hapus langganan Web Push browser",
+        "summary": "Hapus langganan Web Push milik akun sendiri (diblokir untuk Pimpinan)",
+        "security": [{ "bearerAuth": [] }],
         "responses": {
-          "200": { "description": "Langganan Web Push dihapus" }
+          "200": { "description": "Langganan Web Push dihapus" },
+          "403": { "description": "Endpoint milik akun lain atau peran Pimpinan" }
         }
       }
     }

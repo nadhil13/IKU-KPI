@@ -1,4 +1,7 @@
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -6,8 +9,12 @@ import {
   ACCESS_TOKEN_TTL_SECONDS,
   signAccessToken,
   verifyAccessToken,
+  computeSha256,
+  needsSpreadsheetEscape,
   sanitizePayload,
   applySecurityHeaders,
+  isTrustedOrigin,
+  isCookieAuthenticatedRequest,
   extractTokenFromRequest,
   getClientIp,
 } from '../config/security.js';
@@ -24,10 +31,13 @@ import {
   findUserByEmail,
   listAllUsers,
   verifyUserCredentials,
+  verifyUserCredentialsAsync,
+  rehashUserPasswordByEmail,
   syncUsersListFromAdmin,
   deleteUserByEmail,
   updateUserProfileByEmail,
   changeUserPasswordByEmail,
+  changeUserPasswordByEmailAsync,
   recordUserLoginTimestamp,
   createSessionRecord,
   touchSessionActivity,
@@ -38,6 +48,7 @@ import {
   listActiveSessionsForEmail,
   listAllActiveSessions,
   revokeOtherSessionsForEmail,
+  getSessionRecordStatus,
   isSessionActive,
   readKvStore,
   readAllKvStores,
@@ -63,6 +74,7 @@ import {
   runDatabaseCheckpoint,
   getPublicPortalMetadata,
   getEvidenceFileById,
+  deleteEvidenceFileRecordById,
   listEvidenceFiles,
   deleteEvidenceFilesForPeriod,
   getBroadcastById,
@@ -75,12 +87,18 @@ import {
   flushDatabaseToRemote,
   acquireRemoteWriteLock,
   invalidateRemoteSyncCache,
+  markLocalStateDirty,
   touchRemoteSessionHeartbeat,
   isRemoteSessionHeartbeatAlive,
   checkRemoteSessionHeartbeatsBatch,
   deleteRemoteSessionHeartbeat,
   deleteRemoteSessionHeartbeatsBatch,
+  markRemoteSessionRevoked,
+  markRemoteSessionsRevokedBatch,
+  isRemoteSessionRevoked,
   deleteEvidenceBlobsFromRemote,
+  storeRemoteSseTicket,
+  consumeRemoteSseTicket,
 } from '../services/remotePersistence.js';
 import {
   saveEvidenceBinaryToDisk,
@@ -117,6 +135,7 @@ import {
   evaluateRenbangValidationForForm,
   filterKpiWorkflowForCaller,
   canCallerEditKpiRow,
+  sanitizeAuditLogsForCaller,
 } from '../modules/kpi/kpiAccessPolicy.js';
 import { buildZipBytes, sanitizeZipEntryPath } from '../../../src/lib/zipArchive.js';
 import {
@@ -138,6 +157,7 @@ import {
   getVapidPublicKey,
   savePushSubscription,
   removePushSubscription,
+  removePushSubscriptionsByEmail,
   dispatchWebPushToTargets,
 } from '../services/webPushService.js';
 
@@ -160,9 +180,10 @@ const ALLOWED_SYNC_KEYS = new Set([
 
 function filterAuditLogsForCaller(auditList, caller) {
   if (!Array.isArray(auditList) || !caller) return [];
-  if (['superadmin_prp', 'spi'].includes(caller.role)) return auditList;
-  const email = String(caller.email || '').toLowerCase();
-  return auditList.filter((entry) => String(entry?.actor || '').toLowerCase() === email);
+  const wf = caller.role === 'spi'
+    ? readKvStore('prp_kpi_distribution_v1', null).value
+    : null;
+  return sanitizeAuditLogsForCaller(auditList, caller, wf);
 }
 
 function dedupeNotificationsList(rawList = []) {
@@ -335,25 +356,133 @@ function sanitizeStoresAndMetaForCaller(rawStores = {}, rawMeta = {}, caller = n
   return { stores: safeStores, meta: safeMeta };
 }
 
-function checkPeriodClosedForUnitWrite(periodLabel = '') {
-  const target = String(periodLabel || '').trim();
+const EXPORT_READ_PATHS = new Set([
+  '/api/v1/evidence/archive',
+  '/api/v1/reports/kpi/pdf',
+  '/api/v1/reports/kpi/excel',
+]);
+
+const FORCE_FRESH_READ_PATHS = new Set([
+  '/api/v1/bootstrap',
+  '/api/v1/public/meta',
+  '/api/v1/broadcasts',
+  '/api/v1/realtime/digest',
+  '/api/v1/audit',
+  '/api/v1/system/status',
+  ...EXPORT_READ_PATHS,
+]);
+
+const AUDIT_READ_PATHS = new Set([
+  '/api/v1/audit',
+  '/api/v1/bootstrap',
+  '/api/v1/health',
+  '/api/v1/system/status',
+]);
+
+const SNAPSHOT_MUTATION_EXACT_POST_PATHS = new Set([
+  '/api/v1/system/checkpoint',
+  '/api/v1/auth/sessions/revoke-others',
+  '/api/v1/auth/sessions/revoke-all',
+  '/api/v1/auth/profile',
+  '/api/v1/auth/password',
+  '/api/v1/evidence/upload',
+  '/api/v1/spi/inspection',
+  '/api/v1/kpi/periods/reset',
+  '/api/v1/sync/push',
+  '/api/v1/broadcasts',
+  '/api/v1/broadcasts/deactivate-all',
+  '/api/v1/users',
+  '/api/v1/push/subscribe',
+  '/api/v1/push/unsubscribe',
+]);
+
+export function normalizeApiPathname(rawUrl = '/') {
+  const pathOnly = String(rawUrl || '/').split('?')[0];
+  const collapsed = pathOnly.replace(/\/{2,}/g, '/');
+  if (collapsed.length > 1 && collapsed.endsWith('/')) {
+    return collapsed.slice(0, -1);
+  }
+  return collapsed || '/';
+}
+
+export function isExportReadPath(pathname = '') {
+  return EXPORT_READ_PATHS.has(normalizeApiPathname(pathname));
+}
+
+export function isForceFreshReadPath(pathname = '') {
+  return FORCE_FRESH_READ_PATHS.has(normalizeApiPathname(pathname));
+}
+
+export function isAuditReadPath(pathname = '') {
+  return AUDIT_READ_PATHS.has(normalizeApiPathname(pathname));
+}
+
+function isSnapshotMutatingRoute(method = 'GET', pathname = '') {
+  const normMethod = String(method || 'GET').toUpperCase();
+  const normPath = normalizeApiPathname(pathname);
+  if (normMethod === 'POST') {
+    if (SNAPSHOT_MUTATION_EXACT_POST_PATHS.has(normPath)) return true;
+    if (/^\/api\/v1\/broadcasts\/[^/]+\/ack$/.test(normPath)) return true;
+    return false;
+  }
+  if (normMethod === 'DELETE') {
+    if (/^\/api\/v1\/broadcasts\/[^/]+$/.test(normPath)) return true;
+    if (/^\/api\/v1\/users\/[^/]+$/.test(normPath)) return true;
+    return false;
+  }
+  return false;
+}
+
+function stripPeriodDisplayPrefix(raw = '') {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(tahun akademik|periode)\s+/i, '')
+    .trim();
+}
+
+function checkPeriodClosedForUnitWrite(periodCandidates = '') {
+  const rawTokens = Array.isArray(periodCandidates) ? periodCandidates : [periodCandidates];
+  const tokens = [...new Set(rawTokens.map((v) => String(v || '').trim()).filter(Boolean))];
   const periodsRaw = readKvStore('prp_periods', []).value;
   const sysCfg = readKvStore('prp_system_config', {}).value || {};
   const periods = Array.isArray(periodsRaw) ? periodsRaw : [];
-  const targetLower = target.toLowerCase();
-  const targetYears = target.match(/\b(20\d{2})\b/g) || [];
-  const matched = periods.find((p) => {
+
+  const findExactOrSingleYearPeriod = () => periods.find((p) => {
     const pId = String(p?.id || '').trim().toLowerCase();
     const pLabel = String(p?.label || '').trim().toLowerCase();
+    const pLabelCore = stripPeriodDisplayPrefix(pLabel);
     if (!pId && !pLabel) return false;
-    if (targetLower && (pId === targetLower || pLabel === targetLower)) return true;
-    if (targetYears.length > 0 && targetYears.length === 1 && pId === targetYears[0]) return true;
-    return false;
+    const pIdYear = pId.match(/^per-(20\d{2})$/i)?.[1] || '';
+    return tokens.some((tok) => {
+      const tokLower = tok.toLowerCase();
+      const tokCore = stripPeriodDisplayPrefix(tokLower);
+      const tokPerYear = tokLower.match(/^per-(20\d{2})$/i)?.[1] || '';
+      if (pId === tokLower || pLabel === tokLower) return true;
+      if (tokCore && pLabelCore && tokCore === pLabelCore) return true;
+      if (pIdYear && (tokLower === pIdYear || tokPerYear === pIdYear)) return true;
+      if (tokPerYear && pId === tokPerYear) return true;
+      const tokYears = tokLower.match(/\b(20\d{2})\b/g) || [];
+      if (tokYears.length === 1 && (pId === tokYears[0] || pIdYear === tokYears[0])) return true;
+      return false;
+    });
   });
 
+  const matched = findExactOrSingleYearPeriod()
+    || periods.find((p) => {
+      const pId = String(p?.id || '').trim().toLowerCase();
+      const pIdYear = pId.match(/^per-(20\d{2})$/i)?.[1] || (/^20\d{2}$/.test(pId) ? pId : '');
+      if (!pIdYear) return false;
+      return tokens.some((tok) => {
+        const tokYears = tok.toLowerCase().match(/\b(20\d{2})\b/g) || [];
+        return tokYears.includes(pIdYear);
+      });
+    });
+
   if (matched) {
-    if (matched.status === 'Archived' || matched.inputOpen === false) {
-      return { closed: true, reason: `Periode ${matched.label || matched.id} berstatus Arsip / Terkunci sehingga tidak dapat diubah.` };
+    if (matched.status !== 'Active' || matched.inputOpen === false) {
+      const statusText = matched.status === 'Draft' ? 'Draft / Belum Aktif' : 'Arsip / Terkunci';
+      return { closed: true, reason: `Periode ${matched.label || matched.id} berstatus ${statusText} sehingga tidak dapat diubah.` };
     }
     const deadline = matched.submissionDeadline || sysCfg.submissionDeadline || '';
     if (deadline) {
@@ -363,6 +492,10 @@ function checkPeriodClosedForUnitWrite(periodLabel = '') {
       }
     }
     return { closed: false };
+  }
+
+  if (periods.length > 0) {
+    return { closed: true, reason: 'Periode KPI tidak terdaftar atau belum diaktifkan untuk pengisian unit.' };
   }
 
   if (sysCfg.submissionDeadline) {
@@ -413,13 +546,17 @@ function isRequestHttps(req) {
 
 function getRecordTimestamp(entry) {
   if (!entry || typeof entry !== 'object') return 0;
-  return (
-    Date.parse(entry.reviewedAt || '')
-    || Date.parse(entry.updatedAt || '')
-    || Date.parse(entry.submittedAt || '')
-    || Date.parse(entry.createdAt || '')
-    || 0
-  );
+  const candidates = [
+    entry.lockedAt,
+    entry.approvedAt,
+    entry.reviewedAt,
+    entry.updatedAt,
+    entry.submittedAt,
+    entry.createdAt,
+  ]
+    .map((ts) => Date.parse(ts || ''))
+    .filter((ms) => Number.isFinite(ms) && ms > 0);
+  return candidates.length > 0 ? Math.max(...candidates) : 0;
 }
 
 function mergeUnitRecordMapsByRecency(existingMap = {}, incomingMap = {}) {
@@ -443,14 +580,16 @@ function mergeUnitRecordMapsByRecency(existingMap = {}, incomingMap = {}) {
 
 function getEvidenceItemTimestamp(item) {
   if (!item || typeof item !== 'object') return 0;
-  return (
-    Date.parse(item.reviewedAt || '')
-    || Date.parse(item.verifiedAt || '')
-    || Date.parse(item.updatedAt || '')
-    || Date.parse(item.uploadedAt || '')
-    || Date.parse(item.createdAt || '')
-    || 0
-  );
+  const candidates = [
+    item.reviewedAt,
+    item.verifiedAt,
+    item.updatedAt,
+    item.uploadedAt,
+    item.createdAt,
+  ]
+    .map((ts) => Date.parse(ts || ''))
+    .filter((ms) => Number.isFinite(ms) && ms > 0);
+  return candidates.length > 0 ? Math.max(...candidates) : 0;
 }
 
 function mergeEvidenceMapsByRecency(existingMap = {}, incomingMap = {}) {
@@ -510,46 +649,32 @@ function resolveUnitCodeForEmail(email, fallback = 'UNIT') {
   return sanitizeFolderSegment(rawCode, fallback, { uppercase: true, maxLen: 24 });
 }
 
-function isEvidenceOwnerApprovedForSpi(record) {
-  if (!record?.ownerEmail) return false;
-  const ownerLower = String(record.ownerEmail).trim().toLowerCase();
-  const wf = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {} }).value || {};
-  const forms = Array.isArray(wf.forms) ? wf.forms : [];
-  const subs = wf.submissions || {};
-  const recPeriod = sanitizeFolderSegment(record.period || '', '', { uppercase: false, maxLen: 24 });
-  for (const [entryKey, subVal] of Object.entries(subs)) {
-    if (!subVal || !['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
-    const idx = entryKey.lastIndexOf(':');
-    if (idx === -1) continue;
-    const formId = entryKey.slice(0, idx);
-    const keyEmail = entryKey.slice(idx + 1).trim().toLowerCase();
-    if (keyEmail !== ownerLower) continue;
-    const matchedForm = forms.find((f) => String(f?.id) === formId);
-    if (matchedForm?.renbangExplicitlyLocked) continue;
-    const formPeriod = sanitizeFolderSegment(matchedForm?.period || '', '', { uppercase: false, maxLen: 24 });
-    const recYears = String(record.period || '').match(/\b(20\d{2})\b/g) || [];
-    const formYears = String(matchedForm?.period || '').match(/\b(20\d{2})\b/g) || [];
-    const periodYearsOverlap = recYears.length > 0 && formYears.length > 0 && recYears.some((y) => formYears.includes(y));
-    if (!recPeriod || !formPeriod || formPeriod === recPeriod || periodYearsOverlap) {
-      return true;
-    }
-  }
-  return false;
+function extractEvidenceFileIdFromUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
+  const m = rawUrl.match(/\b(evf_[a-f0-9]{16,64})\b/i);
+  return m ? m[1] : '';
 }
 
-function isEvidenceReadableByCoPic(record, caller) {
-  if (!record?.ownerEmail || !record?.indicatorId || !caller?.email) return false;
-  const callerPics = new Set(
-    (Array.isArray(caller.picCodes) ? caller.picCodes : [])
-      .map((c) => String(c || '').trim().toUpperCase())
-      .filter(Boolean),
-  );
-  if (callerPics.size === 0) return false;
+function findAttachedEvidenceByFileId(evList, targetFileId) {
+  if (!Array.isArray(evList) || !targetFileId) return null;
+  const needle = String(targetFileId).trim().toLowerCase();
+  for (const ev of evList) {
+    if (!ev || typeof ev !== 'object') continue;
+    if (String(ev.fileId || '').trim().toLowerCase() === needle) return ev;
+    const fromFileUrl = extractEvidenceFileIdFromUrl(ev.fileUrl);
+    if (fromFileUrl && fromFileUrl.toLowerCase() === needle) return ev;
+    const fromUrl = extractEvidenceFileIdFromUrl(ev.url);
+    if (fromUrl && fromUrl.toLowerCase() === needle) return ev;
+  }
+  return null;
+}
+
+function isEvidenceOwnerApprovedForSpi(record) {
+  if (!record?.ownerEmail || !record?.fileId) return false;
   const ownerLower = String(record.ownerEmail).trim().toLowerCase();
-  const wf = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {} }).value || {};
+  const wf = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {}, evidence: {} }).value || {};
   const forms = Array.isArray(wf.forms) ? wf.forms : [];
   const subs = wf.submissions || {};
-  const recPeriod = sanitizeFolderSegment(record.period || '', '', { uppercase: false, maxLen: 24 });
   for (const [entryKey, subVal] of Object.entries(subs)) {
     if (!subVal || !['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
     const idx = entryKey.lastIndexOf(':');
@@ -559,18 +684,49 @@ function isEvidenceReadableByCoPic(record, caller) {
     if (keyEmail !== ownerLower) continue;
     const matchedForm = forms.find((f) => String(f?.id) === formId);
     if (!matchedForm || matchedForm.renbangExplicitlyLocked) continue;
-    const formPeriod = sanitizeFolderSegment(matchedForm.period || '', '', { uppercase: false, maxLen: 24 });
-    const recYears = String(record.period || '').match(/\b(20\d{2})\b/g) || [];
-    const formYears = String(matchedForm.period || '').match(/\b(20\d{2})\b/g) || [];
-    const periodYearsOverlap = recYears.length > 0 && formYears.length > 0 && recYears.some((y) => formYears.includes(y));
-    if (recPeriod && formPeriod && formPeriod !== recPeriod && !periodYearsOverlap) continue;
+    if (findAttachedEvidenceByFileId(wf.evidence?.[entryKey], record.fileId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isEvidenceReadableByCoPic(record, caller) {
+  if (!record?.ownerEmail || !record?.fileId || !caller?.email) return false;
+  const callerPics = new Set(
+    (Array.isArray(caller.picCodes) ? caller.picCodes : [])
+      .map((c) => String(c || '').trim().toUpperCase())
+      .filter(Boolean),
+  );
+  if (callerPics.size === 0) return false;
+  const ownerLower = String(record.ownerEmail).trim().toLowerCase();
+  const wf = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {}, evidence: {} }).value || {};
+  const forms = Array.isArray(wf.forms) ? wf.forms : [];
+  const subs = wf.submissions || {};
+  for (const [entryKey, subVal] of Object.entries(subs)) {
+    if (!subVal || !['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
+    const idx = entryKey.lastIndexOf(':');
+    if (idx === -1) continue;
+    const formId = entryKey.slice(0, idx);
+    const keyEmail = entryKey.slice(idx + 1).trim().toLowerCase();
+    if (keyEmail !== ownerLower) continue;
+    const matchedForm = forms.find((f) => String(f?.id) === formId);
+    if (!matchedForm || matchedForm.renbangExplicitlyLocked) continue;
+    const attachedEv = findAttachedEvidenceByFileId(wf.evidence?.[entryKey], record.fileId);
+    if (!attachedEv) continue;
+    const targetIndId = String(attachedEv.indicatorId || attachedEv.itemId || record.indicatorId || '');
+    if (!targetIndId) continue;
     const allItems = (matchedForm.sections || []).flatMap((sec) => sec.items || []);
-    const targetItem = allItems.find((it) => String(it?.id || '') === String(record.indicatorId || ''));
+    const targetItem = allItems.find((it) => String(it?.id || '') === targetIndId);
     if (!targetItem) continue;
+    const primaryPic = String(targetItem.primaryPic || (Array.isArray(targetItem.pics) ? targetItem.pics[0] : '') || '').trim().toUpperCase();
     const coPicsList = Array.isArray(targetItem.coPics) && targetItem.coPics.length > 0
       ? targetItem.coPics
       : (Array.isArray(targetItem.pics) ? targetItem.pics.slice(1) : []);
-    if (coPicsList.some((p) => callerPics.has(String(p || '').trim().toUpperCase()))) {
+    if (coPicsList.some((p) => {
+      const code = String(p || '').trim().toUpperCase();
+      return code && code !== primaryPic && callerPics.has(code);
+    })) {
       return true;
     }
   }
@@ -611,27 +767,54 @@ function enforceAndMigrateEvidenceFilesInWorkflow(workflow, caller, ip) {
     const processedList = rawList.map((ev) => {
       if (!ev || typeof ev !== 'object') return ev;
 
-      // Cegah pencurian/penautan fileId milik unit lain oleh non-superadmin
-      if (ev.fileId && !isSuperadmin) {
-        const rec = getEvidenceFileById(String(ev.fileId));
-        if (!rec || rec.deletedAt || String(rec.ownerEmail || '').toLowerCase() !== callerLower) {
-          appendAuditLog(
-            'SECURITY_VIOLATION',
-            `Percobaan penautan fileId lintas unit (${String(ev.fileId).slice(0, 48)}) oleh ${callerLower} ditolak.`,
-            callerLower,
-            ip,
-          );
-          throw Object.assign(
-            new Error('Pelanggaran keamanan: Berkas bukti yang ditautkan bukan milik akun unit Anda.'),
-            { status: 403 },
-          );
+      // Cegah pencurian/penautan fileId atau fileUrl milik unit lain oleh non-superadmin
+      const embeddedFileId = extractEvidenceFileIdFromUrl(ev.fileUrl) || extractEvidenceFileIdFromUrl(ev.url);
+      const referencedFileIds = [...new Set([String(ev.fileId || '').trim(), embeddedFileId].filter(Boolean))];
+      if (referencedFileIds.length > 0 && !isSuperadmin) {
+        for (const refId of referencedFileIds) {
+          const rec = getEvidenceFileById(refId);
+          if (!rec || rec.deletedAt || String(rec.ownerEmail || '').toLowerCase() !== callerLower) {
+            appendAuditLog(
+              'SECURITY_VIOLATION',
+              `Percobaan penautan berkas bukti lintas unit (${refId.slice(0, 48)}) oleh ${callerLower} ditolak.`,
+              callerLower,
+              ip,
+            );
+            throw Object.assign(
+              new Error('Pelanggaran keamanan: Berkas bukti yang ditautkan bukan milik akun unit Anda.'),
+              { status: 403 },
+            );
+          }
         }
       }
 
-      // Migrasi otomatis bukti berkas Base64 lama ke penyimpanan folder privat terstruktur di disk
-      if (!ev.fileId && typeof ev.dataUrl === 'string' && /^data:(application\/pdf|image\/(png|jpeg|jpg|webp));base64,/i.test(ev.dataUrl.trim())) {
+      // Tolak payload fileDataUrl inline & dataUrl selain dokumen PDF/PNG/JPEG/WEBP yang sah
+      if (typeof ev.fileDataUrl === 'string' && ev.fileDataUrl.trim()) {
+        throw Object.assign(
+          new Error('Format unggahan berkas inline (fileDataUrl) tidak diizinkan.'),
+          { status: 400 },
+        );
+      }
+
+      if (ev.fileId) {
+        if ((typeof ev.dataUrl === 'string' && ev.dataUrl.trim()) || Object.prototype.hasOwnProperty.call(ev, 'fileDataUrl')) {
+          const { fileDataUrl: _dropLegacy, ...cleanLinked } = ev;
+          mutated = true;
+          return { ...cleanLinked, dataUrl: '' };
+        }
+        return ev;
+      }
+
+      if (typeof ev.dataUrl === 'string' && ev.dataUrl.trim()) {
+        const trimmedDataUrl = ev.dataUrl.trim();
+        if (!/^data:(application\/pdf|image\/(png|jpeg|jpg|webp));base64,/i.test(trimmedDataUrl)) {
+          throw Object.assign(
+            new Error('Format dataUrl berkas bukti tidak valid. Hanya dokumen PDF, PNG, JPG, atau WEBP yang diizinkan.'),
+            { status: 400 },
+          );
+        }
         const saved = saveEvidenceBinaryToDisk({
-          dataUrl: ev.dataUrl,
+          dataUrl: trimmedDataUrl,
           fileName: ev.fileName || `${ev.indicatorId || 'bukti'}.bin`,
           period,
           unitCode,
@@ -643,8 +826,9 @@ function enforceAndMigrateEvidenceFilesInWorkflow(workflow, caller, ip) {
         // Sinkronkan berkas hasil migrasi base64 ke penyimpanan blob remote agar instansi serverless lain dapat membacanya
         syncEvidenceFileToRemote(saved).catch(() => undefined);
         mutated = true;
+        const { fileDataUrl: _dropLegacy, ...cleanEv } = ev;
         return {
-          ...ev,
+          ...cleanEv,
           kind: 'file',
           fileId: saved.fileId,
           fileUrl: saved.fileUrl,
@@ -779,19 +963,114 @@ function enrichReportRowsWithServerEvidence(customRows, serverRows, ctx) {
   });
 }
 
+export function resolveKpiFormForRequest(
+  forms = [],
+  { formId = '', period = '', activeFormId = '', periodsList = [], allowEmptyFormsFallback = false } = {},
+) {
+  const list = Array.isArray(forms) ? forms.filter(Boolean) : [];
+  const reqFormId = String(formId || '').trim();
+  const reqPeriod = String(period || '').trim();
+  const reqPeriodLower = reqPeriod.toLowerCase();
+  const reqPeriodCore = stripPeriodDisplayPrefix(reqPeriodLower);
+  const periods = Array.isArray(periodsList) ? periodsList.filter(Boolean) : [];
+
+  const matchedPeriodEntries = reqPeriod
+    ? periods.filter((p) => {
+        const pId = String(p?.id || '').trim().toLowerCase();
+        const pLabel = String(p?.label || '').trim().toLowerCase();
+        const pCore = stripPeriodDisplayPrefix(pLabel);
+        return (pId && pId === reqPeriodLower)
+          || (pLabel && pLabel === reqPeriodLower)
+          || (reqPeriodCore && pCore && pCore === reqPeriodCore);
+      })
+    : [];
+
+  const formMatchesExactToken = (f, tokenLower) => [f?.id, f?.periodId, f?.period, f?.periodLabel]
+    .some((v) => String(v || '').trim().toLowerCase() === tokenLower);
+
+  const formMatchesPeriod = (f) => {
+    if (!reqPeriod) return true;
+    if (formMatchesExactToken(f, reqPeriodLower)) return true;
+    if (reqPeriodCore) {
+      const formCoreMatch = [f?.periodLabel, f?.period]
+        .some((v) => stripPeriodDisplayPrefix(v) === reqPeriodCore);
+      if (formCoreMatch) return true;
+    }
+    if (doesServerFormMatchPeriodObj(f, { id: reqPeriod, label: reqPeriod })) return true;
+    if (matchedPeriodEntries.some((p) => doesServerFormMatchPeriodObj(f, p))) return true;
+    return false;
+  };
+
+  if (list.length === 0) {
+    if (allowEmptyFormsFallback && !reqFormId && !reqPeriod) return null;
+    if (allowEmptyFormsFallback && !reqFormId && matchedPeriodEntries.length > 0) return null;
+    throw Object.assign(
+      new Error(reqPeriod ? `Formulir KPI untuk periode "${reqPeriod}" tidak ditemukan.` : 'Formulir periode KPI tidak ditemukan.'),
+      { status: 404 },
+    );
+  }
+
+  if (!reqFormId && !reqPeriod) {
+    if (activeFormId) {
+      const activeMatch = list.find((f) => String(f.id) === String(activeFormId));
+      if (activeMatch) return activeMatch;
+    }
+    const activePeriod = periods.find((p) => String(p?.status || '') === 'Active');
+    if (activePeriod) {
+      const activePeriodForm = list.find((f) => doesServerFormMatchPeriodObj(f, activePeriod));
+      if (activePeriodForm) return activePeriodForm;
+    }
+    return list[list.length - 1];
+  }
+
+  if (reqFormId) {
+    const byId = list.find((f) => String(f.id) === reqFormId);
+    if (!byId) {
+      throw Object.assign(new Error(`Formulir KPI "${reqFormId}" tidak ditemukan.`), { status: 404 });
+    }
+    if (reqPeriod && !formMatchesPeriod(byId)) {
+      throw Object.assign(
+        new Error(`Kombinasi formId "${reqFormId}" dan periode "${reqPeriod}" tidak konsisten.`),
+        { status: 404 },
+      );
+    }
+    return byId;
+  }
+
+  const matches = list.filter(formMatchesPeriod);
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    const exactMatches = matches.filter((f) => formMatchesExactToken(f, reqPeriodLower));
+    if (exactMatches.length === 1) return exactMatches[0];
+    if (activeFormId) {
+      const activeAmongMatches = matches.find((f) => String(f.id) === String(activeFormId));
+      if (activeAmongMatches) return activeAmongMatches;
+    }
+    throw Object.assign(
+      new Error(`Periode "${reqPeriod}" cocok dengan lebih dari satu formulir KPI (${matches.length}). Sertakan formId secara eksplisit.`),
+      { status: 409 },
+    );
+  }
+  throw Object.assign(
+    new Error(`Formulir KPI untuk periode "${reqPeriod}" tidak ditemukan.`),
+    { status: 404 },
+  );
+}
+
 function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '127.0.0.1') {
   const rawWorkflow = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {}, evidence: {}, drafts: {} }).value || {};
-  const filteredWorkflow = filterKpiWorkflowForCaller(rawWorkflow, caller);
+  const allRegisteredPeriods = readKvStore('prp_periods', []).value;
+  const filteredWorkflow = filterKpiWorkflowForCaller(rawWorkflow, caller, allRegisteredPeriods);
   const forms = Array.isArray(filteredWorkflow?.forms) ? filteredWorkflow.forms : [];
-  const requestedPeriod = String(params.period || '2026').trim();
-  const targetForm = [...forms].reverse().find(
-    (f) => doesServerFormMatchPeriodObj(f, { id: requestedPeriod, label: requestedPeriod })
-      || String(f?.period || '').trim() === requestedPeriod
-      || String(f?.periodId || '').trim() === requestedPeriod
-      || String(f?.id || '') === requestedPeriod,
-  )
-    || forms[forms.length - 1]
-    || null;
+  const requestedFormId = String(params.formId || '').trim();
+  const requestedPeriod = String(params.period || '').trim();
+  const targetForm = resolveKpiFormForRequest(forms, {
+    formId: requestedFormId,
+    period: requestedPeriod,
+    activeFormId: filteredWorkflow?.activeFormId || '',
+    periodsList: allRegisteredPeriods,
+    allowEmptyFormsFallback: true,
+  });
 
   const publishedCfg = readKvStore('prp_kpi_config', null).value;
   const sections = normalizeKpiSections(
@@ -916,11 +1195,45 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
     } else {
       // Rekapitulasi penuh Admin atau Rekapitulasi SPI (termasuk baris KPI SPI yang telah APPROVED/LOCKED)
       const requireApprovedOnly = caller.role === 'spi' || confirmedOnly;
+      const formUnitsMap = new Map(
+        (targetForm.units || []).map((u) => [String(u?.email || '').trim().toLowerCase(), u]),
+      );
       for (const [entryKey, subVal] of Object.entries(filteredWorkflow.submissions || {})) {
         if (!entryKey.startsWith(prefix) || !subVal) continue;
         if (requireApprovedOnly && !['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
-        Object.assign(mergedValues, subVal.values || {});
-        Object.assign(mergedNotes, subVal.notes || {});
+        const subEmail = entryKey.slice(prefix.length).trim().toLowerCase();
+        const subAccount = findUserByEmail(subEmail);
+        const subUnitMeta = formUnitsMap.get(subEmail);
+        const subPics = Array.isArray(subAccount?.picCodes) && subAccount.picCodes.length > 0
+          ? subAccount.picCodes
+          : (Array.isArray(subUnitMeta?.picCodes) && subUnitMeta.picCodes.length > 0
+            ? subUnitMeta.picCodes
+            : (Array.isArray(subVal.picCodes) ? subVal.picCodes : []));
+        const subRole = subAccount?.role || (subEmail === 'spi@itpln.ac.id' ? 'spi' : 'kpi_only');
+        const enforcePicScope = subPics.length > 0 && subRole !== 'superadmin_prp';
+        const ownerEditableSubKeys = new Set();
+        const ownerEditableItemIds = new Set();
+        if (enforcePicScope) {
+          const ownerCandidate = { email: subEmail, role: subRole, status: 'Aktif', picCodes: subPics };
+          (targetForm.sections || []).forEach((sec) => {
+            (sec.items || []).forEach((item) => {
+              if (canCallerEditKpiRow(item, ownerCandidate)) {
+                ownerEditableItemIds.add(item.id);
+                (item.subrows || []).forEach((sr) => ownerEditableSubKeys.add(sr.key));
+              }
+            });
+          });
+        }
+        for (const [k, v] of Object.entries(subVal.values || {})) {
+          if (String(v ?? '').trim() === '') continue;
+          if (enforcePicScope && !ownerEditableSubKeys.has(k)) continue;
+          mergedValues[k] = v;
+        }
+        for (const [itemId, noteText] of Object.entries(subVal.notes || {})) {
+          if (String(noteText ?? '').trim() === '') continue;
+          if (enforcePicScope && !ownerEditableItemIds.has(itemId)) continue;
+          mergedNotes[itemId] = noteText;
+        }
       }
       if (caller.role === 'superadmin_prp' && !requestedUnitEmail && filteredWorkflow.adminOverrides?.[targetForm.id]?.values) {
         Object.assign(mergedValues, filteredWorkflow.adminOverrides[targetForm.id].values);
@@ -960,10 +1273,14 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
     for (const [entryKey, subVal] of Object.entries(filteredWorkflow.submissions || {})) {
       if (!entryKey.startsWith(formPrefix) || !subVal) continue;
       if (!['APPROVED', 'LOCKED'].includes(subVal.status)) continue;
-      (subVal.picCodes || []).forEach((code) => {
+      const subEmail = entryKey.slice(formPrefix.length).trim().toLowerCase();
+      const subAccount = findUserByEmail(subEmail);
+      const authoritativePics = Array.isArray(subAccount?.picCodes) && subAccount.picCodes.length > 0
+        ? subAccount.picCodes
+        : (Array.isArray(subVal.picCodes) ? subVal.picCodes : []);
+      authoritativePics.forEach((code) => {
         if (code) approvedPicCodesSet.add(String(code).trim().toUpperCase());
       });
-      if (subVal.unit) approvedPicCodesSet.add(String(subVal.unit).trim().toUpperCase());
     }
   }
   const spiAuditStore = canIncludeSpiStatus ? readSpiAuditRecords() : { byForm: {} };
@@ -1130,12 +1447,11 @@ function buildServerKpiReportPayload(caller, params = {}, reqOrigin = '', ip = '
         : (caller.shortName || caller.picCodes?.[0] || caller.role.toUpperCase());
   const printedBy = `${caller.name || caller.email} (${callerRoleTag})`;
 
-  const allRegisteredPeriods = readKvStore('prp_periods', []).value;
   const matchedPeriodEntry = Array.isArray(allRegisteredPeriods)
     ? allRegisteredPeriods.find((p) => (
       (targetForm && doesServerFormMatchPeriodObj(targetForm, p))
-      || String(p?.id || '').trim().toLowerCase() === requestedPeriod.toLowerCase()
-      || String(p?.label || '').trim().toLowerCase() === requestedPeriod.toLowerCase()
+      || (requestedPeriod && String(p?.id || '').trim().toLowerCase() === requestedPeriod.toLowerCase())
+      || (requestedPeriod && String(p?.label || '').trim().toLowerCase() === requestedPeriod.toLowerCase())
     ))
     : null;
   const isInternalPeriodToken = (v) => /^PER-[A-Z0-9]{5,}$/i.test(String(v || '').trim());
@@ -1237,16 +1553,29 @@ function safeDecodeURIComponent(raw) {
   }
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, { timeoutMs = 15000 } = {}) {
+  if (Object.prototype.hasOwnProperty.call(req, '_parsedJsonBody')) {
+    return Promise.resolve(req._parsedJsonBody);
+  }
   return new Promise((resolve, reject) => {
     let size = 0;
-    let tooLarge = false;
+    let settled = false;
     const chunks = [];
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      reject(Object.assign(new Error('Waktu tunggu pembacaan payload permintaan habis.'), { status: 408 }));
+    }, Math.max(1000, Number(timeoutMs) || 15000));
+    if (typeof timer.unref === 'function') timer.unref();
+    const cleanup = () => clearTimeout(timer);
+
     req.on('data', (chunk) => {
-      if (tooLarge) return;
+      if (settled) return;
       size += chunk.length;
       if (size > MAX_JSON_BODY_BYTES) {
-        tooLarge = true;
+        settled = true;
+        cleanup();
         chunks.length = 0;
         reject(Object.assign(new Error('Ukuran payload melebihi batas maksimum keamanan (8 MB).'), { status: 413 }));
         return;
@@ -1254,30 +1583,87 @@ function readJsonBody(req) {
       chunks.push(chunk);
     });
     req.on('end', () => {
-      if (tooLarge) return;
+      if (settled) return;
+      settled = true;
+      cleanup();
       if (chunks.length === 0) {
-        resolve({});
+        req._parsedJsonBody = {};
+        resolve(req._parsedJsonBody);
         return;
       }
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
         const parsed = JSON.parse(raw);
-        resolve(sanitizePayload(parsed));
+        req._parsedJsonBody = sanitizePayload(parsed);
+        resolve(req._parsedJsonBody);
       } catch {
         reject(Object.assign(new Error('Format JSON tidak valid.'), { status: 400 }));
       }
     });
+    req.on('aborted', () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      chunks.length = 0;
+      reject(Object.assign(new Error('Koneksi klien terputus sebelum payload selesai dikirim.'), { status: 400 }));
+    });
     req.on('error', (err) => {
-      if (!tooLarge) reject(err);
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
     });
   });
+}
+
+function computeRemainingSessionTtlSec(expSec) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expNum = Number(expSec);
+  if (Number.isFinite(expNum) && expNum > nowSec) {
+    return Math.max(60, Math.min(172800, Math.ceil(expNum - nowSec) + 60));
+  }
+  return ACCESS_TOKEN_TTL_SECONDS;
+}
+
+async function hydrateRemoteSessionStatusForRequest(req, urlObj) {
+  if (!isRemotePersistenceEnabled()) return;
+  const token = extractTokenFromRequest(req, urlObj);
+  if (!token) return;
+  const claims = verifyAccessToken(token);
+  if (!claims?.jti) return;
+  const remoteRevoked = await isRemoteSessionRevoked(claims.jti);
+  if (remoteRevoked === true) {
+    req._remoteSessionRevokedJti = claims.jti;
+    revokeSessionRecord(claims.jti, {
+      email: claims.sub,
+      role: claims.role,
+      expiresAt: claims.exp,
+    });
+    return;
+  }
+  const localStatus = getSessionRecordStatus(claims.jti);
+  if (localStatus === 'missing') {
+    const hbAlive = await isRemoteSessionHeartbeatAlive(claims.jti);
+    if (hbAlive === true) {
+      req._remoteSessionHeartbeatVerifiedJti = claims.jti;
+    }
+  }
 }
 
 function resolveAuthenticatedUser(req, urlObj, { allowQueryToken = false } = {}) {
   const token = extractTokenFromRequest(req, urlObj, { allowQueryToken });
   if (!token) return null;
   const claims = verifyAccessToken(token);
-  if (!claims || !isSessionActive(claims.jti)) return null;
+  if (!claims) return null;
+  if (req?._remoteSessionRevokedJti && req._remoteSessionRevokedJti === claims.jti) {
+    return null;
+  }
+  const sessStatus = getSessionRecordStatus(claims.jti);
+  if (sessStatus !== 'active') {
+    const allowHeartbeatFallback = sessStatus === 'missing'
+      && req?._remoteSessionHeartbeatVerifiedJti === claims.jti;
+    if (!allowHeartbeatFallback) return null;
+  }
   const dbUser = findUserByEmail(claims.sub);
   if (!dbUser || dbUser.status === 'Nonaktif') return null;
   if (dbUser.passwordUpdatedAt > 0 && Number(claims.iat || 0) < dbUser.passwordUpdatedAt) {
@@ -1288,7 +1674,193 @@ function resolveAuthenticatedUser(req, urlObj, { allowQueryToken = false } = {})
     if (!jtiStillRecordedActive) return null;
   }
   const { passwordHash: _ignored, ...safeUser } = dbUser;
-  return { ...safeUser, jti: claims.jti, tokenIat: Number(claims.iat || 0) };
+  const resolved = {
+    ...safeUser,
+    jti: claims.jti,
+    tokenIat: Number(claims.iat || 0),
+    exp: Number(claims.exp || 0),
+  };
+  req._authenticatedCaller = resolved;
+  return resolved;
+}
+
+function sanitizeRelativeActionUrl(rawUrl, fallback = '/internal') {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return fallback;
+  return /^\/(?!\/)[^\r\n]*$/.test(clean) ? clean : fallback;
+}
+
+function isPrivateOrReservedIp(rawIp) {
+  const ip = String(rawIp || '').trim().toLowerCase();
+  if (!ip) return true;
+  if (ip.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(ip.slice('::ffff:'.length));
+  }
+  const ipVer = net.isIP(ip);
+  if (ipVer === 4) {
+    const octets = ip.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return true;
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (ipVer === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    if (/^(fc|fd|fe[89ab]|ff)/i.test(ip)) return true;
+    return false;
+  }
+  return true;
+}
+
+async function isSafeExternalWebhookUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (
+      !host
+      || !host.includes('.')
+      || host === 'localhost'
+      || host.endsWith('.local')
+      || host.endsWith('.internal')
+      || host.endsWith('.localhost')
+      || host.endsWith('.lan')
+      || host.endsWith('.home.arpa')
+    ) {
+      return false;
+    }
+    if (net.isIP(host)) {
+      return !isPrivateOrReservedIp(host);
+    }
+    const resolved = await dns.lookup(host, { all: true });
+    if (!Array.isArray(resolved) || resolved.length === 0) return false;
+    return resolved.every((rec) => !isPrivateOrReservedIp(rec?.address));
+  } catch {
+    return false;
+  }
+}
+
+async function bestEffortPersistGetSecurityAudit(action, detail, actorEmail, ip) {
+  if (!isRemotePersistenceEnabled()) {
+    appendAuditLog(action, detail, actorEmail, ip);
+    publishAuditLogEvent(listAuditLogs(25));
+    return;
+  }
+  const lock = await acquireRemoteWriteLock({ ttlMs: 8000, waitTimeoutMs: 1800 });
+  if (!lock.acquired) {
+    appendAuditLog(action, detail, actorEmail, ip);
+    return;
+  }
+  try {
+    const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
+    if (preSync?.synced) {
+      appendAuditLog(action, detail, actorEmail, ip);
+      await flushDatabaseToRemote(getDatabase(), {
+        expectedRev: String(preSync.rev || ''),
+        lockToken: lock.token || '',
+        onLockReleasedAtomically: () => lock.markReleased?.(),
+      });
+      publishAuditLogEvent(listAuditLogs(25));
+      return;
+    }
+    appendAuditLog(action, detail, actorEmail, ip);
+  } catch {
+    appendAuditLog(action, detail, actorEmail, ip);
+  } finally {
+    await lock.release();
+  }
+}
+
+const MAINTENANCE_EXEMPT_PATHS = new Set([
+  '/api/v1/health',
+  '/api/v1/public/meta',
+  '/api/v1/auth/login',
+  '/api/v1/auth/logout',
+  '/api/v1/auth/sessions/sleep',
+  '/api/v1/push/vapid-public-key',
+]);
+
+const MUTATION_EMPTY_BODY_OK_PATHS = new Set([
+  '/api/v1/auth/logout',
+  '/api/v1/auth/sessions/sleep',
+  '/api/v1/auth/sessions/heartbeat',
+  '/api/v1/auth/sessions/revoke-others',
+  '/api/v1/auth/sessions/revoke-all',
+  '/api/v1/system/checkpoint',
+  '/api/v1/realtime/ticket',
+  '/api/v1/broadcasts/deactivate-all',
+]);
+
+function isEmptyBodyMutationAllowed(method, pathname) {
+  if (method === 'DELETE') return true;
+  if (MUTATION_EMPTY_BODY_OK_PATHS.has(pathname)) return true;
+  if (/^\/api\/v1\/broadcasts\/[^/]+\/ack$/.test(pathname)) return true;
+  return false;
+}
+
+const SSE_TICKET_TTL_MS = 30 * 1000;
+const MAX_SSE_TICKETS = 5000;
+const sseTickets = new Map();
+
+function pruneExpiredSseTickets(now = Date.now()) {
+  if (sseTickets.size === 0) return;
+  for (const [k, entry] of sseTickets.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      sseTickets.delete(k);
+    }
+  }
+}
+
+async function issueSseTicket(caller) {
+  const now = Date.now();
+  pruneExpiredSseTickets(now);
+  if (sseTickets.size >= MAX_SSE_TICKETS) {
+    const oldestKey = sseTickets.keys().next().value;
+    if (oldestKey !== undefined) sseTickets.delete(oldestKey);
+  }
+  const rawTicket = crypto.randomBytes(24).toString('base64url');
+  const ticketHash = computeSha256(rawTicket);
+  const record = {
+    email: String(caller.email || '').trim().toLowerCase(),
+    role: caller.role,
+    jti: caller.jti,
+    exp: Number(caller.exp || 0),
+    createdAt: now,
+    expiresAt: now + SSE_TICKET_TTL_MS,
+  };
+  sseTickets.set(ticketHash, record);
+  if (isRemotePersistenceEnabled()) {
+    await storeRemoteSseTicket(ticketHash, record, Math.ceil(SSE_TICKET_TTL_MS / 1000)).catch(() => false);
+  }
+  return rawTicket;
+}
+
+async function consumeSseTicket(rawTicket) {
+  const clean = String(rawTicket || '').trim();
+  if (!clean || clean.length < 16 || clean.length > 128) return null;
+  const ticketHash = computeSha256(clean);
+  const now = Date.now();
+  let entry = sseTickets.get(ticketHash) || null;
+  if (entry) {
+    sseTickets.delete(ticketHash);
+  }
+  if (isRemotePersistenceEnabled()) {
+    const remoteEntry = await consumeRemoteSseTicket(ticketHash);
+    if (!entry && remoteEntry) {
+      entry = remoteEntry;
+    }
+  }
+  if (!entry || !entry.email || !entry.jti || entry.expiresAt <= now) {
+    return null;
+  }
+  return entry;
 }
 
 function rejectIfMaintenanceModeForNonAdmin(req, res, urlObj, { allowQueryToken = false } = {}) {
@@ -1399,24 +1971,14 @@ export async function handleApiRequest(req, res) {
     sendJson(res, 400, { ok: false, error: 'Format URL permintaan tidak valid.' });
     return true;
   }
-  const pathname = urlObj.pathname;
+  const pathname = normalizeApiPathname(urlObj.pathname);
   if (!pathname.startsWith('/api/v1')) {
     return false;
   }
 
   const ip = getClientIp(req);
   const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || 'GET');
-  const NON_SNAPSHOT_MUTATION_PATHS = new Set([
-    '/api/v1/evidence/verify-link',
-    '/api/v1/auth/login',
-    '/api/v1/auth/logout',
-    '/api/v1/auth/sessions/heartbeat',
-    '/api/v1/auth/sessions/sleep',
-    '/api/v1/notifications/email',
-    '/api/v1/reports/kpi/pdf',
-    '/api/v1/reports/kpi/excel',
-  ]);
-  const requiresRemoteWriteTx = isMutation && !NON_SNAPSHOT_MUTATION_PATHS.has(pathname) && isRemotePersistenceEnabled();
+  const requiresRemoteWriteTx = isSnapshotMutatingRoute(req.method, pathname) && isRemotePersistenceEnabled();
   const postCommitCallbacks = [];
   const schedulePostCommit = (fn) => {
     if (typeof fn !== 'function') return;
@@ -1431,22 +1993,135 @@ export async function handleApiRequest(req, res) {
     }
   };
 
-  // Endpoint SSE Stream ditangani dengan batas koneksi per IP sendiri (izinkan ?token= khusus EventSource)
+  // Proteksi CSRF jalur cookie & Content-Type ketat pada seluruh mutasi HTTP
+  if (isMutation) {
+    const hasContentType = typeof req.headers?.['content-type'] === 'string' && req.headers['content-type'].trim().length > 0;
+    const contentTypeLower = String(req.headers?.['content-type'] || '').trim().toLowerCase();
+    const contentLength = Number(req.headers?.['content-length'] || 0);
+    const hasBodyIndicator = contentLength > 0 || Boolean(req.headers?.['transfer-encoding']);
+    if (!isEmptyBodyMutationAllowed(req.method, pathname)) {
+      if (hasContentType && !contentTypeLower.startsWith('application/json')) {
+        sendJson(res, 415, {
+          ok: false,
+          code: 'UNSUPPORTED_MEDIA_TYPE',
+          error: 'Permintaan mutasi wajib menggunakan header Content-Type: application/json.',
+        });
+        return true;
+      }
+      if (!hasContentType && hasBodyIndicator) {
+        sendJson(res, 415, {
+          ok: false,
+          code: 'UNSUPPORTED_MEDIA_TYPE',
+          error: 'Permintaan mutasi wajib menyertakan header Content-Type: application/json.',
+        });
+        return true;
+      }
+    } else if (hasContentType && hasBodyIndicator && !contentTypeLower.startsWith('application/json')) {
+      sendJson(res, 415, {
+        ok: false,
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        error: 'Format body tidak didukung; gunakan application/json.',
+      });
+      return true;
+    }
+
+    if (isCookieAuthenticatedRequest(req)) {
+      const originHeader = String(req.headers?.origin || '').trim();
+      if (!originHeader || !isTrustedOrigin(req, originHeader)) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'CSRF_ORIGIN_REJECTED',
+          error: 'Permintaan mutasi berbasis cookie ditolak: header Origin tidak valid atau tidak dipercaya.',
+        });
+        return true;
+      }
+    }
+  }
+
+  // Endpoint SSE Stream: jalankan rate limit & terima tiket sekali pakai (?ticket=), tolak ?token= JWT 12 jam
   if (pathname === '/api/v1/realtime/stream' && req.method === 'GET') {
-    if (isRemotePersistenceEnabled() && !req._remotePreSynced) {
-      await syncFromRemoteIfNeeded(getDatabase());
-      req._remotePreSynced = true;
-    }
-    if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj, { allowQueryToken: true })) {
+    const sseSlot = acquireRequestSlot(ip, false);
+    res.setHeader('X-RateLimit-Limit', String(sseSlot.limit));
+    res.setHeader('X-RateLimit-Remaining', String(sseSlot.remaining));
+    res.setHeader('X-RateLimit-Reset', String(sseSlot.resetSec));
+    if (!sseSlot.allowed) {
+      res.setHeader('Retry-After', String(sseSlot.retryAfterSec));
+      sendJson(res, sseSlot.status, {
+        ok: false,
+        error: sseSlot.reason,
+        retryAfterSec: sseSlot.retryAfterSec,
+      });
       return true;
     }
-    const caller = resolveAuthenticatedUser(req, urlObj, { allowQueryToken: true });
-    if (!caller) {
-      sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk membuka aliran realtime.' });
+    try {
+      if (urlObj.searchParams.has('token')) {
+        sendJson(res, 401, {
+          ok: false,
+          code: 'SSE_QUERY_TOKEN_FORBIDDEN',
+          error: 'Token JWT pada query string (?token=) tidak diizinkan. Gunakan tiket SSE sekali pakai dari POST /api/v1/realtime/ticket.',
+        });
+        return true;
+      }
+      if (isRemotePersistenceEnabled() && !req._remotePreSynced) {
+        await syncFromRemoteIfNeeded(getDatabase());
+        req._remotePreSynced = true;
+      }
+
+      let caller = null;
+      const ticketParam = urlObj.searchParams.get('ticket');
+      if (ticketParam) {
+        const ticketData = await consumeSseTicket(ticketParam);
+        if (!ticketData) {
+          sendJson(res, 401, {
+            ok: false,
+            code: 'SSE_TICKET_INVALID',
+            error: 'Tiket aliran realtime tidak valid, kedaluwarsa, atau sudah digunakan.',
+          });
+          return true;
+        }
+        const dbUser = findUserByEmail(ticketData.email);
+        const ticketRemoteRevoked = isRemotePersistenceEnabled()
+          ? (await isRemoteSessionRevoked(ticketData.jti)) === true
+          : false;
+        const ticketSessStatus = ticketRemoteRevoked ? 'revoked' : getSessionRecordStatus(ticketData.jti);
+        let ticketSessionOk = ticketSessStatus === 'active';
+        if (!ticketSessionOk && !ticketRemoteRevoked && ticketSessStatus === 'missing' && isRemotePersistenceEnabled()) {
+          ticketSessionOk = (await isRemoteSessionHeartbeatAlive(ticketData.jti)) === true;
+        }
+        if (!dbUser || dbUser.status === 'Nonaktif' || !ticketSessionOk) {
+          sendJson(res, 401, { ok: false, error: 'Sesi untuk tiket realtime sudah tidak aktif.' });
+          return true;
+        }
+        const sysCfgSse = readKvStore('prp_system_config', {}).value || {};
+        if (sysCfgSse.maintenanceMode && dbUser.role !== 'superadmin_prp') {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'MAINTENANCE_MODE',
+            maintenanceMode: true,
+            maintenanceMessage: String(sysCfgSse.maintenanceMessage || ''),
+            error: 'Mode Pemeliharaan sedang aktif.',
+          });
+          return true;
+        }
+        const { passwordHash: _ignoredHash, ...safeTicketUser } = dbUser;
+        caller = { ...safeTicketUser, jti: ticketData.jti, exp: Number(ticketData.exp || 0) };
+      } else {
+        await hydrateRemoteSessionStatusForRequest(req, urlObj);
+        if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) {
+          return true;
+        }
+        caller = resolveAuthenticatedUser(req, urlObj);
+      }
+
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'Autentikasi atau tiket realtime diperlukan untuk membuka aliran SSE.' });
+        return true;
+      }
+      registerSseClient(req, res, caller, ip);
       return true;
+    } finally {
+      sseSlot.release?.();
     }
-    registerSseClient(req, res, caller, ip);
-    return true;
   }
 
   const slot = acquireRequestSlot(ip, isMutation);
@@ -1471,18 +2146,49 @@ export async function handleApiRequest(req, res) {
   const origEnd = res.end.bind(res);
 
   if (requiresRemoteWriteTx) {
+    // Tolak permintaan mutasi tanpa JWT valid sebelum mengambil kunci tulis global atau membaca remote snapshot.
+    const preAuthToken = extractTokenFromRequest(req, urlObj);
+    const preAuthClaims = preAuthToken ? verifyAccessToken(preAuthToken) : null;
+    if (!preAuthClaims) {
+      slot.release?.();
+      sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk melakukan perubahan data.' });
+      return true;
+    }
+    if (preAuthClaims.jti && (await isRemoteSessionRevoked(preAuthClaims.jti)) === true) {
+      slot.release?.();
+      sendJson(res, 401, { ok: false, error: 'Sesi autentikasi telah berakhir atau dicabut. Silakan masuk kembali.' });
+      return true;
+    }
+
+    // Baca dan validasi JSON body sebelum mengunci transaksi agar payload lambat tidak menahan write_lock.
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+      try {
+        await readJsonBody(req);
+      } catch (bodyErr) {
+        slot.release?.();
+        const errStatus = Number.isInteger(bodyErr?.status) ? bodyErr.status : 400;
+        sendJson(res, errStatus, { ok: false, error: bodyErr?.message || 'Format JSON tidak valid.' });
+        return true;
+      }
+    }
+
     remoteWriteLock = await acquireRemoteWriteLock();
     if (!remoteWriteLock.acquired) {
       slot.release?.();
       res.setHeader('Retry-After', '2');
       const isFatalStorage = Boolean(remoteWriteLock.fatalStorageError);
+      const errorId = `err_${crypto.randomBytes(6).toString('hex')}`;
+      if (isFatalStorage && process.env.PERFORMA_SILENT_LOGS !== '1') {
+        console.error(`[API-STORAGE-503] ${errorId} ${req.method} ${pathname}: ${remoteWriteLock.error || 'remote lock fatal error'}`);
+      }
       sendJson(res, 503, {
         ok: false,
+        errorId,
         code: isFatalStorage ? 'REMOTE_STORAGE_ERROR' : 'STORAGE_LOCK_BUSY',
         maintenanceMode: false,
         retryAfterSec: isFatalStorage ? 5 : 2,
         error: isFatalStorage
-          ? `Penyimpanan cloud pusat menolak permintaan (${remoteWriteLock.error || 'batas kuota / koneksi storage'}). Periksa status Redis/Turso pada konfigurasi server.`
+          ? 'Penyimpanan cloud pusat sementara tidak dapat menerima transaksi. Periksa status konfigurasi penyimpanan server.'
           : 'Penyimpanan pusat sedang sibuk menyinkronkan transaksi lain. Silakan coba kembali beberapa detik lagi.',
       });
       return true;
@@ -1518,17 +2224,13 @@ export async function handleApiRequest(req, res) {
       return res;
     };
   } else if (isRemotePersistenceEnabled() && !req._remotePreSynced) {
-    const needsAuditRead = pathname === '/api/v1/audit'
-      || pathname === '/api/v1/bootstrap'
-      || pathname === '/api/v1/health'
-      || pathname === '/api/v1/system/status';
-    const needsFreshExportSync = pathname === '/api/v1/reports/kpi/pdf'
-      || pathname === '/api/v1/reports/kpi/excel'
-      || pathname === '/api/v1/evidence/zip'
-      || pathname === '/api/v1/public/meta';
-    await syncFromRemoteIfNeeded(getDatabase(), { force: needsFreshExportSync || needsAuditRead, includeAudit: needsAuditRead });
+    const needsAuditRead = isAuditReadPath(pathname);
+    const needsFreshRead = isForceFreshReadPath(pathname);
+    await syncFromRemoteIfNeeded(getDatabase(), { force: needsFreshRead || needsAuditRead, includeAudit: needsAuditRead });
     req._remotePreSynced = true;
   }
+
+  await hydrateRemoteSessionStatusForRequest(req, urlObj);
 
   let remoteLockReleased = false;
   const releaseRemoteWriteLockOnce = async () => {
@@ -1552,22 +2254,28 @@ export async function handleApiRequest(req, res) {
             onLockReleasedAtomically: () => remoteWriteLock?.markReleased?.(),
           });
           if (!flushRes.flushed) {
+            markLocalStateDirty();
             invalidateRemoteSyncCache();
+            await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true }).catch(() => undefined);
             const isConflict = Boolean(flushRes.conflict);
             const isFatalStorage = Boolean(flushRes.fatalStorageError);
+            const errorId = `err_${crypto.randomBytes(6).toString('hex')}`;
+            if (process.env.PERFORMA_SILENT_LOGS !== '1') {
+              console.error(`[API-FLUSH-503] ${errorId} ${req.method} ${pathname}: ${flushRes.error || 'flush failed'}`);
+            }
             const errBody = JSON.stringify({
               ok: false,
+              errorId,
               code: isFatalStorage
                 ? 'REMOTE_STORAGE_ERROR'
                 : (isConflict ? 'STORAGE_LOCK_BUSY' : 'REMOTE_SYNC_UNAVAILABLE'),
               maintenanceMode: false,
               retryAfterSec: isFatalStorage ? 5 : 1,
               error: isFatalStorage
-                ? `Penyimpanan cloud pusat gagal menulis data (${flushRes.error || 'batas kuota / koneksi storage'}). Status belum berubah.`
+                ? 'Penyimpanan cloud pusat gagal menyimpan transaksi. Status belum berubah; periksa konfigurasi penyimpanan server.'
                 : (isConflict
                     ? 'Penyimpanan pusat baru saja menerima transaksi lain. Sistem akan memuat state terbaru agar tidak ada data tertimpa.'
                     : 'Gagal menyimpan perubahan secara persisten ke penyimpanan pusat. Status belum berubah; silakan coba ulang.'),
-              persistenceError: flushRes.error || 'Remote persistence flush failed',
             });
             payloadToSend = {
               status: 503,
@@ -1583,10 +2291,10 @@ export async function handleApiRequest(req, res) {
           }
         }
       } else if (
-        [401, 403, 429].includes(deferredResponse.status)
+        (req._authenticatedCaller && [403, 429].includes(deferredResponse.status))
         || (deferredResponse.status === 503 && pathname === '/api/v1/auth/login')
       ) {
-        // Best-effort simpan log keamanan (LOGIN_GAGAL / SECURITY_VIOLATION / maintenance rejection) tanpa menutupi status penolakan asli
+        // Best-effort simpan log keamanan (SECURITY_VIOLATION terautentikasi / maintenance login) tanpa mem-flush noise anonim
         await flushDatabaseToRemote(getDatabase(), {
           expectedRev: remotePreSyncRev,
           lockToken: remoteWriteLock?.token || '',
@@ -1620,6 +2328,10 @@ export async function handleApiRequest(req, res) {
   };
 
   try {
+    if (!MAINTENANCE_EXEMPT_PATHS.has(pathname) && rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) {
+      return true;
+    }
+
     if (pathname === '/api/v1/health' && req.method === 'GET') {
       const chain = verifyAuditChain();
       const dbTelemetry = getDatabaseTelemetry();
@@ -1789,9 +2501,37 @@ export async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/v1/openapi.json' && req.method === 'GET') {
+      const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+      if (isProd) {
+        const caller = resolveAuthenticatedUser(req, urlObj);
+        if (!caller) {
+          sendJson(res, 401, { ok: false, error: 'Autentikasi Superadmin diperlukan untuk mengakses spesifikasi OpenAPI di produksi.' });
+          return true;
+        }
+        if (caller.role !== 'superadmin_prp') {
+          sendJson(res, 403, { ok: false, error: 'Hanya Superadmin PRP yang dapat mengakses spesifikasi OpenAPI di produksi.' });
+          return true;
+        }
+      }
       const specPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../openapi.json');
       const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
       sendJson(res, 200, spec);
+      return true;
+    }
+
+    if (pathname === '/api/v1/realtime/ticket' && req.method === 'POST') {
+      const caller = resolveAuthenticatedUser(req, urlObj);
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk menerbitkan tiket realtime.' });
+        return true;
+      }
+      const ticket = await issueSseTicket(caller);
+      sendJson(
+        res,
+        200,
+        { ok: true, ticket, expiresInSec: Math.ceil(SSE_TICKET_TTL_MS / 1000) },
+        { 'Cache-Control': 'no-store, max-age=0' },
+      );
       return true;
     }
 
@@ -1876,20 +2616,25 @@ export async function handleApiRequest(req, res) {
       }
 
       const sysCfgOnLogin = readKvStore('prp_system_config', {}).value || {};
-      const preCheckUser = findUserByEmail(email);
-      if (sysCfgOnLogin.maintenanceMode && preCheckUser && preCheckUser.role !== 'superadmin_prp') {
-        await bestEffortPersistSecurityAudit('LOGIN_GAGAL', `Login ditolak karena Mode Pemeliharaan aktif (${email})`, email);
-        sendJson(res, 503, {
-          ok: false,
-          code: 'MAINTENANCE_MODE',
-          maintenanceMode: true,
-          maintenanceMessage: String(sysCfgOnLogin.maintenanceMessage || ''),
-          error: 'Sistem sedang dalam Mode Pemeliharaan. Akses masuk sementara dibatasi hanya untuk Administrator Sistem.',
-        });
-        return true;
+      const authResult = await verifyUserCredentialsAsync(email, password);
+      if (sysCfgOnLogin.maintenanceMode) {
+        const isAuthenticatedAdmin = authResult.ok && authResult.user?.role === 'superadmin_prp';
+        const isAdminWrongPassword = !authResult.ok
+          && authResult.reason === 'INVALID_PASSWORD'
+          && findUserByEmail(email)?.role === 'superadmin_prp';
+        if (!isAuthenticatedAdmin && !isAdminWrongPassword) {
+          await bestEffortPersistSecurityAudit('LOGIN_GAGAL', `Login ditolak karena Mode Pemeliharaan aktif (${email})`, email);
+          sendJson(res, 503, {
+            ok: false,
+            code: 'MAINTENANCE_MODE',
+            maintenanceMode: true,
+            maintenanceMessage: String(sysCfgOnLogin.maintenanceMessage || ''),
+            error: 'Sistem sedang dalam Mode Pemeliharaan. Akses masuk sementara dibatasi hanya untuk Administrator Sistem.',
+          });
+          return true;
+        }
       }
 
-      const authResult = verifyUserCredentials(email, password);
       if (!authResult.ok) {
         if (authResult.reason === 'USER_INACTIVE') {
           await bestEffortPersistSecurityAudit('LOGIN_GAGAL', `Login ditolak (akun nonaktif): ${email}`, email);
@@ -1923,16 +2668,8 @@ export async function handleApiRequest(req, res) {
       }
 
       await clearLoginFailures(ip, email);
-      if (sysCfgOnLogin.maintenanceMode && authResult.user.role !== 'superadmin_prp') {
-        await bestEffortPersistSecurityAudit('LOGIN_GAGAL', `Login ditolak karena Mode Pemeliharaan aktif (${email})`, email);
-        sendJson(res, 503, {
-          ok: false,
-          code: 'MAINTENANCE_MODE',
-          maintenanceMode: true,
-          maintenanceMessage: String(sysCfgOnLogin.maintenanceMessage || ''),
-          error: 'Sistem sedang dalam Mode Pemeliharaan. Akses masuk sementara dibatasi hanya untuk Administrator Sistem.',
-        });
-        return true;
+      if (authResult.needsRehash) {
+        await rehashUserPasswordByEmail(authResult.user.email, password).catch(() => false);
       }
 
       // Jika tab yang sama melakukan login ulang tanpa klik Keluar, tutup sesi lama tab tersebut agar tidak memicu positif palsu sesi ganda
@@ -1941,6 +2678,7 @@ export async function handleApiRequest(req, res) {
       if (priorClaims?.jti) {
         revokeSessionRecord(priorClaims.jti);
         disconnectSseClientByJti(priorClaims.email || priorClaims.sub || email, priorClaims.jti);
+        await markRemoteSessionRevoked(priorClaims.jti, computeRemainingSessionTtlSec(priorClaims.exp)).catch(() => undefined);
         await deleteRemoteSessionHeartbeat(priorClaims.jti).catch(() => undefined);
       }
 
@@ -1956,14 +2694,18 @@ export async function handleApiRequest(req, res) {
       };
       let priorActiveSessions = [];
       const { token, payload } = signAccessToken(refreshedUser);
-      await touchRemoteSessionHeartbeat(payload.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
+      const hbSaved = await touchRemoteSessionHeartbeat(payload.jti, LIVE_SESSION_TTL_SECONDS).catch(() => false);
 
       let localLoginApplied = false;
       const applyLocalLoginState = () => {
         if (localLoginApplied) return;
         localLoginApplied = true;
         if (priorClaims?.jti) {
-          revokeSessionRecord(priorClaims.jti);
+          revokeSessionRecord(priorClaims.jti, {
+            email: priorClaims.email || priorClaims.sub || email,
+            role: priorClaims.role || '',
+            expiresAt: priorClaims.exp,
+          });
         }
         refreshedUser = recordUserLoginTimestamp(authResult.user.email, loginIso) || refreshedUser;
         createSessionRecord({
@@ -1983,6 +2725,7 @@ export async function handleApiRequest(req, res) {
       // Persistensi sesi & audit login ke cloud dengan CAS revision guard + retry ringan agar tidak pernah
       // kehilangan catatan last_login_at dan LOGIN_BERHASIL saat ada transaksi paralel di kontainer lain.
       let persistedLoginInLock = false;
+      let fatalRemoteSessionError = false;
       if (isRemotePersistenceEnabled()) {
         const retryDelaysMs = [0, 180, 420];
         for (let attempt = 0; attempt < retryDelaysMs.length && !persistedLoginInLock; attempt += 1) {
@@ -1990,7 +2733,13 @@ export async function handleApiRequest(req, res) {
             await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
           }
           const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 4500 });
-          if (!lock.acquired) continue;
+          if (!lock.acquired) {
+            if (lock.fatalStorageError) {
+              fatalRemoteSessionError = true;
+              break;
+            }
+            continue;
+          }
           try {
             const preSync = await syncFromRemoteIfNeeded(getDatabase(), { force: true, insideWriteLock: true, includeAudit: true });
             if (preSync?.synced) {
@@ -2005,14 +2754,24 @@ export async function handleApiRequest(req, res) {
               if (flushRes?.flushed) {
                 persistedLoginInLock = true;
               } else if (flushRes?.fatalStorageError) {
+                fatalRemoteSessionError = true;
                 break;
               }
             }
           } catch {
-            // Coba ulang pada iterasi berikutnya bila masih ada jatah; jangan gagalkan login yang sudah sah
+            // Coba ulang pada iterasi berikutnya
           } finally {
             await lock.release();
           }
+        }
+        if (!persistedLoginInLock && (!hbSaved || fatalRemoteSessionError)) {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'REMOTE_SESSION_PERSISTENCE_FAILED',
+            maintenanceMode: false,
+            error: 'Gagal menyimpan sesi autentikasi ke penyimpanan pusat. Silakan coba masuk kembali beberapa saat lagi.',
+          });
+          return true;
         }
       }
       if (!persistedLoginInLock && !localLoginApplied) {
@@ -2039,7 +2798,7 @@ export async function handleApiRequest(req, res) {
       const cookieHeaders = isTabIsolated
         ? {}
         : {
-            'Set-Cookie': `performa_access_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=${ACCESS_TOKEN_TTL_SECONDS}`,
+            'Set-Cookie': `performa_access_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict${secureFlag}; Max-Age=${ACCESS_TOKEN_TTL_SECONDS}`,
           };
       sendJson(
         res,
@@ -2064,8 +2823,16 @@ export async function handleApiRequest(req, res) {
     if (pathname === '/api/v1/auth/logout' && req.method === 'POST') {
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (caller?.jti) {
-        revokeSessionRecord(caller.jti);
+        const revokeMeta = {
+          email: caller.email,
+          role: caller.role,
+          ip,
+          userAgent: req.headers?.['user-agent'] || '',
+          expiresAt: caller.exp,
+        };
+        revokeSessionRecord(caller.jti, revokeMeta);
         disconnectSseClientByJti(caller.email, caller.jti);
+        await markRemoteSessionRevoked(caller.jti, computeRemainingSessionTtlSec(caller.exp)).catch(() => undefined);
         await deleteRemoteSessionHeartbeat(caller.jti).catch(() => undefined);
         if (isRemotePersistenceEnabled()) {
           const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 2500 });
@@ -2076,7 +2843,7 @@ export async function handleApiRequest(req, res) {
               // Hanya tulis snapshot ke remote apabila pull awal berhasil agar kontainer hangat basi
               // tidak pernah menimpa perubahan terbaru (misal siaran yang sudah dihentikan).
               if (preSync?.synced) {
-                revokeSessionRecord(caller.jti);
+                revokeSessionRecord(caller.jti, revokeMeta);
                 appendAuditLog('LOGOUT_SESI', `Sesi ditutup oleh ${caller.email}`, caller.email, ip);
                 loggedLogout = true;
                 await flushDatabaseToRemote(getDatabase(), {
@@ -2112,7 +2879,7 @@ export async function handleApiRequest(req, res) {
         { ok: true },
         isTabIsolated
           ? {}
-          : { 'Set-Cookie': `performa_access_token=; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=0` },
+          : { 'Set-Cookie': `performa_access_token=; Path=/; HttpOnly; SameSite=Strict${secureFlag}; Max-Age=0` },
       );
       return true;
     }
@@ -2180,6 +2947,7 @@ export async function handleApiRequest(req, res) {
       const allOtherSessions = listActiveSessionsForEmail(caller.email, caller.jti);
       const revokedTotalCount = revokeOtherSessionsForEmail(caller.email, caller.jti);
       const revokedLiveCount = liveOtherSessions.length;
+      await markRemoteSessionsRevokedBatch(allOtherSessions).catch(() => undefined);
       await deleteRemoteSessionHeartbeatsBatch(allOtherSessions.map((s) => s.jti));
       await touchRemoteSessionHeartbeat(caller.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
       const sseDisconnected = notifyRevokedSessions(caller.email, caller.jti);
@@ -2210,7 +2978,12 @@ export async function handleApiRequest(req, res) {
       const allLiveSessions = await listLiveConcurrentSessionsForEmail(caller.email);
       const allActiveSessions = listActiveSessionsForEmail(caller.email, null);
       const revokedTotalCount = revokeOtherSessionsForEmail(caller.email, null);
-      await deleteRemoteSessionHeartbeatsBatch(allActiveSessions.map((s) => s.jti));
+      const sessionsToRevokeRemote = [
+        ...allActiveSessions,
+        ...(caller.jti ? [{ jti: caller.jti, expiresAt: caller.exp }] : []),
+      ];
+      await markRemoteSessionsRevokedBatch(sessionsToRevokeRemote).catch(() => undefined);
+      await deleteRemoteSessionHeartbeatsBatch(sessionsToRevokeRemote.map((s) => s.jti));
       const sseDisconnected = notifyRevokedSessions(caller.email, null);
       appendAuditLog(
         'LOGOUT_SEMUA_SESI',
@@ -2218,14 +2991,23 @@ export async function handleApiRequest(req, res) {
         caller.email,
         ip,
       );
-      sendJson(res, 200, {
-        ok: true,
-        revokedCount: allLiveSessions.length,
-        revokedLiveCount: allLiveSessions.length,
-        revokedTotalCount,
-        sseDisconnected,
-        liveCount: 0,
-      });
+      const isTabIsolatedRevokeAll = String(req.headers?.['x-tab-isolated'] || '') === '1';
+      const secureFlagRevokeAll = isRequestHttps(req) ? '; Secure' : '';
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          revokedCount: allLiveSessions.length,
+          revokedLiveCount: allLiveSessions.length,
+          revokedTotalCount,
+          sseDisconnected,
+          liveCount: 0,
+        },
+        isTabIsolatedRevokeAll
+          ? {}
+          : { 'Set-Cookie': `performa_access_token=; Path=/; HttpOnly; SameSite=Strict${secureFlagRevokeAll}; Max-Age=0` },
+      );
       return true;
     }
 
@@ -2247,6 +3029,10 @@ export async function handleApiRequest(req, res) {
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk memperbarui profil.' });
+        return true;
+      }
+      if (caller.role === 'pimpinan') {
+        sendJson(res, 403, { ok: false, error: 'Akun Pimpinan bersifat hanya lihat (view-only) dan tidak dapat mengubah profil.' });
         return true;
       }
       const body = await readJsonBody(req);
@@ -2282,6 +3068,10 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 400, { ok: false, error: 'Kata sandi melebihi batas panjang maksimum (256 karakter).' });
         return true;
       }
+      if (!newPassword.trim()) {
+        sendJson(res, 400, { ok: false, error: 'Kata sandi baru tidak boleh kosong atau hanya berisi spasi.' });
+        return true;
+      }
       const sysConfig = readKvStore('prp_system_config', {}).value || {};
       const minLen = Number(sysConfig.minimumPasswordLength ?? sysConfig.passwordMinLength) || 8;
       if (newPassword.length < minLen) {
@@ -2293,17 +3083,76 @@ export async function handleApiRequest(req, res) {
         return true;
       }
       if (currentPassword) {
-        const verified = verifyUserCredentials(caller.email, currentPassword);
+        const pwLockStatus = await checkLoginLockout(ip, caller.email);
+        if (pwLockStatus.locked) {
+          res.setHeader('Retry-After', String(pwLockStatus.retryAfterSec));
+          sendJson(res, 429, {
+            ok: false,
+            error: pwLockStatus.message,
+            retryAfterSec: pwLockStatus.retryAfterSec,
+            locked: true,
+          });
+          return true;
+        }
+        const verified = await verifyUserCredentialsAsync(caller.email, currentPassword);
         if (!verified.ok) {
+          const failInfo = await recordLoginFailure(ip, caller.email);
+          if (failInfo.locked) {
+            const retrySec = Math.max(1, Number(failInfo.retryAfterSec) || Math.ceil(RATE_LIMIT_CONFIG.loginLockoutMs / 1000));
+            res.setHeader('Retry-After', String(retrySec));
+            sendJson(res, 429, {
+              ok: false,
+              error: `Terlalu banyak percobaan kata sandi salah. Dikunci sementara selama ${retrySec} detik.`,
+              retryAfterSec: retrySec,
+              locked: true,
+            });
+            return true;
+          }
           sendJson(res, 403, { ok: false, error: 'Kata sandi saat ini tidak sesuai.' });
           return true;
         }
+        await clearLoginFailures(ip, caller.email);
       }
-      const updatedUser = changeUserPasswordByEmail(caller.email, newPassword, caller.jti);
-      notifyRevokedSessions(caller.email, caller.jti, 'Kata sandi akun telah diperbarui pada sesi lain.');
+      const priorSessions = listActiveSessionsForEmail(caller.email, null);
+      const updatedUser = await changeUserPasswordByEmailAsync(caller.email, newPassword, null);
+      const { token: rotatedToken, payload: rotatedPayload } = signAccessToken(updatedUser);
+      createSessionRecord({
+        jti: rotatedPayload.jti,
+        email: updatedUser.email,
+        role: updatedUser.role,
+        ip,
+        userAgent: req.headers?.['user-agent'] || '',
+        expiresAt: rotatedPayload.exp,
+      });
+      const priorRevokeBatch = [
+        ...priorSessions,
+        ...(caller.jti ? [{ jti: caller.jti, expiresAt: caller.exp }] : []),
+      ];
+      if (priorRevokeBatch.length > 0) {
+        await markRemoteSessionsRevokedBatch(priorRevokeBatch).catch(() => undefined);
+        await deleteRemoteSessionHeartbeatsBatch(priorRevokeBatch.map((s) => s.jti));
+      }
+      await touchRemoteSessionHeartbeat(rotatedPayload.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
+      notifyRevokedSessions(caller.email, rotatedPayload.jti, 'Kata sandi akun telah diperbarui pada sesi lain.');
       const syncedUsers = listAllUsers();
       writeKvStore('prp_users', syncedUsers, caller.email);
-      sendJson(res, 200, { ok: true, user: updatedUser });
+      const isTabIsolatedPw = String(req.headers?.['x-tab-isolated'] || '') === '1';
+      const secureFlagPw = isRequestHttps(req) ? '; Secure' : '';
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          user: updatedUser,
+          accessToken: rotatedToken,
+          expiresAt: rotatedPayload.exp * 1000,
+        },
+        isTabIsolatedPw
+          ? {}
+          : {
+              'Set-Cookie': `performa_access_token=${encodeURIComponent(rotatedToken)}; Path=/; HttpOnly; SameSite=Strict${secureFlagPw}; Max-Age=${ACCESS_TOKEN_TTL_SECONDS}`,
+            },
+      );
       return true;
     }
 
@@ -2328,11 +3177,7 @@ export async function handleApiRequest(req, res) {
       }
       const broadcasts = listBroadcastsForUser(caller);
       const rawAudit = listAuditLogs(500);
-      const audit = caller.role === 'pimpinan'
-        ? []
-        : ['superadmin_prp', 'spi'].includes(caller.role)
-          ? rawAudit
-          : rawAudit.filter((entry) => String(entry.actor || '').toLowerCase() === caller.email.toLowerCase());
+      const audit = filterAuditLogsForCaller(rawAudit, caller);
       const safeUsersList = caller.role === 'pimpinan'
         ? users.filter((u) => String(u.email || '').toLowerCase() === caller.email.toLowerCase())
         : users;
@@ -2367,7 +3212,19 @@ export async function handleApiRequest(req, res) {
       const to = urlObj.searchParams.get('to') || '';
       const tzOffset = Number(urlObj.searchParams.get('tzOffset') || 0);
       const limit = Number(urlObj.searchParams.get('limit') || 500);
-      const result = queryAuditLogs({ action, actor, q, from, to, tzOffset, limit });
+      const result = queryAuditLogs({ action, actor, q: caller.role === 'spi' ? '' : q, from, to, tzOffset, limit: caller.role === 'spi' && q ? 2000 : limit });
+      let scopedEntries = filterAuditLogsForCaller(result.entries, caller);
+      let scopedTotalCount = result.totalCount;
+      if (caller.role === 'spi' && q.trim()) {
+        const needle = q.trim().toLowerCase();
+        scopedEntries = scopedEntries.filter((e) => (
+          String(e?.action || '').toLowerCase().includes(needle)
+          || String(e?.detail || '').toLowerCase().includes(needle)
+          || String(e?.actor || '').toLowerCase().includes(needle)
+        ));
+        scopedTotalCount = scopedEntries.length;
+        scopedEntries = scopedEntries.slice(0, Math.max(1, Math.min(2000, Number(limit) || 500)));
+      }
       const availableActions = listDistinctAuditActions();
       const availableActors = listDistinctAuditActors();
       const loginSummary = listUserLoginSummaries();
@@ -2376,8 +3233,8 @@ export async function handleApiRequest(req, res) {
         200,
         {
           ok: true,
-          totalCount: result.totalCount,
-          entries: result.entries,
+          totalCount: scopedTotalCount,
+          entries: scopedEntries,
           availableActions,
           availableActors,
           loginSummary,
@@ -2454,7 +3311,10 @@ export async function handleApiRequest(req, res) {
           return true;
         }
       }
-      const subject = String(body.subject || '[PERFORMA ITPLN] Pemberitahuan Sistem Kinerja').slice(0, 200);
+      const subject = String(body.subject || '[PERFORMA ITPLN] Pemberitahuan Sistem Kinerja')
+        .replace(/[\r\n]+/g, ' ')
+        .trim()
+        .slice(0, 200) || '[PERFORMA ITPLN] Pemberitahuan Sistem Kinerja';
       const textBody = String(body.body || '').slice(0, 4000);
       const mailId = String(body.id || `mail_${Date.now()}`);
       const recordedAt = new Date().toISOString();
@@ -2462,7 +3322,7 @@ export async function handleApiRequest(req, res) {
       let deliveryStatus = 'QUEUED_OUTBOX_LOCAL';
       const resendKey = String(process.env.RESEND_API_KEY || '').trim();
       const webhookUrl = String(process.env.SMTP_WEBHOOK_URL || '').trim();
-      const fromAddress = String(process.env.SMTP_FROM_EMAIL || 'performa-prp@itpln.ac.id').trim();
+      const fromAddress = String(process.env.SMTP_FROM_EMAIL || 'performa-prp@itpln.ac.id').replace(/[\r\n]+/g, '').trim();
 
       // Panggil gateway email eksternal DI LUAR remoteWriteLock agar timeout jaringan tidak pernah memblokir transaksi KPI/broadcast
       if (recipients.length > 0 && typeof fetch === 'function') {
@@ -2470,6 +3330,7 @@ export async function handleApiRequest(req, res) {
           try {
             const gwRes = await fetch('https://api.resend.com/emails', {
               method: 'POST',
+              redirect: 'error',
               headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${resendKey}`,
@@ -2488,15 +3349,13 @@ export async function handleApiRequest(req, res) {
           }
         } else if (webhookUrl) {
           try {
-            const parsedHook = new URL(webhookUrl);
-            const hookHost = parsedHook.hostname.toLowerCase();
-            const isHookInternal = hookHost === 'localhost' || hookHost === '127.0.0.1' || hookHost.endsWith('.local') || hookHost.endsWith('.internal')
-              || /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|0\.)/.test(hookHost) || hookHost.includes(':');
-            if (parsedHook.protocol !== 'https:' || isHookInternal) {
+            const hookSafe = await isSafeExternalWebhookUrl(webhookUrl);
+            if (!hookSafe) {
               deliveryStatus = 'FAILED_GATEWAY';
             } else {
               const gwRes = await fetch(webhookUrl, {
                 method: 'POST',
+                redirect: 'error',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ id: mailId, from: fromAddress, to: recipients, subject, body: textBody, recordedAt }),
                 signal: AbortSignal.timeout(3500),
@@ -2519,7 +3378,7 @@ export async function handleApiRequest(req, res) {
         recipientLabel: String(body.recipientLabel || recipients.join(', ') || 'Unit Terkait'),
         subject,
         body: textBody,
-        actionUrl: String(body.actionUrl || '/internal'),
+        actionUrl: sanitizeRelativeActionUrl(body.actionUrl, '/internal'),
         actorEmail: caller.email,
         status: outboxStatus,
         deliveryStatus,
@@ -2700,10 +3559,22 @@ export async function handleApiRequest(req, res) {
 
       const wf = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {} }).value || {};
       const forms = Array.isArray(wf.forms) ? wf.forms : [];
-      const targetForm = forms.find((f) => String(f?.period || '') === requestedPeriod || String(f?.id || '') === requestedPeriod)
-        || forms[forms.length - 1]
-        || null;
-      const effectivePeriod = requestedPeriod || targetForm?.period || '2026';
+      const registeredPeriods = readKvStore('prp_periods', []).value;
+      const requestedFormId = String(body?.formId || '').trim();
+      let targetForm = null;
+      if (forms.length > 0) {
+        try {
+          targetForm = resolveKpiFormForRequest(forms, {
+            formId: requestedFormId,
+            period: requestedPeriod,
+            activeFormId: wf.activeFormId || '',
+            periodsList: registeredPeriods,
+          });
+        } catch {
+          targetForm = null;
+        }
+      }
+      const effectivePeriod = targetForm?.period || targetForm?.periodLabel || requestedPeriod || '2026';
 
       let targetOwnerEmail = callerLower;
       let targetUnitCode = resolveUnitCodeForEmail(callerLower, caller.role === 'spi' ? 'SPI' : 'UNIT');
@@ -2726,12 +3597,24 @@ export async function handleApiRequest(req, res) {
           sendJson(res, 403, { ok: false, error: 'Akses ditolak: Unit hanya dapat mengunggah berkas bukti atas nama unitnya sendiri.' });
           return true;
         }
-        const periodToValidate = requestedPeriod || targetForm?.period || effectivePeriod;
-        const periodCheck = checkPeriodClosedForUnitWrite(periodToValidate);
+        if (forms.length > 0 && !targetForm) {
+          appendAuditLog(
+            'SECURITY_VIOLATION',
+            `Percobaan unggah berkas dengan periode/formulir tidak dikenali (${requestedPeriod || requestedFormId || 'kosong'}) oleh ${callerLower}`,
+            callerLower,
+            ip,
+          );
+          sendJson(res, 403, { ok: false, error: 'Formulir periode KPI aktif tidak ditemukan untuk unggahan ini.' });
+          return true;
+        }
+        const periodCandidates = targetForm
+          ? [targetForm.periodId, targetForm.period, targetForm.periodLabel]
+          : [requestedPeriod];
+        const periodCheck = checkPeriodClosedForUnitWrite(periodCandidates);
         if (periodCheck.closed) {
           appendAuditLog(
             'SECURITY_VIOLATION',
-            `Percobaan unggah berkas pada periode terkunci/lampau (${periodToValidate}) oleh ${callerLower}`,
+            `Percobaan unggah berkas pada periode terkunci/lampau (${targetForm?.periodLabel || targetForm?.period || requestedPeriod}) oleh ${callerLower}`,
             callerLower,
             ip,
           );
@@ -2747,26 +3630,35 @@ export async function handleApiRequest(req, res) {
           const matchedItem = (targetForm.sections || [])
             .flatMap((sec) => sec.items || [])
             .find((it) => String(it?.id || '') === indicatorId);
-          if (matchedItem && !canCallerEditKpiRow(matchedItem, caller)) {
+          if (!matchedItem || !canCallerEditKpiRow(matchedItem, caller)) {
             appendAuditLog(
               'SECURITY_VIOLATION',
               `Percobaan unggah berkas pada indikator ${indicatorId} di luar otoritas PIC oleh ${callerLower}`,
               callerLower,
               ip,
             );
-            sendJson(res, 403, { ok: false, error: `Akses ditolak: Indikator ${indicatorId} bukan tanggung jawab PIC akun Anda.` });
+            sendJson(res, 403, {
+              ok: false,
+              error: caller.role === 'spi'
+                ? 'Akun SPI hanya dapat mengunggah bukti untuk indikator KPI mandiri SPI.'
+                : `Akses ditolak: Indikator ${indicatorId} tidak valid atau bukan tanggung jawab PIC akun Anda.`,
+            });
             return true;
           }
-          if (caller.role === 'spi' && !matchedItem) {
-            appendAuditLog(
-              'SECURITY_VIOLATION',
-              `Percobaan unggah berkas SPI pada indikator tidak dikenali (${indicatorId}) oleh ${callerLower}`,
-              callerLower,
-              ip,
-            );
-            sendJson(res, 403, { ok: false, error: 'Akun SPI hanya dapat mengunggah bukti untuk indikator KPI mandiri SPI.' });
-            return true;
-          }
+        }
+        const MAX_EVIDENCE_FILES_PER_UNIT_PERIOD = 100;
+        const cleanEffectivePeriod = sanitizeFolderSegment(effectivePeriod, '2026', { uppercase: false, maxLen: 24 });
+        const existingUnitPeriodFiles = listEvidenceFiles({
+          period: cleanEffectivePeriod,
+          ownerEmail: targetOwnerEmail,
+        });
+        if (existingUnitPeriodFiles.length >= MAX_EVIDENCE_FILES_PER_UNIT_PERIOD) {
+          sendJson(res, 429, {
+            ok: false,
+            code: 'EVIDENCE_QUOTA_EXCEEDED',
+            error: `Kuota unggah berkas bukti per unit per periode (${MAX_EVIDENCE_FILES_PER_UNIT_PERIOD} berkas) telah tercapai.`,
+          });
+          return true;
         }
       }
 
@@ -2780,7 +3672,20 @@ export async function handleApiRequest(req, res) {
         uploadedBy: callerLower,
         ip,
       });
-      await syncEvidenceFileToRemote(saved);
+      if (isRemotePersistenceEnabled() || Boolean(process.env.BLOB_READ_WRITE_TOKEN)) {
+        const remoteUploaded = await syncEvidenceFileToRemote(saved);
+        if (!remoteUploaded) {
+          deleteEvidenceFilesFromDisk([saved]);
+          deleteEvidenceFileRecordById(saved.fileId);
+          req._skipRemoteFlush = true;
+          sendJson(res, 503, {
+            ok: false,
+            code: 'REMOTE_EVIDENCE_UPLOAD_FAILED',
+            error: 'Gagal menyinkronkan berkas bukti ke penyimpanan cloud pusat. Silakan coba unggah kembali.',
+          });
+          return true;
+        }
+      }
 
       sendJson(res, 201, {
         ok: true,
@@ -2881,9 +3786,20 @@ export async function handleApiRequest(req, res) {
       let authorized = false;
 
       if (hasSignedParams) {
+        const sysCfgEv = readKvStore('prp_system_config', {}).value || {};
+        if (sysCfgEv.maintenanceMode) {
+          sendJson(res, 503, {
+            ok: false,
+            code: 'MAINTENANCE_MODE',
+            maintenanceMode: true,
+            maintenanceMessage: String(sysCfgEv.maintenanceMessage || ''),
+            error: 'Mode Pemeliharaan sedang aktif. Akses tautan berkas bukti sementara ditangguhkan.',
+          });
+          return true;
+        }
         const sigCheck = verifySignedEvidenceQuery(record, urlObj);
         if (!sigCheck.valid) {
-          appendAuditLog(
+          await bestEffortPersistGetSecurityAudit(
             'SECURITY_VIOLATION',
             `Akses tautan bukti bertanda tangan ditolak (${sigCheck.reason}) untuk ${fileId}`,
             'signed-link',
@@ -2897,6 +3813,12 @@ export async function handleApiRequest(req, res) {
           });
           return true;
         }
+        appendAuditLog(
+          'EVIDENCE_SIGNED_DOWNLOAD',
+          `Unduhan/pratinjau berkas bukti bertanda tangan ${fileId} (scope ${sigCheck.scope})`,
+          'signed-link',
+          ip,
+        );
         authorized = true;
       } else {
         const caller = resolveAuthenticatedUser(req, urlObj);
@@ -2913,7 +3835,7 @@ export async function handleApiRequest(req, res) {
           authorized = record.ownerEmail.toLowerCase() === caller.email.toLowerCase() || isEvidenceOwnerApprovedForSpi(record);
         }
         if (!authorized) {
-          appendAuditLog(
+          await bestEffortPersistGetSecurityAudit(
             'SECURITY_VIOLATION',
             `Percobaan unduh berkas bukti lintas unit (${fileId}, pemilik ${record.ownerEmail}) oleh ${caller.email} ditolak.`,
             caller.email,
@@ -2989,22 +3911,16 @@ export async function handleApiRequest(req, res) {
         ? new Set(reqIndicatorIdsRaw.split(',').map((s) => s.trim()).filter(Boolean))
         : null;
       const rawWorkflow = readKvStore('prp_kpi_distribution_v1', { forms: [], submissions: {}, evidence: {} }).value || {};
-      const scopedWorkflow = filterKpiWorkflowForCaller(rawWorkflow, caller);
+      const registeredPeriodsForArchive = readKvStore('prp_periods', []).value;
+      const scopedWorkflow = filterKpiWorkflowForCaller(rawWorkflow, caller, registeredPeriodsForArchive);
       const forms = Array.isArray(scopedWorkflow.forms) ? scopedWorkflow.forms : [];
 
-      const targetForm = (reqFormId && forms.find((f) => String(f?.id || '') === reqFormId))
-        || forms.find((f) => reqPeriod && (
-          String(f?.periodId || '').trim().toLowerCase() === reqPeriod.toLowerCase()
-          || String(f?.period || '').trim().toLowerCase() === reqPeriod.toLowerCase()
-          || String(f?.periodLabel || '').trim().toLowerCase() === reqPeriod.toLowerCase()
-        ))
-        || forms[forms.length - 1]
-        || null;
-
-      if (!targetForm) {
-        sendJson(res, 404, { ok: false, error: 'Formulir periode KPI tidak ditemukan.' });
-        return true;
-      }
+      const targetForm = resolveKpiFormForRequest(forms, {
+        formId: reqFormId,
+        period: reqPeriod,
+        activeFormId: scopedWorkflow.activeFormId || '',
+        periodsList: registeredPeriodsForArchive,
+      });
 
       const formPrefix = `${targetForm.id}:`;
       const unitByEmail = new Map(
@@ -3117,8 +4033,9 @@ export async function handleApiRequest(req, res) {
         return true;
       }
 
-      // Periksa batas payload respons 4.5 MB Vercel Serverless sebelum merakit ZIP di memori server
+      // Periksa batas payload arsip ZIP sebelum merakit di memori server
       const SERVERLESS_ZIP_BYTE_CAP = 3.8 * 1024 * 1024;
+      const MAX_ARCHIVE_BYTES = process.env.VERCEL ? SERVERLESS_ZIP_BYTE_CAP : 64 * 1024 * 1024;
       let totalEstimatedBytes = 0;
       for (const { ev } of downloadableItems) {
         if (ev.fileId) {
@@ -3128,14 +4045,16 @@ export async function handleApiRequest(req, res) {
           totalEstimatedBytes += Math.floor((ev.dataUrl.length * 3) / 4);
         }
       }
-      if (process.env.VERCEL && totalEstimatedBytes > SERVERLESS_ZIP_BYTE_CAP) {
+      if (totalEstimatedBytes > MAX_ARCHIVE_BYTES) {
         sendJson(res, 413, {
           ok: false,
-          code: 'ARCHIVE_TOO_LARGE_FOR_SERVERLESS',
-          fallbackClientZip: true,
+          code: process.env.VERCEL ? 'ARCHIVE_TOO_LARGE_FOR_SERVERLESS' : 'ARCHIVE_TOO_LARGE',
+          fallbackClientZip: Boolean(process.env.VERCEL),
           totalEstimatedBytes,
           fileCount: downloadableItems.length,
-          error: 'Ukuran gabungan berkas melampaui batas respons fungsi serverless; pengemasan ZIP dialihkan ke browser.',
+          error: process.env.VERCEL
+            ? 'Ukuran gabungan berkas melampaui batas respons fungsi serverless; pengemasan ZIP dialihkan ke browser.'
+            : 'Ukuran gabungan berkas eviden melebihi batas arsip ZIP server (64 MB). Saring unduhan per unit atau indikator.',
         });
         return true;
       }
@@ -3175,6 +4094,12 @@ export async function handleApiRequest(req, res) {
             if (extractedFileId) {
               const loaded = await readEvidenceBinaryWithRemoteFallback(extractedFileId);
               if (loaded?.buffer) {
+                const recordOwner = String(loaded.record?.ownerEmail || '').trim().toLowerCase();
+                const expectedOwner = String(item.ownerEmail || '').trim().toLowerCase();
+                if (!recordOwner || (expectedOwner && recordOwner !== expectedOwner)) {
+                  manifestStatusByIdx[idx] = 'BERKAS_TIDAK_SAH';
+                  continue;
+                }
                 binBuf = loaded.buffer;
                 fileName = String(loaded.record?.originalName || loaded.record?.safeName || fileName);
               }
@@ -3215,7 +4140,7 @@ export async function handleApiRequest(req, res) {
 
       const csvEsc = (val) => {
         const s = String(val ?? '');
-        const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+        const safe = needsSpreadsheetEscape(s) ? `'${s}` : s;
         return `"${safe.replace(/"/g, '""')}"`;
       };
       const manifestRows = allActiveEvidences.map((item, idx) => [
@@ -3336,7 +4261,8 @@ export async function handleApiRequest(req, res) {
       const rawConfirmed = body?.confirmedOnly ?? urlObj.searchParams.get('confirmedOnly');
       const confirmedOnly = rawConfirmed === true || rawConfirmed === 'true' || rawConfirmed === '1';
       const params = {
-        period: body?.period || urlObj.searchParams.get('period') || '2026',
+        formId: body?.formId || urlObj.searchParams.get('formId') || '',
+        period: body?.period || urlObj.searchParams.get('period') || '',
         unitEmail: body?.unitEmail || urlObj.searchParams.get('unitEmail') || '',
         scope: body?.scope || urlObj.searchParams.get('scope') || '',
         confirmedOnly,
@@ -3398,7 +4324,8 @@ export async function handleApiRequest(req, res) {
       const rawConfirmed = body?.confirmedOnly ?? urlObj.searchParams.get('confirmedOnly');
       const confirmedOnly = rawConfirmed === true || rawConfirmed === 'true' || rawConfirmed === '1';
       const params = {
-        period: body?.period || urlObj.searchParams.get('period') || '2026',
+        formId: body?.formId || urlObj.searchParams.get('formId') || '',
+        period: body?.period || urlObj.searchParams.get('period') || '',
         unitEmail: body?.unitEmail || urlObj.searchParams.get('unitEmail') || '',
         scope: body?.scope || urlObj.searchParams.get('scope') || '',
         confirmedOnly,
@@ -4065,10 +4992,11 @@ export async function handleApiRequest(req, res) {
                     const tVal = String(n.targetValue || '').trim().toLowerCase();
                     const targetOk =
                       (tType === 'ROLE' && tVal === 'superadmin_prp')
-                      || (tType === 'USER' && tVal === 'admin@itpln.ac.id')
-                      || (Boolean(n.includeSuperadmin) && tType !== 'ALL' && tType !== 'PIC');
+                      || (tType === 'USER' && tVal === 'admin@itpln.ac.id');
                     const kindOk = n.kind !== 'BROADCAST' && n.kind !== 'REVISION';
-                    return !actorOk || !targetOk || !kindOk;
+                    const rawActionUrl = typeof n.actionUrl === 'string' ? n.actionUrl.trim() : '';
+                    const actionUrlOk = !rawActionUrl || /^\/(?!\/)[^\r\n]*$/.test(rawActionUrl);
+                    return !actorOk || !targetOk || !kindOk || !actionUrlOk;
                   });
                   if (hasIllegalUnitNotif) {
                     db.exec('ROLLBACK TO SAVEPOINT sp_sync_push');
@@ -4122,8 +5050,19 @@ export async function handleApiRequest(req, res) {
                 const prev = mergedMap.get(item.id);
                 if (!prev) {
                   const baseNew = caller.role === 'superadmin_prp'
-                    ? item
-                    : { ...item, actorEmail: caller.email };
+                    ? {
+                        ...item,
+                        ...(item.actionUrl !== undefined ? { actionUrl: sanitizeRelativeActionUrl(item.actionUrl, '/internal') } : {}),
+                      }
+                    : {
+                        ...item,
+                        actorEmail: caller.email,
+                        actionUrl: sanitizeRelativeActionUrl(item.actionUrl, '/internal'),
+                        targetEmails: [],
+                        emailRecipients: [],
+                        targetRoles: [],
+                        targetPicCodes: [],
+                      };
                   const actorLower = String(baseNew.actorEmail || '').trim().toLowerCase();
                   const initialReadBy = storeKey === 'prp_notifications_v1'
                     ? Array.from(new Set([
@@ -4235,6 +5174,10 @@ export async function handleApiRequest(req, res) {
                 listAllUsers().map((u) => [String(u.email || '').toLowerCase(), u]),
               );
               const revokedTargetJtis = [];
+              const changedUserInfo = [];
+              const normalizePicSetJson = (list) => JSON.stringify(
+                (Array.isArray(list) ? list : []).map((c) => String(c || '').trim().toUpperCase()).filter(Boolean).sort(),
+              );
               incomingVal.forEach((u) => {
                 const em = String(u?.email || '').trim().toLowerCase();
                 if (!em || em === caller.email.toLowerCase()) return;
@@ -4246,31 +5189,39 @@ export async function handleApiRequest(req, res) {
                   && rawPw !== '********'
                   && (u.passwordUpdatedByAdmin === true || (u.mustChangePassword === true && !prior.mustChangePassword)),
                 );
-                if (u._deleted === true || u.deleted === true || u.status === 'Nonaktif' || pwReset) {
+                const nextRoleSync = ['superadmin_prp', 'pimpinan', 'kpi_only', 'dual', 'spi'].includes(u.role)
+                  ? u.role
+                  : (prior?.role || 'kpi_only');
+                const roleOrPicChanged = Boolean(
+                  prior && (
+                    prior.role !== nextRoleSync
+                    || normalizePicSetJson(prior.picCodes) !== normalizePicSetJson(nextRoleSync === 'superadmin_prp' || nextRoleSync === 'pimpinan' ? [] : u.picCodes)
+                  ),
+                );
+                const isDeleted = u._deleted === true || u.deleted === true;
+                const isDeactivated = u.status === 'Nonaktif';
+                if (isDeleted || isDeactivated || pwReset || roleOrPicChanged) {
                   listActiveSessionsForEmail(em).forEach((s) => revokedTargetJtis.push(s.jti));
+                  changedUserInfo.push({ email: em, isDeleted, isDeactivated, pwReset, roleOrPicChanged });
                 }
               });
               valueToPersist = syncUsersListFromAdmin(incomingVal, caller.email);
               if (revokedTargetJtis.length > 0) {
+                await markRemoteSessionsRevokedBatch(revokedTargetJtis).catch(() => undefined);
                 await deleteRemoteSessionHeartbeatsBatch(revokedTargetJtis);
               }
-              incomingVal.forEach((u) => {
-                const email = String(u?.email || '').trim().toLowerCase();
-                if (!email || email === caller.email.toLowerCase()) return;
-                const prior = priorUsersByEmail.get(email);
-                const rawPw = typeof u.password === 'string' ? u.password : '';
-                const pwResetByAdmin = Boolean(
-                  prior
-                  && rawPw
-                  && rawPw !== '********'
-                  && (u.passwordUpdatedByAdmin === true || (u.mustChangePassword === true && !prior.mustChangePassword)),
-                );
-                if (u._deleted === true || u.deleted === true) {
+              changedUserInfo.forEach(({ email, isDeleted, isDeactivated, pwReset, roleOrPicChanged }) => {
+                if (isDeleted || isDeactivated || roleOrPicChanged) {
+                  removePushSubscriptionsByEmail(email, caller.email);
+                }
+                if (isDeleted) {
                   notifyRevokedSessions(email, null, 'Akun pengguna telah dihapus oleh Administrator.');
-                } else if (u.status === 'Nonaktif') {
+                } else if (isDeactivated) {
                   notifyRevokedSessions(email, null, 'Akun ini telah dinonaktifkan oleh Administrator.');
-                } else if (pwResetByAdmin) {
+                } else if (pwReset) {
                   notifyRevokedSessions(email, null, 'Kata sandi akun telah direset oleh Administrator. Silakan masuk kembali.');
+                } else if (roleOrPicChanged) {
+                  notifyRevokedSessions(email, null, 'Peran atau penugasan unit akun Anda telah diperbarui oleh Administrator. Silakan masuk kembali.');
                 }
               });
             }
@@ -4299,6 +5250,7 @@ export async function handleApiRequest(req, res) {
                     }
                     schedulePostCommit(() => {
                       if (evicted.jtis.length > 0) {
+                        markRemoteSessionsRevokedBatch(evicted.jtis).catch(() => undefined);
                         deleteRemoteSessionHeartbeatsBatch(evicted.jtis).catch(() => undefined);
                       }
                       notifyRevokedNonAdminSessions(
@@ -4644,35 +5596,10 @@ export async function handleApiRequest(req, res) {
               }
             } else if (caller.role === 'kpi_only' || caller.role === 'dual' || caller.role === 'spi') {
               const existing = readKvStore(storeKey, null).value;
-              // Validasi kunci periode & tenggat di sisi server untuk mencegah bypass frontend
-              const existingFormsList = Array.isArray(existing?.forms) ? existing.forms : [];
               const callerEmailLower = caller.email.toLowerCase();
-              for (const frm of existingFormsList) {
-                const uKey = `${frm.id}:${callerEmailLower}`;
-                const incChanged =
-                  (incomingVal?.submissions && Object.prototype.hasOwnProperty.call(incomingVal.submissions, uKey)
-                    && JSON.stringify(incomingVal.submissions[uKey]) !== JSON.stringify(existing?.submissions?.[uKey]))
-                  || (incomingVal?.drafts && Object.prototype.hasOwnProperty.call(incomingVal.drafts, uKey)
-                    && JSON.stringify(incomingVal.drafts[uKey]) !== JSON.stringify(existing?.drafts?.[uKey]))
-                  || (incomingVal?.evidence && Object.prototype.hasOwnProperty.call(incomingVal.evidence, uKey)
-                    && JSON.stringify(incomingVal.evidence[uKey]) !== JSON.stringify(existing?.evidence?.[uKey]));
-                if (incChanged) {
-                  const pCheck = checkPeriodClosedForUnitWrite(frm.period);
-                  if (pCheck.closed) {
-                    db.exec('ROLLBACK TO SAVEPOINT sp_sync_push');
-                    db.exec('RELEASE SAVEPOINT sp_sync_push');
-                    appendAuditLog(
-                      'SECURITY_VIOLATION',
-                      `Percobaan tulis/kirim KPI pada periode terkunci/lampau (${frm.period}) oleh ${callerEmailLower}`,
-                      callerEmailLower,
-                      ip,
-                    );
-                    sendJson(res, 403, { ok: false, error: pCheck.reason });
-                    return true;
-                  }
-                }
-              }
-              const mergedRaw = validateAndMergeKpiWorkflowForUnit(existing, incomingVal, caller, ip);
+              const mergedRaw = validateAndMergeKpiWorkflowForUnit(existing, incomingVal, caller, ip, {
+                checkPeriodClosed: (frm) => checkPeriodClosedForUnitWrite([frm.periodId, frm.period, frm.periodLabel]),
+              });
               const merged = enforceAndMigrateEvidenceFilesInWorkflow(mergedRaw, caller, ip);
               const result = writeKvStore(storeKey, merged, caller.email);
               if (result.changed) {
@@ -4829,29 +5756,35 @@ export async function handleApiRequest(req, res) {
         } catch {
           // Abaikan bila savepoint sudah ditutup
         }
+        if (err?.securityViolationDetail) {
+          appendAuditLog('SECURITY_VIOLATION', err.securityViolationDetail, caller.email, ip);
+        }
         throw err;
       }
 
       if (pendingPushNotifications.length > 0) {
-        pendingPushNotifications.forEach((notif) => {
-          dispatchWebPushToTargets(
-            {
-              id: notif.id,
-              title: notif.title || 'Notifikasi PERFORMA ITPLN',
-              body: notif.message || 'Terdapat pembaruan status pada portal kinerja.',
-              actionUrl: notif.actionUrl || '/internal',
-              actionLabel: 'Buka Portal',
-              tag: `prp-notif-${notif.id}`,
-            },
-            {
-              targetType: notif.targetType || '',
-              targetValue: notif.targetValue || '',
-              emailRecipients: Array.isArray(notif.emailRecipients) ? notif.emailRecipients : [],
-              targetEmails: Array.isArray(notif.targetEmails) ? notif.targetEmails : [],
-              targetRoles: Array.isArray(notif.targetRoles) ? notif.targetRoles : [],
-              targetPicCodes: Array.isArray(notif.targetPicCodes) ? notif.targetPicCodes : [],
-            },
-          ).catch(() => {});
+        const queuedPushList = pendingPushNotifications.slice();
+        schedulePostCommit(() => {
+          void Promise.allSettled(
+            queuedPushList.map((notif) => dispatchWebPushToTargets(
+              {
+                id: notif.id,
+                title: notif.title || 'Notifikasi PERFORMA ITPLN',
+                body: notif.message || 'Terdapat pembaruan status pada portal kinerja.',
+                actionUrl: notif.actionUrl || '/internal',
+                actionLabel: 'Buka Portal',
+                tag: `prp-notif-${notif.id}`,
+              },
+              {
+                targetType: notif.targetType || '',
+                targetValue: notif.targetValue || '',
+                emailRecipients: Array.isArray(notif.emailRecipients) ? notif.emailRecipients : [],
+                targetEmails: Array.isArray(notif.targetEmails) ? notif.targetEmails : [],
+                targetRoles: Array.isArray(notif.targetRoles) ? notif.targetRoles : [],
+                targetPicCodes: Array.isArray(notif.targetPicCodes) ? notif.targetPicCodes : [],
+              },
+            )),
+          );
         });
       }
 
@@ -4912,8 +5845,12 @@ export async function handleApiRequest(req, res) {
 
     if (pathname === '/api/v1/broadcasts' && req.method === 'POST') {
       const caller = resolveAuthenticatedUser(req, urlObj);
-      if (!caller || caller.role !== 'superadmin_prp') {
-        appendAuditLog('SECURITY_VIOLATION', `Percobaan kirim broadcast tanpa otoritas Superadmin oleh ${caller?.email || 'anonim'}`, caller?.email || 'anonim', ip);
+      if (!caller) {
+        sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mengirim siaran instruksi terpusat.' });
+        return true;
+      }
+      if (caller.role !== 'superadmin_prp') {
+        appendAuditLog('SECURITY_VIOLATION', `Percobaan kirim broadcast tanpa otoritas Superadmin oleh ${caller.email}`, caller.email, ip);
         sendJson(res, 403, { ok: false, error: 'Hanya Superadmin PRP yang berwenang mengirim siaran instruksi terpusat.' });
         return true;
       }
@@ -4932,7 +5869,7 @@ export async function handleApiRequest(req, res) {
         priority: body.priority || 'IMPORTANT',
         targetType: body.targetType || 'ALL',
         targetValue: body.targetValue || '',
-        actionUrl: body.actionUrl || '/internal',
+        actionUrl: sanitizeRelativeActionUrl(body.actionUrl, '/internal'),
         actionLabel: body.actionLabel || 'Buka Lembar Kerja',
         senderEmail: caller.email,
         senderName: caller.name || 'Superadmin PRP',
@@ -4994,22 +5931,22 @@ export async function handleApiRequest(req, res) {
           });
         }
         publishAuditLogEvent(recentAuditOnCreate);
+        void dispatchWebPushToTargets(
+          {
+            id: created.id,
+            title: `[${created.priority || 'INFO'}] ${created.title}`,
+            body: created.message,
+            priority: created.priority,
+            actionUrl: created.actionUrl || '/internal',
+            actionLabel: created.actionLabel || 'Buka Lembar Kerja',
+            tag: `prp-broadcast-${created.id}`,
+          },
+          {
+            targetType: created.targetType || 'ALL',
+            targetValue: created.targetValue || '',
+          },
+        ).catch(() => {});
       });
-      dispatchWebPushToTargets(
-        {
-          id: created.id,
-          title: `[${created.priority || 'INFO'}] ${created.title}`,
-          body: created.message,
-          priority: created.priority,
-          actionUrl: created.actionUrl || '/internal',
-          actionLabel: created.actionLabel || 'Buka Lembar Kerja',
-          tag: `prp-broadcast-${created.id}`,
-        },
-        {
-          targetType: created.targetType || 'ALL',
-          targetValue: created.targetValue || '',
-        },
-      ).catch(() => {});
 
       sendJson(res, 201, {
         ok: true,
@@ -5027,6 +5964,10 @@ export async function handleApiRequest(req, res) {
       const caller = resolveAuthenticatedUser(req, urlObj);
       if (!caller) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mengonfirmasi siaran.' });
+        return true;
+      }
+      if (caller.role === 'pimpinan') {
+        sendJson(res, 403, { ok: false, error: 'Akun Pimpinan bersifat hanya lihat (view-only) dan tidak dapat mengonfirmasi siaran.' });
         return true;
       }
       const broadcastId = safeDecodeURIComponent(ackMatch[1]);
@@ -5127,9 +6068,17 @@ export async function handleApiRequest(req, res) {
           }
         }
       });
+      const scopedBroadcastForCaller = caller.role === 'superadmin_prp'
+        ? cleanBroadcast
+        : {
+            ...cleanBroadcast,
+            acknowledgements: (Array.isArray(cleanBroadcast.acknowledgements) ? cleanBroadcast.acknowledgements : []).filter(
+              (a) => String(a?.email || '').trim().toLowerCase() === String(caller.email || '').trim().toLowerCase(),
+            ),
+          };
       sendJson(res, 200, {
         ok: true,
-        broadcast: cleanBroadcast,
+        broadcast: scopedBroadcastForCaller,
         alreadyAcknowledged: Boolean(alreadyAcknowledged),
         audit: filterAuditLogsForCaller(recentAuditOnAck, caller),
       });
@@ -5215,6 +6164,13 @@ export async function handleApiRequest(req, res) {
       const sysCfgForUsers = readKvStore('prp_system_config', {}).value || {};
       const minPwLen = Math.max(8, Math.min(64, Number(sysCfgForUsers.minimumPasswordLength) || 8));
       const nextRole = ['superadmin_prp', 'pimpinan', 'kpi_only', 'dual', 'spi'].includes(userPayload.role) ? userPayload.role : (priorUser?.role || 'kpi_only');
+      if (nextRole === 'dual' && (!priorUser || priorUser.role !== 'dual')) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'Peran dual tidak didukung untuk akun baru. Gunakan peran kpi_only, spi, pimpinan, atau superadmin_prp.',
+        });
+        return true;
+      }
       const nextStatus = userPayload.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
 
       if (targetEmail === caller.email.toLowerCase() && (nextRole !== 'superadmin_prp' || nextStatus !== 'Aktif')) {
@@ -5251,6 +6207,10 @@ export async function handleApiRequest(req, res) {
         }
       }
       if (rawPw && rawPw !== '********') {
+        if (!rawPw.trim()) {
+          sendJson(res, 400, { ok: false, error: 'Kata sandi tidak boleh hanya berisi spasi.' });
+          return true;
+        }
         if (rawPw.length < minPwLen || rawPw.length > 256) {
           sendJson(res, 400, { ok: false, error: `Kata sandi harus terdiri dari ${minPwLen} hingga 256 karakter.` });
           return true;
@@ -5263,12 +6223,28 @@ export async function handleApiRequest(req, res) {
         && (userPayload.passwordUpdatedByAdmin === true || (userPayload.mustChangePassword === true && !priorUser.mustChangePassword)),
       );
 
-      const targetSessionsBeforeSave = (userPayload.status === 'Nonaktif' || pwResetByAdmin)
+      const normalizePicListJson = (list) => JSON.stringify(
+        (Array.isArray(list) ? list : []).map((c) => String(c || '').trim().toUpperCase()).filter(Boolean).sort(),
+      );
+      const nextPicCodesNormalized = nextRole === 'superadmin_prp' || nextRole === 'pimpinan'
+        ? []
+        : (Array.isArray(userPayload.picCodes) ? userPayload.picCodes : (priorUser?.picCodes || []));
+      const roleOrPicChanged = Boolean(
+        priorUser && (
+          priorUser.role !== nextRole
+          || normalizePicListJson(priorUser.picCodes) !== normalizePicListJson(nextPicCodesNormalized)
+        ),
+      );
+      const targetSessionsBeforeSave = (nextStatus === 'Nonaktif' || pwResetByAdmin || roleOrPicChanged)
         ? listActiveSessionsForEmail(targetEmail)
         : [];
       const syncedUsers = syncUsersListFromAdmin([userPayload], caller.email);
       if (targetSessionsBeforeSave.length > 0) {
+        await markRemoteSessionsRevokedBatch(targetSessionsBeforeSave).catch(() => undefined);
         await deleteRemoteSessionHeartbeatsBatch(targetSessionsBeforeSave.map((s) => s.jti));
+      }
+      if (nextStatus === 'Nonaktif' || roleOrPicChanged) {
+        removePushSubscriptionsByEmail(targetEmail, caller.email);
       }
       const usersKvRes = writeKvStore('prp_users', syncedUsers, caller.email);
       const savedUser = syncedUsers.find((u) => u.email.toLowerCase() === targetEmail) || null;
@@ -5315,10 +6291,12 @@ export async function handleApiRequest(req, res) {
       }
 
       if (targetEmail !== caller.email.toLowerCase()) {
-        if (userPayload.status === 'Nonaktif') {
+        if (nextStatus === 'Nonaktif') {
           notifyRevokedSessions(targetEmail, null, 'Akun ini telah dinonaktifkan oleh Administrator.');
         } else if (pwResetByAdmin) {
           notifyRevokedSessions(targetEmail, null, 'Kata sandi akun telah direset oleh Administrator. Silakan masuk kembali.');
+        } else if (roleOrPicChanged) {
+          notifyRevokedSessions(targetEmail, null, 'Peran atau penugasan unit akun Anda telah diperbarui oleh Administrator. Silakan masuk kembali.');
         }
       }
 
@@ -5376,8 +6354,10 @@ export async function handleApiRequest(req, res) {
       const removed = deleteUserByEmail(targetEmail, caller.email);
       if (removed) {
         if (targetSessionsBeforeDelete.length > 0) {
+          await markRemoteSessionsRevokedBatch(targetSessionsBeforeDelete).catch(() => undefined);
           await deleteRemoteSessionHeartbeatsBatch(targetSessionsBeforeDelete.map((s) => s.jti));
         }
+        removePushSubscriptionsByEmail(targetEmail, caller.email);
         notifyRevokedSessions(targetEmail, null, 'Akun pengguna telah dihapus oleh Administrator.');
         const syncedUsers = listAllUsers();
         writeKvStore('prp_users', syncedUsers, caller.email);
@@ -5443,6 +6423,10 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk mendaftarkan langganan Web Push.' });
         return true;
       }
+      if (caller.role === 'pimpinan') {
+        sendJson(res, 403, { ok: false, error: 'Akun Pimpinan bersifat hanya lihat (view-only) dan tidak menggunakan langganan Web Push.' });
+        return true;
+      }
       const body = await readJsonBody(req);
       const subPayload = body?.subscription || body;
       const saved = savePushSubscription(
@@ -5469,9 +6453,15 @@ export async function handleApiRequest(req, res) {
         sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk membatalkan langganan Web Push.' });
         return true;
       }
+      if (caller.role === 'pimpinan') {
+        sendJson(res, 403, { ok: false, error: 'Akun Pimpinan bersifat hanya lihat (view-only) dan tidak menggunakan langganan Web Push.' });
+        return true;
+      }
       const body = await readJsonBody(req);
       const endpoint = String(body?.endpoint || body?.subscription?.endpoint || '').trim();
-      const removed = removePushSubscription(endpoint, caller.email);
+      const removed = removePushSubscription(endpoint, caller.email, {
+        allowAnyOwner: caller.role === 'superadmin_prp',
+      });
       sendJson(res, 200, { ok: true, removed });
       return true;
     }
@@ -5487,9 +6477,21 @@ export async function handleApiRequest(req, res) {
         // Abaikan kegagalan siaran SSE audit
       }
     }
+    if (status >= 500) {
+      const errorId = `err_${crypto.randomBytes(6).toString('hex')}`;
+      if (process.env.PERFORMA_SILENT_LOGS !== '1') {
+        console.error(`[API-5XX] ${errorId} ${req.method} ${pathname}:`, err?.stack || err?.message || err);
+      }
+      sendJson(res, status, {
+        ok: false,
+        errorId,
+        error: 'Terjadi kesalahan internal pada server. Silakan coba kembali beberapa saat lagi.',
+      });
+      return true;
+    }
     sendJson(res, status, {
       ok: false,
-      error: err?.message || 'Terjadi kesalahan internal pada server.',
+      error: err?.message || 'Permintaan tidak dapat diproses.',
     });
     return true;
   } finally {

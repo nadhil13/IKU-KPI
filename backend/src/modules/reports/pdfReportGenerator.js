@@ -8,6 +8,7 @@ import {
   UNSUPPORTED_EVIDENCE_REASON,
   resolveApprovedEvidenceProvider,
 } from '../../../../src/lib/evidenceLinkPolicy.js';
+import { needsSpreadsheetEscape } from '../../config/security.js';
 
 function toAsciiSafe(input) {
   return String(input ?? '')
@@ -49,13 +50,7 @@ function encodePdfUri(rawUrl) {
 }
 
 function isExcelFormulaInjection(raw) {
-  const trimmed = raw.trimStart();
-  if (!trimmed || trimmed === '-') return false;
-  if (/^[=+@]/.test(trimmed)) return true;
-  if (trimmed.startsWith('-')) {
-    return !/^-\d/.test(trimmed);
-  }
-  return false;
+  return needsSpreadsheetEscape(raw);
 }
 
 function escapeHtml(value, isExcel = false) {
@@ -140,10 +135,10 @@ function fmtNum(val, decimals = 2) {
 export function classifyEvidenceLink(rawUrl = '', kind = 'link', fileName = '') {
   const resolvedKind = typeof kind === 'string' ? kind : 'link';
   const trimmed = String(rawUrl || '').trim();
+  const isAllowedInlineData = /^data:(application\/pdf|image\/(png|jpeg|jpg|webp));base64,/i.test(trimmed);
   if (
-    (resolvedKind === 'file' && (fileName || trimmed.startsWith('data:') || trimmed.startsWith('/api/v1/evidence/file/')))
-    || trimmed.startsWith('data:')
-    || trimmed.startsWith('/api/v1/evidence/file/')
+    resolvedKind === 'file'
+    && (fileName || isAllowedInlineData || trimmed.startsWith('/api/v1/evidence/file/'))
   ) {
     return {
       valid: true,
