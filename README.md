@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/cover.webp" alt="PERFORMA ITPLN, a KPI portal with 30 indicators, 22 work units and 71 automated tests" width="100%">
+<img src="docs/images/cover.webp" alt="PERFORMA ITPLN, a KPI portal with 30 indicators, 22 work units and 87 automated tests" width="100%">
 
 # PERFORMA ITPLN
 
@@ -10,7 +10,7 @@ A web portal where university work units report their KPI results, attach eviden
 <img src="https://img.shields.io/badge/Vite-646CFF?style=flat-square&logo=vite&logoColor=white" alt="Vite">
 <img src="https://img.shields.io/badge/Node.js-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js">
 <img src="https://img.shields.io/badge/SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite">
-<img src="https://img.shields.io/badge/Tests-71_passing-2EA44F?style=flat-square" alt="Tests 71 passing">
+<img src="https://img.shields.io/badge/Tests-87_passing-2EA44F?style=flat-square" alt="Tests 87 passing">
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-All_rights_reserved-555555?style=flat-square" alt="License: all rights reserved"></a>
 
 <a href="https://iku-kpi.vercel.app/"><b>Live site</b></a> &nbsp;·&nbsp; <a href="#features">Features</a> &nbsp;·&nbsp; <a href="#how-it-works">How it works</a> &nbsp;·&nbsp; <a href="#getting-started">Getting started</a> &nbsp;·&nbsp; <a href="#tests">Tests</a>
@@ -28,7 +28,7 @@ I designed and built it during my software development internship at PRP, Septem
 | **Indicators** | 30, across 4 Balanced Scorecard perspectives |
 | **Work units** | 22, each with its own account and data |
 | **Roles** | Administrator, work unit, internal audit (SPI), leadership |
-| **Automated tests** | 71, covering scoring, governance and the API |
+| **Automated tests** | 87, covering scoring, governance, security controls and the API |
 
 ## Screenshots
 
@@ -55,7 +55,7 @@ I designed and built it during my software development internship at PRP, Septem
 **Oversight**
 - Institution dashboard for administrators and leadership, and a recap view for internal audit
 - PDF and Excel reports
-- Audit trail linked by SHA-256 hashes, so a changed entry can be detected
+- Audit trail linked by an HMAC-SHA256 hash chain (backward-compatible with legacy SHA-256 entries), so a changed entry can be detected
 - Live updates over Server-Sent Events, announcements and optional web push
 
 ## How it works
@@ -68,7 +68,8 @@ flowchart LR
   D -- "Needs revision" --> B
   D -- "Approved" --> E["Scored and locked"]
   E --> F["Internal audit recap"]
-  E --> G["Leadership dashboard<br/>PDF and Excel"]
+  E --> G["Leadership dashboard"]
+  E --> H["PDF and Excel reports"]
 ```
 
 ```mermaid
@@ -93,7 +94,7 @@ flowchart TB
 | Layer | Used for |
 |---|---|
 | React 19, React Router, Vite | Interface and routing |
-| GSAP, Framer Motion, Lenis, Three.js | Motion on the public pages |
+| GSAP, Framer Motion, Lenis | Motion on the public pages |
 | Node.js HTTP server | REST API, documented in [`backend/openapi.json`](backend/openapi.json) |
 | SQLite through `node:sqlite` | Accounts, sessions, KPI data and audit trail |
 | Node test runner, Oxlint | Tests and linting |
@@ -113,7 +114,7 @@ Set these values in `.env` before the first run:
 
 | Variable | Purpose |
 |---|---|
-| `APP_SECRET` | Signs session tokens. Use a long random string. |
+| `APP_SECRET` | Signs session tokens. Production requires at least 32 random characters. |
 | `PERFORMA_SEED_PASSWORD` | Password for the first accounts, read only while the database is empty. If it is blank, the accounts get random passwords that nobody knows. |
 | `PERFORMA_DB_PATH` | Optional path of the SQLite file. |
 
@@ -139,7 +140,7 @@ Hosting options, including the storage needed on serverless platforms, are descr
 npm test
 ```
 
-The 71 tests cover the formula engine, scoring, access policy, submission workflow, evidence links, period governance and API responses.
+The 87 tests cover the formula engine, scoring, access policy, submission workflow, evidence links, period governance, security controls and API responses.
 
 ## Project structure
 
@@ -158,7 +159,7 @@ tests/              Automated tests
 
 ## Security
 
-- Passwords are hashed with PBKDF2-HMAC-SHA512 (120,000 iterations).
+- Passwords are hashed with PBKDF2-HMAC-SHA512 (210,000 iterations).
 - Access is checked on the server, so a unit cannot read or change another unit's data.
 - Sign-in attempts and API requests are rate limited.
 - No password is stored in the source code.
