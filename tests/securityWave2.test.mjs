@@ -3,6 +3,7 @@ import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -49,7 +50,12 @@ import {
   getRemotePersistenceConfig,
   resetRemoteSyncCache,
   decodeSnapshotPayload,
+  flushDatabaseToRemote,
+  markRemoteSessionRevoked,
+  isRemoteSessionRevoked,
+  isRemoteSessionHeartbeatAlive,
 } from '../backend/src/services/remotePersistence.js';
+import { escapeCsvCell } from '../src/lib/evidenceClient.js';
 import { closeAllSseClients } from '../backend/src/services/realtimeHub.js';
 import { handleApiRequest } from '../backend/src/routes/apiRouter.js';
 import {
@@ -894,4 +900,131 @@ test('SEC-22, SEC-23, SEC-24, SEC-25, SEC-27, SEC-28, KPI-08 & KPI-11: CSP, name
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.dependencies?.three, undefined);
   assert.equal(pkg.devDependencies?.three, undefined);
+});
+
+test('SEC-09 (Opsi A), SEC-22 & SEC-24: revokasi remote bebas-lock + fallback heartbeat lintas kontainer, fallback cetak bebas inline script, dan escapeCsvCell klien', async () => {
+  // SEC-22: ketiga fallback cetak browser tidak boleh menyisipkan inline <script> (diblokir CSP script-src 'self')
+  const printFiles = [
+    'src/features/kpi/components/KPIDataEntrySheet.jsx',
+    'src/features/kpi/components/KPISubmissionInbox.jsx',
+    'src/features/kpi/components/SPIAuditWorkspace.jsx',
+  ];
+  for (const relPath of printFiles) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+    assert.doesNotMatch(src, /<script>[\s\S]*?window\.print\(\)/i, `${relPath} tidak boleh menyisipkan inline <script> pada printWin`);
+    assert.match(src, /printWin\.print\(\)/, `${relPath} wajib memanggil printWin.print() dari window opener`);
+  }
+
+  // SEC-24: escapeCsvCell fallback ZIP klien wajib selaras dengan needsSpreadsheetEscape server
+  assert.equal(escapeCsvCell('\t=CMD()'), `"'` + '\t=CMD()"');
+  assert.equal(escapeCsvCell('\r+1'), `"'` + '\r+1"');
+  assert.equal(escapeCsvCell('  =SUM(A1)'), `"'  =SUM(A1)"`);
+  assert.equal(escapeCsvCell('-1+HYPERLINK("x")'), `"'` + '-1+HYPERLINK(""x"")"');
+  assert.equal(escapeCsvCell('@SUM(1)'), `"'@SUM(1)"`);
+  assert.equal(escapeCsvCell('-2.5'), '"-2.5"');
+  assert.equal(escapeCsvCell('-2,5%'), '"-2,5%"');
+  assert.equal(escapeCsvCell('-'), '"-"');
+
+  // SEC-09 Opsi A: login saat write_lock sibuk tetap sah lintas kontainer via heartbeat,
+  // dan logout/revokasi langsung menolak token 401 lintas kontainer tanpa menunggu write_lock
+  const kvStore = new Map();
+  let holdLockForever = false;
+  const kvServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const runCmd = (cmd) => {
+        const op = String(cmd[0] || '').toUpperCase();
+        const key = String(cmd[1] || '');
+        if (op === 'GET') return kvStore.has(key) ? kvStore.get(key) : null;
+        if (op === 'MGET') return cmd.slice(1).map((k) => (kvStore.has(String(k)) ? kvStore.get(String(k)) : null));
+        if (op === 'SET') {
+          const hasNx = cmd.slice(3).some((x) => String(x).toUpperCase() === 'NX');
+          if (hasNx && key.includes('write_lock') && (holdLockForever || kvStore.has(key))) {
+            return null;
+          }
+          kvStore.set(key, String(cmd[2] ?? ''));
+          return 'OK';
+        }
+        if (op === 'DEL') return kvStore.delete(key) ? 1 : 0;
+        return 'OK';
+      };
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (req.url === '/pipeline' && Array.isArray(parsed)) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(parsed.map((c) => ({ result: runCmd(c) }))));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ result: runCmd(parsed) }));
+    });
+  });
+  await new Promise((resolve) => kvServer.listen(0, '127.0.0.1', resolve));
+  const kvPort = kvServer.address().port;
+
+  const origKvUrl = process.env.KV_REST_API_URL;
+  const origKvTok = process.env.KV_REST_API_TOKEN;
+  const origPrefix = process.env.REMOTE_KEY_PREFIX;
+  try {
+    process.env.KV_REST_API_URL = `http://127.0.0.1:${kvPort}`;
+    process.env.KV_REST_API_TOKEN = 'w3-test-token';
+    process.env.REMOTE_KEY_PREFIX = 'w3test';
+    resetRemoteSyncCache();
+
+    // Seed baseline remote snapshot saat lock bebas
+    const seedFlush = await flushDatabaseToRemote(getDatabase());
+    assert.equal(seedFlush.flushed, true);
+
+    // Simulasikan kontensi write_lock penuh (snapshot sessions gagal di-flush saat login & logout)
+    holdLockForever = true;
+
+    const loginRes = await invokeApi('POST', '/api/v1/auth/login', {
+      ip: '203.0.113.88',
+      body: { email: 'ppa@itpln.ac.id', password: process.env.PERFORMA_SEED_PASSWORD || 'uji-lokal-saja' },
+    });
+    assert.equal(loginRes.status, 200, `Login saat write_lock sibuk harus tetap 200: ${loginRes.text}`);
+    const ppaToken = loginRes.json.accessToken;
+    const jti = JSON.parse(Buffer.from(ppaToken.split('.')[1], 'base64url').toString('utf8')).jti;
+    assert.equal(await isRemoteSessionHeartbeatAlive(jti), true, 'Heartbeat remote sesi baru wajib aktif');
+    assert.equal(await isRemoteSessionRevoked(jti), false);
+
+    // Pindah ke Container B dingin (DB lokal tidak memiliki baris sessions jti karena login tidak ter-flush)
+    closeDatabase();
+    getDatabase(':memory:');
+    resetRemoteSyncCache();
+
+    const meContainerB = await invokeApi('GET', '/api/v1/auth/me', { token: ppaToken });
+    assert.equal(meContainerB.status, 200, `User sah di Container B wajib tetap 200 via fallback heartbeat: ${meContainerB.text}`);
+
+    // Logout saat write_lock masih sibuk -> wajib menandai sess_revoked bebas-lock
+    const logoutRes = await invokeApi('POST', '/api/v1/auth/logout', { token: ppaToken });
+    assert.equal(logoutRes.status, 200, logoutRes.text);
+    assert.equal(await isRemoteSessionRevoked(jti), true, 'Logout wajib menandai kunci sess_revoked remote secara langsung');
+    assert.ok(kvStore.has(`w3test:performa:itpln:sess_revoked:v1:${jti}`), 'Kunci revokasi wajib menghormati namespace prefix');
+
+    // Pindah ke Container C dingin -> token yang sudah logout wajib langsung ditolak 401
+    closeDatabase();
+    getDatabase(':memory:');
+    resetRemoteSyncCache();
+
+    const meAfterLogout = await invokeApi('GET', '/api/v1/auth/me', { token: ppaToken });
+    assert.equal(meAfterLogout.status, 401, 'Token pasca-logout wajib langsung ditolak 401 lintas kontainer meski write_lock sibuk');
+
+    const mutAfterLogout = await invokeApi('POST', '/api/v1/auth/profile', {
+      token: ppaToken,
+      body: { name: 'Harus Ditolak' },
+    });
+    assert.equal(mutAfterLogout.status, 401, 'Mutasi dengan token yang dicabut wajib ditolak 401 sebelum write_lock');
+
+    // Uji helper langsung markRemoteSessionRevoked pada jti acak
+    const marked = await markRemoteSessionRevoked('sess_direct_check', 300);
+    assert.equal(marked, true);
+    assert.equal(await isRemoteSessionRevoked('sess_direct_check'), true);
+  } finally {
+    if (origKvUrl === undefined) delete process.env.KV_REST_API_URL; else process.env.KV_REST_API_URL = origKvUrl;
+    if (origKvTok === undefined) delete process.env.KV_REST_API_TOKEN; else process.env.KV_REST_API_TOKEN = origKvTok;
+    if (origPrefix === undefined) delete process.env.REMOTE_KEY_PREFIX; else process.env.REMOTE_KEY_PREFIX = origPrefix;
+    resetRemoteSyncCache();
+    await new Promise((resolve) => kvServer.close(resolve));
+  }
 });

@@ -4210,18 +4210,18 @@ function KPIEntryContent({
               Dicetak oleh: <strong>${printerLabel}</strong> | Tanggal: <strong>${dateStr}</strong> | Waktu: <strong>${timeStr}</strong>
             </div>
           </div>
-
-          <script>
-            window.onload = function() {
-              setTimeout(function() {
-                window.print();
-              }, 250);
-            };
-          </script>
         </body>
         </html>
       `);
       printWin.document.close();
+      window.setTimeout(() => {
+        try {
+          printWin.focus();
+          printWin.print();
+        } catch {
+          // Abaikan jika jendela cetak ditutup pengguna
+        }
+      }, 250);
     };
 
     const payload = resolveExportPayload(periodTag, `Laporan Evaluasi Capaian KPI ITPLN - Periode ${periodTag}`);

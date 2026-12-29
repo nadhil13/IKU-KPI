@@ -22,6 +22,7 @@ const REMOTE_AUDIT_KEY = 'performa:itpln:audit_logs:v1';
 const REMOTE_BLOB_PREFIX = 'performa:itpln:evblob:v1:';
 const REMOTE_WRITE_LOCK_KEY = 'performa:itpln:write_lock:v1';
 const REMOTE_SESSION_HB_PREFIX = 'performa:itpln:sess_hb:v1:';
+const REMOTE_SESSION_REVOKED_PREFIX = 'performa:itpln:sess_revoked:v1:';
 const REMOTE_LOGIN_FAIL_PREFIX = 'performa:itpln:login_fail:v1:';
 const REMOTE_LOGIN_LOCK_PREFIX = 'performa:itpln:login_lock:v1:';
 const REMOTE_SSE_TICKET_PREFIX = 'performa:itpln:sse_ticket:v1:';
@@ -1033,6 +1034,103 @@ export async function deleteRemoteSessionHeartbeatsBatch(jtis = []) {
     }
   }
   await Promise.all(list.map((jti) => deleteRemoteSessionHeartbeat(jti).catch(() => false)));
+}
+
+export async function markRemoteSessionRevoked(jti, ttlSeconds = 43200) {
+  const cfg = getRemotePersistenceConfig();
+  const cleanJti = String(jti || '').trim();
+  if (!cfg || !cleanJti) return false;
+  const safeTtlSec = Math.max(60, Math.min(172800, Math.ceil(Number(ttlSeconds) || 43200)));
+  const key = `${rk(REMOTE_SESSION_REVOKED_PREFIX)}${cleanJti}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+  try {
+    if (cfg.provider === 'remote-kv-synced') {
+      await kvCommand(cfg, ['SET', key, String(nowSec), 'EX', String(safeTtlSec)], 3000);
+      return true;
+    }
+    await ensureTursoTables(cfg);
+    const ephTable = tt(TURSO_EPHEMERAL_TABLE);
+    const nowMs = Date.now();
+    const expiresAtMs = nowMs + safeTtlSec * 1000;
+    await tursoPipeline(cfg, [
+      {
+        sql: `INSERT INTO ${ephTable} (k, v, expires_at) VALUES (?, ?, ?)
+              ON CONFLICT(k) DO UPDATE SET v = excluded.v, expires_at = excluded.expires_at`,
+        args: [key, String(nowSec), expiresAtMs],
+      },
+      {
+        sql: `DELETE FROM ${ephTable} WHERE expires_at < ?`,
+        args: [nowMs - 60000],
+      },
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function markRemoteSessionsRevokedBatch(entries = [], defaultTtlSec = 43200) {
+  const cfg = getRemotePersistenceConfig();
+  if (!cfg || !Array.isArray(entries) || entries.length === 0) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const byJti = new Map();
+  for (const item of entries) {
+    const jti = typeof item === 'string' ? item.trim() : String(item?.jti || '').trim();
+    if (!jti) continue;
+    const rawExp = typeof item === 'object' && item !== null ? Number(item.expiresAt) : 0;
+    const ttlSec = Number.isFinite(rawExp) && rawExp > nowSec
+      ? Math.max(60, Math.min(172800, Math.ceil(rawExp - nowSec) + 60))
+      : Math.max(60, Math.min(172800, Math.ceil(Number(defaultTtlSec) || 43200)));
+    byJti.set(jti, ttlSec);
+  }
+  if (byJti.size === 0) return;
+  if (cfg.provider === 'remote-turso-synced') {
+    try {
+      await ensureTursoTables(cfg);
+      const ephTable = tt(TURSO_EPHEMERAL_TABLE);
+      const revPrefix = rk(REMOTE_SESSION_REVOKED_PREFIX);
+      const nowMs = Date.now();
+      const stmts = [];
+      for (const [jti, ttlSec] of byJti.entries()) {
+        stmts.push({
+          sql: `INSERT INTO ${ephTable} (k, v, expires_at) VALUES (?, ?, ?)
+                ON CONFLICT(k) DO UPDATE SET v = excluded.v, expires_at = excluded.expires_at`,
+          args: [`${revPrefix}${jti}`, String(nowSec), nowMs + ttlSec * 1000],
+        });
+      }
+      stmts.push({ sql: `DELETE FROM ${ephTable} WHERE expires_at < ?`, args: [nowMs - 60000] });
+      await tursoPipeline(cfg, stmts);
+      return;
+    } catch {
+      return;
+    }
+  }
+  await Promise.all(
+    [...byJti.entries()].map(([jti, ttlSec]) => markRemoteSessionRevoked(jti, ttlSec).catch(() => false)),
+  );
+}
+
+export async function isRemoteSessionRevoked(jti) {
+  const cfg = getRemotePersistenceConfig();
+  const cleanJti = String(jti || '').trim();
+  if (!cfg || !cleanJti) return false;
+  const key = `${rk(REMOTE_SESSION_REVOKED_PREFIX)}${cleanJti}`;
+  try {
+    if (cfg.provider === 'remote-kv-synced') {
+      const val = await kvCommand(cfg, ['GET', key], 3000);
+      return Boolean(val);
+    }
+    await ensureTursoTables(cfg);
+    const [res] = await tursoPipeline(cfg, [
+      {
+        sql: `SELECT v FROM ${tt(TURSO_EPHEMERAL_TABLE)} WHERE k = ? AND expires_at > ? LIMIT 1`,
+        args: [key, Date.now()],
+      },
+    ]);
+    return Boolean(tursoFirstCell(res));
+  } catch {
+    return false;
+  }
 }
 
 function normalizeRemoteLoginKey(email) {

@@ -1601,17 +1601,23 @@ export function revokeSessionRecord(jti, meta = {}) {
   );
 }
 
-export function isSessionActive(jti) {
-  if (!jti) return false;
+export function getSessionRecordStatus(jti) {
+  if (!jti) return 'missing';
   const db = getDatabase();
   const row = db.prepare('SELECT revoked_at, expires_at FROM sessions WHERE jti = ?').get(jti);
-  if (!row) return false;
-  if (row.revoked_at) return false;
+  if (!row) return 'missing';
+  if (row.revoked_at) return 'revoked';
   const numericExp = Number(row.expires_at);
   const expSeconds = Number.isFinite(numericExp)
     ? numericExp
     : Math.floor(Date.parse(String(row.expires_at || '')) / 1000);
-  return Number.isFinite(expSeconds) && expSeconds >= Math.floor(Date.now() / 1000);
+  return Number.isFinite(expSeconds) && expSeconds >= Math.floor(Date.now() / 1000)
+    ? 'active'
+    : 'expired';
+}
+
+export function isSessionActive(jti) {
+  return getSessionRecordStatus(jti) === 'active';
 }
 
 export function readKvStore(key, fallback = null) {

@@ -448,9 +448,13 @@ function sanitizeArchiveSegment(raw, fallback = 'berkas') {
   return clean || fallback;
 }
 
-function escapeCsvCell(val) {
+export function escapeCsvCell(val) {
   const s = String(val ?? '');
-  const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+  const trimmed = s.trimStart();
+  const needsEscape = /^[\t\r\n]/.test(s)
+    || /^[=+@]/.test(trimmed)
+    || (trimmed.startsWith('-') && trimmed !== '-' && !/^-\d+(?:[.,]\d+)?%?$/.test(trimmed.trim()));
+  const safe = needsEscape ? `'${s}` : s;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 

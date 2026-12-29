@@ -48,6 +48,7 @@ import {
   listActiveSessionsForEmail,
   listAllActiveSessions,
   revokeOtherSessionsForEmail,
+  getSessionRecordStatus,
   isSessionActive,
   readKvStore,
   readAllKvStores,
@@ -92,6 +93,9 @@ import {
   checkRemoteSessionHeartbeatsBatch,
   deleteRemoteSessionHeartbeat,
   deleteRemoteSessionHeartbeatsBatch,
+  markRemoteSessionRevoked,
+  markRemoteSessionsRevokedBatch,
+  isRemoteSessionRevoked,
   deleteEvidenceBlobsFromRemote,
   storeRemoteSseTicket,
   consumeRemoteSseTicket,
@@ -1612,11 +1616,54 @@ function readJsonBody(req, { timeoutMs = 15000 } = {}) {
   });
 }
 
+function computeRemainingSessionTtlSec(expSec) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expNum = Number(expSec);
+  if (Number.isFinite(expNum) && expNum > nowSec) {
+    return Math.max(60, Math.min(172800, Math.ceil(expNum - nowSec) + 60));
+  }
+  return ACCESS_TOKEN_TTL_SECONDS;
+}
+
+async function hydrateRemoteSessionStatusForRequest(req, urlObj) {
+  if (!isRemotePersistenceEnabled()) return;
+  const token = extractTokenFromRequest(req, urlObj);
+  if (!token) return;
+  const claims = verifyAccessToken(token);
+  if (!claims?.jti) return;
+  const remoteRevoked = await isRemoteSessionRevoked(claims.jti);
+  if (remoteRevoked === true) {
+    req._remoteSessionRevokedJti = claims.jti;
+    revokeSessionRecord(claims.jti, {
+      email: claims.sub,
+      role: claims.role,
+      expiresAt: claims.exp,
+    });
+    return;
+  }
+  const localStatus = getSessionRecordStatus(claims.jti);
+  if (localStatus === 'missing') {
+    const hbAlive = await isRemoteSessionHeartbeatAlive(claims.jti);
+    if (hbAlive === true) {
+      req._remoteSessionHeartbeatVerifiedJti = claims.jti;
+    }
+  }
+}
+
 function resolveAuthenticatedUser(req, urlObj, { allowQueryToken = false } = {}) {
   const token = extractTokenFromRequest(req, urlObj, { allowQueryToken });
   if (!token) return null;
   const claims = verifyAccessToken(token);
-  if (!claims || !isSessionActive(claims.jti)) return null;
+  if (!claims) return null;
+  if (req?._remoteSessionRevokedJti && req._remoteSessionRevokedJti === claims.jti) {
+    return null;
+  }
+  const sessStatus = getSessionRecordStatus(claims.jti);
+  if (sessStatus !== 'active') {
+    const allowHeartbeatFallback = sessStatus === 'missing'
+      && req?._remoteSessionHeartbeatVerifiedJti === claims.jti;
+    if (!allowHeartbeatFallback) return null;
+  }
   const dbUser = findUserByEmail(claims.sub);
   if (!dbUser || dbUser.status === 'Nonaktif') return null;
   if (dbUser.passwordUpdatedAt > 0 && Number(claims.iat || 0) < dbUser.passwordUpdatedAt) {
@@ -2033,7 +2080,15 @@ export async function handleApiRequest(req, res) {
           return true;
         }
         const dbUser = findUserByEmail(ticketData.email);
-        if (!dbUser || dbUser.status === 'Nonaktif' || !isSessionActive(ticketData.jti)) {
+        const ticketRemoteRevoked = isRemotePersistenceEnabled()
+          ? (await isRemoteSessionRevoked(ticketData.jti)) === true
+          : false;
+        const ticketSessStatus = ticketRemoteRevoked ? 'revoked' : getSessionRecordStatus(ticketData.jti);
+        let ticketSessionOk = ticketSessStatus === 'active';
+        if (!ticketSessionOk && !ticketRemoteRevoked && ticketSessStatus === 'missing' && isRemotePersistenceEnabled()) {
+          ticketSessionOk = (await isRemoteSessionHeartbeatAlive(ticketData.jti)) === true;
+        }
+        if (!dbUser || dbUser.status === 'Nonaktif' || !ticketSessionOk) {
           sendJson(res, 401, { ok: false, error: 'Sesi untuk tiket realtime sudah tidak aktif.' });
           return true;
         }
@@ -2051,6 +2106,7 @@ export async function handleApiRequest(req, res) {
         const { passwordHash: _ignoredHash, ...safeTicketUser } = dbUser;
         caller = { ...safeTicketUser, jti: ticketData.jti, exp: Number(ticketData.exp || 0) };
       } else {
+        await hydrateRemoteSessionStatusForRequest(req, urlObj);
         if (rejectIfMaintenanceModeForNonAdmin(req, res, urlObj)) {
           return true;
         }
@@ -2096,6 +2152,11 @@ export async function handleApiRequest(req, res) {
     if (!preAuthClaims) {
       slot.release?.();
       sendJson(res, 401, { ok: false, error: 'Autentikasi diperlukan untuk melakukan perubahan data.' });
+      return true;
+    }
+    if (preAuthClaims.jti && (await isRemoteSessionRevoked(preAuthClaims.jti)) === true) {
+      slot.release?.();
+      sendJson(res, 401, { ok: false, error: 'Sesi autentikasi telah berakhir atau dicabut. Silakan masuk kembali.' });
       return true;
     }
 
@@ -2168,6 +2229,8 @@ export async function handleApiRequest(req, res) {
     await syncFromRemoteIfNeeded(getDatabase(), { force: needsFreshRead || needsAuditRead, includeAudit: needsAuditRead });
     req._remotePreSynced = true;
   }
+
+  await hydrateRemoteSessionStatusForRequest(req, urlObj);
 
   let remoteLockReleased = false;
   const releaseRemoteWriteLockOnce = async () => {
@@ -2615,6 +2678,7 @@ export async function handleApiRequest(req, res) {
       if (priorClaims?.jti) {
         revokeSessionRecord(priorClaims.jti);
         disconnectSseClientByJti(priorClaims.email || priorClaims.sub || email, priorClaims.jti);
+        await markRemoteSessionRevoked(priorClaims.jti, computeRemainingSessionTtlSec(priorClaims.exp)).catch(() => undefined);
         await deleteRemoteSessionHeartbeat(priorClaims.jti).catch(() => undefined);
       }
 
@@ -2768,6 +2832,7 @@ export async function handleApiRequest(req, res) {
         };
         revokeSessionRecord(caller.jti, revokeMeta);
         disconnectSseClientByJti(caller.email, caller.jti);
+        await markRemoteSessionRevoked(caller.jti, computeRemainingSessionTtlSec(caller.exp)).catch(() => undefined);
         await deleteRemoteSessionHeartbeat(caller.jti).catch(() => undefined);
         if (isRemotePersistenceEnabled()) {
           const lock = await acquireRemoteWriteLock({ ttlMs: 10000, waitTimeoutMs: 2500 });
@@ -2882,6 +2947,7 @@ export async function handleApiRequest(req, res) {
       const allOtherSessions = listActiveSessionsForEmail(caller.email, caller.jti);
       const revokedTotalCount = revokeOtherSessionsForEmail(caller.email, caller.jti);
       const revokedLiveCount = liveOtherSessions.length;
+      await markRemoteSessionsRevokedBatch(allOtherSessions).catch(() => undefined);
       await deleteRemoteSessionHeartbeatsBatch(allOtherSessions.map((s) => s.jti));
       await touchRemoteSessionHeartbeat(caller.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
       const sseDisconnected = notifyRevokedSessions(caller.email, caller.jti);
@@ -2912,7 +2978,12 @@ export async function handleApiRequest(req, res) {
       const allLiveSessions = await listLiveConcurrentSessionsForEmail(caller.email);
       const allActiveSessions = listActiveSessionsForEmail(caller.email, null);
       const revokedTotalCount = revokeOtherSessionsForEmail(caller.email, null);
-      await deleteRemoteSessionHeartbeatsBatch(allActiveSessions.map((s) => s.jti));
+      const sessionsToRevokeRemote = [
+        ...allActiveSessions,
+        ...(caller.jti ? [{ jti: caller.jti, expiresAt: caller.exp }] : []),
+      ];
+      await markRemoteSessionsRevokedBatch(sessionsToRevokeRemote).catch(() => undefined);
+      await deleteRemoteSessionHeartbeatsBatch(sessionsToRevokeRemote.map((s) => s.jti));
       const sseDisconnected = notifyRevokedSessions(caller.email, null);
       appendAuditLog(
         'LOGOUT_SEMUA_SESI',
@@ -3053,8 +3124,13 @@ export async function handleApiRequest(req, res) {
         userAgent: req.headers?.['user-agent'] || '',
         expiresAt: rotatedPayload.exp,
       });
-      if (priorSessions.length > 0) {
-        await deleteRemoteSessionHeartbeatsBatch(priorSessions.map((s) => s.jti));
+      const priorRevokeBatch = [
+        ...priorSessions,
+        ...(caller.jti ? [{ jti: caller.jti, expiresAt: caller.exp }] : []),
+      ];
+      if (priorRevokeBatch.length > 0) {
+        await markRemoteSessionsRevokedBatch(priorRevokeBatch).catch(() => undefined);
+        await deleteRemoteSessionHeartbeatsBatch(priorRevokeBatch.map((s) => s.jti));
       }
       await touchRemoteSessionHeartbeat(rotatedPayload.jti, LIVE_SESSION_TTL_SECONDS).catch(() => undefined);
       notifyRevokedSessions(caller.email, rotatedPayload.jti, 'Kata sandi akun telah diperbarui pada sesi lain.');
@@ -5131,6 +5207,7 @@ export async function handleApiRequest(req, res) {
               });
               valueToPersist = syncUsersListFromAdmin(incomingVal, caller.email);
               if (revokedTargetJtis.length > 0) {
+                await markRemoteSessionsRevokedBatch(revokedTargetJtis).catch(() => undefined);
                 await deleteRemoteSessionHeartbeatsBatch(revokedTargetJtis);
               }
               changedUserInfo.forEach(({ email, isDeleted, isDeactivated, pwReset, roleOrPicChanged }) => {
@@ -5173,6 +5250,7 @@ export async function handleApiRequest(req, res) {
                     }
                     schedulePostCommit(() => {
                       if (evicted.jtis.length > 0) {
+                        markRemoteSessionsRevokedBatch(evicted.jtis).catch(() => undefined);
                         deleteRemoteSessionHeartbeatsBatch(evicted.jtis).catch(() => undefined);
                       }
                       notifyRevokedNonAdminSessions(
@@ -6162,6 +6240,7 @@ export async function handleApiRequest(req, res) {
         : [];
       const syncedUsers = syncUsersListFromAdmin([userPayload], caller.email);
       if (targetSessionsBeforeSave.length > 0) {
+        await markRemoteSessionsRevokedBatch(targetSessionsBeforeSave).catch(() => undefined);
         await deleteRemoteSessionHeartbeatsBatch(targetSessionsBeforeSave.map((s) => s.jti));
       }
       if (nextStatus === 'Nonaktif' || roleOrPicChanged) {
@@ -6275,6 +6354,7 @@ export async function handleApiRequest(req, res) {
       const removed = deleteUserByEmail(targetEmail, caller.email);
       if (removed) {
         if (targetSessionsBeforeDelete.length > 0) {
+          await markRemoteSessionsRevokedBatch(targetSessionsBeforeDelete).catch(() => undefined);
           await deleteRemoteSessionHeartbeatsBatch(targetSessionsBeforeDelete.map((s) => s.jti));
         }
         removePushSubscriptionsByEmail(targetEmail, caller.email);

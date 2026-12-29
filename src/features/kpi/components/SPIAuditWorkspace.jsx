@@ -658,10 +658,17 @@ export default function SPIAuditWorkspace({ period = '2026', isPeriodOpen = true
     </thead>
     <tbody>${rowsHtml}</tbody>
   </table>
-  <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
 </body>
 </html>`);
       printWin.document.close();
+      window.setTimeout(() => {
+        try {
+          printWin.focus();
+          printWin.print();
+        } catch {
+          // Abaikan jika jendela cetak ditutup pengguna
+        }
+      }, 250);
     };
 
     const res = await downloadKpiPdfViaBackend({
